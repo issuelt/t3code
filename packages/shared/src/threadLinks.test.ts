@@ -156,7 +156,10 @@ describe("thread links", () => {
       expect(relabelThreadLinks(unbracketed, local, () => "Renamed")).toBe(
         `[Renamed](<t3-thread://v2/there/${threadId}>)`,
       );
-      expect(relabelThreadLinks(unbracketed, local, () => undefined)).toBe("Original");
+      // The fork keeps an unresolved thread link as a labeled link.
+      expect(relabelThreadLinks(unbracketed, local, () => undefined)).toBe(
+        `[Original](<t3-thread://v2/there/${threadId}>)`,
+      );
     }
     expect(threadLinkRefs("[Original](t3-thread://v2/there/feature\\(test\\))", local)).toEqual([
       ref("there", "feature(test)"),
@@ -167,7 +170,7 @@ describe("thread links", () => {
         local,
         () => undefined,
       ),
-    ).toBe("Original");
+    ).toBe("[Original](<t3-thread://v2/there/feature(test)>)");
     const unbalanced = "[Original](t3-thread://v2/there/feature(test)";
     expect(threadLinkRefs(unbalanced, local)).toEqual([]);
     expect(relabelThreadLinks(unbalanced, local, () => "Renamed")).toBe(unbalanced);
@@ -523,7 +526,7 @@ describe("hosted thread links", () => {
     expect(threadLinkCandidates(parseThreadLinkHref(literalUrl)!, local)).toEqual([literal]);
     expect(threadLinkRefs(literalUrl, local)).toEqual([literal]);
     expect(relabelThreadLinks(literalUrl, local, titlesIn({ local: { "task:1": "Other" } }))).toBe(
-      "Thread no longer available",
+      "[Thread](t3-thread://v2/local/task%3A1)",
     );
     expect(
       relabelThreadLinks(

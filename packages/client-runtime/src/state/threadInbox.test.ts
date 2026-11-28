@@ -21,14 +21,16 @@ function thread(id: string, working: boolean) {
     hasPendingApprovals: false,
     hasPendingUserInput: false,
     interactionMode: "default" as const,
-    runtime: {
-      status: working ? ("running" as const) : ("idle" as const),
-      activeRunId: null,
-      providerInstanceId: ProviderInstanceId.make("codex"),
-      providerName: "Codex",
-      lastError: null,
-      updatedAt: "2026-06-01T00:00:00.000Z",
-    },
+    runtime: working
+      ? {
+          status: "running" as const,
+          activeRunId: null,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerName: "Codex",
+          lastError: null,
+          updatedAt: "2026-06-01T00:00:00.000Z",
+        }
+      : null,
   };
 }
 

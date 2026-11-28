@@ -636,7 +636,7 @@ export interface ThreadPendingUserOnlyRequest {
 export function derivePendingUserOnlyRequests(projection: {
   readonly turnItems: ThreadStructure["turnItems"];
   readonly runs: ReadonlyArray<
-    Pick<ThreadStructure["runs"][number], "id" | "status" | "userMessageId">
+    Pick<ThreadStructure["runs"][number], "id" | "status" | "userMessageId" | "requestedAt">
   >;
   readonly messages: ReadonlyArray<
     Pick<
@@ -667,8 +667,17 @@ export function derivePendingUserOnlyRequests(projection: {
     )
       latestUserMessageAt = message.updatedAt;
   }
+  let latestCompletedRunRequestedAt: DateTime.Utc | null = null;
+  for (const run of projection.runs) {
+    if (run.status !== "completed") continue;
+    if (
+      latestCompletedRunRequestedAt === null ||
+      DateTime.isGreaterThan(run.requestedAt, latestCompletedRunRequestedAt)
+    )
+      latestCompletedRunRequestedAt = run.requestedAt;
+  }
   return candidates.flatMap((item) =>
-    userOnlyCardWaits(item, liveRunIds, latestUserMessageAt)
+    userOnlyCardWaits(item, liveRunIds, latestUserMessageAt, latestCompletedRunRequestedAt)
       ? [
           {
             itemId: item.id,

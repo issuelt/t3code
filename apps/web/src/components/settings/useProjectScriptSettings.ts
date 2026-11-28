@@ -24,7 +24,6 @@ import { useRef, useState } from "react";
 import {
   decodeProjectScriptKeybindingRule,
   keybindingValueForCommand,
-  projectScriptKeybindingSaveWarning,
 } from "../../lib/projectScriptKeybindings";
 import {
   buildProjectScript,
@@ -66,12 +65,14 @@ export function useProjectScriptSettings(
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, "project actions update");
-  const upsertKeybinding = useAtomCommand(serverEnvironment.upsertKeybinding, {
-    reportFailure: false,
-  });
-  const removeKeybinding = useAtomCommand(serverEnvironment.removeKeybinding, {
-    reportFailure: false,
-  });
+  const upsertKeybinding = useAtomCommand(
+    serverEnvironment.upsertKeybinding,
+    "action shortcut update",
+  );
+  const removeKeybinding = useAtomCommand(
+    serverEnvironment.removeKeybinding,
+    "action shortcut removal",
+  );
 
   async function persist(
     transform: (current: readonly ProjectScript[]) => readonly ProjectScript[] | null,
@@ -185,9 +186,7 @@ export function useProjectScriptSettings(
           : previous && !retainedElsewhere
             ? await removeKeybinding({ environmentId, input: previous })
             : null;
-        if (bindingResult?._tag === "Failure") {
-          toastManager.add(projectScriptKeybindingSaveWarning());
-        }
+        if (bindingResult?._tag === "Failure") return reportScriptFailure(bindingResult);
       }
     }
     return AsyncResult.success(undefined);
