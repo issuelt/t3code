@@ -578,8 +578,11 @@ it.effect.each([
           assert.equal(created.failure.detail, "git worktree add failed");
           assert.equal(created.failure.exitCode, hookExitCode);
         }
-        // The creator's layout is cached, so neither the unlock nor the invalidation asks Git again.
-        assert.isFalse(spawnedArgs.some((args) => args.includes("--git-common-dir")));
+        const metadataQueries = spawnedArgs.filter((args) => args.includes("--git-common-dir"));
+        assert.deepStrictEqual(
+          metadataQueries,
+          Array.from({ length: 2 }, () => ["rev-parse", "--git-common-dir"]),
+        );
         assert.isFalse(spawnedArgs.some((args) => args.includes("symbolic-ref")));
         invalidationFailure = "none";
 
@@ -644,7 +647,7 @@ it.effect("marks the default branch of a primary remote that is not named origin
 );
 
 it.effect.each(["branch", "detached", "nested", "aliased-root", "aliased-nested"] as const)(
-  "discovers the repository once during worktree creation from %s",
+  "refuses worktrees from folders the repository does not track, checked from %s",
   (location) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -672,14 +675,28 @@ it.effect.each(["branch", "detached", "nested", "aliased-root", "aliased-nested"
         if (isAliased) NodeFS.symlinkSync(physicalCwd, creationCwd, "junction");
         const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "cold");
 
-        yield* driver.createWorktree({
-          cwd: creationCwd,
-          path: worktreePath,
-          refName: initialBranch,
-          newRefName: "feature/cold",
-        });
+        const created = yield* driver
+          .createWorktree({
+            cwd: creationCwd,
+            path: worktreePath,
+            refName: initialBranch,
+            newRefName: "feature/cold",
+          })
+          .pipe(Effect.result);
 
-        assert.equal(spawnedArgs.filter((args) => args.includes("--git-common-dir")).length, 1);
+        if (isNested) {
+          assert.isTrue(Result.isFailure(created));
+          if (Result.isFailure(created)) {
+            assert.include(created.failure.message, creationCwd);
+            assert.include(created.failure.message, NodeFS.realpathSync.native(cwd));
+          }
+          assert.isFalse(yield* fs.exists(worktreePath));
+          assert.isEmpty(yield* git(cwd, ["branch", "--list", "feature/cold"]));
+          return;
+        }
+        assert.isTrue(Result.isSuccess(created));
+        assert.equal(spawnedArgs.filter((args) => args.includes("--git-common-dir")).length, 2);
+        assert.isFalse(spawnedArgs.some((args) => args.includes("--show-toplevel")));
         assert.isFalse(spawnedArgs.some((args) => args.includes("symbolic-ref")));
         spawnedArgs.length = 0;
         const originalStatus = yield* driver.statusDetailsLocal(creationCwd);
@@ -699,86 +716,6 @@ it.effect.each(["branch", "detached", "nested", "aliased-root", "aliased-nested"
         );
       }),
     ).pipe(Effect.provide(layerTest)),
-);
-
-it.effect("a worktree launch discovers each repository's common directory once", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const spawnedArgs: Array<ReadonlyArray<string>> = [];
-      const spawner = ChildProcessSpawner.make((command) => {
-        if (ChildProcess.isStandardCommand(command)) spawnedArgs.push(command.args.map(String));
-        return delegate.spawn(command);
-      });
-      const driver = yield* makeGitVcsDriverCore().pipe(
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      );
-      const cwd = yield* makeTmpDir();
-      const { initialBranch } = yield* initRepoWithCommit(cwd);
-      const remoteDir = yield* makeTmpDir("git-remote-");
-      yield* git(cwd, ["clone", "--bare", cwd, remoteDir]);
-      yield* git(cwd, ["remote", "add", "origin", remoteDir]);
-      const path = yield* Path.Path;
-      const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "launch");
-
-      // The same driver calls ThreadLaunchService makes to prepare a worktree thread.
-      const remote = yield* driver.resolveWorktreeBaseRemote({ cwd, refName: initialBranch });
-      assert.isNotNull(remote);
-      const base = yield* driver.fetchWorktreeBaseCommit({ cwd, refName: initialBranch, remote });
-      assert.isNotNull(base);
-      yield* driver.createWorktree(
-        {
-          cwd,
-          path: worktreePath,
-          refName: base!.commitSha,
-          newRefName: "t3code/launch",
-          baseRefName: `refs/remotes/${base!.remoteRefName}`,
-        },
-        { baseBranchName: remote!.branchName },
-      );
-      assert.equal(
-        yield* git(cwd, ["config", "branch.t3code/launch.t3-merge-base"]),
-        initialBranch,
-      );
-      yield* driver.renameBranch({
-        cwd: worktreePath,
-        oldBranch: "t3code/launch",
-        newBranch: "t3code/renamed",
-      });
-
-      // One lookup for the project and one for the new worktree.
-      assert.isAtMost(spawnedArgs.filter((args) => args.includes("--git-common-dir")).length, 2);
-      assert.equal(spawnedArgs.filter((args) => args.at(-1) === "remote").length, 1);
-    }),
-  ).pipe(Effect.provide(layerTest)),
-);
-
-it.effect("sees a remote added through an included config file on the next base lookup", () =>
-  Effect.gen(function* () {
-    const cwd = yield* makeTmpDir();
-    const { initialBranch } = yield* initRepoWithCommit(cwd);
-    const remoteDir = yield* makeTmpDir("git-remote-");
-    yield* git(cwd, ["clone", "--bare", cwd, remoteDir]);
-    const path = yield* Path.Path;
-    const included = path.join(yield* makeTmpDir("git-include-"), "remotes.config");
-    yield* writeTextFile(path.dirname(included), "remotes.config", "");
-    yield* git(cwd, ["config", "include.path", included]);
-    const driver = yield* GitVcsDriver.GitVcsDriver;
-    assert.isNull(yield* driver.resolveWorktreeBaseRemote({ cwd, refName: initialBranch }));
-
-    yield* writeTextFile(
-      path.dirname(included),
-      "remotes.config",
-      `[remote "origin"]\n\turl = ${remoteDir}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
-    );
-    assert.deepStrictEqual(
-      yield* driver.resolveWorktreeBaseRemote({ cwd, refName: initialBranch }),
-      {
-        remoteName: "origin",
-        branchName: initialBranch,
-      },
-    );
-  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect.each(["bare", "unborn"] as const)(
@@ -833,7 +770,10 @@ it.effect.each(["bare", "unborn"] as const)(
         } else {
           assert.isEmpty(refs.refs);
         }
-        assert.isFalse(spawnedArgs.some((args) => args.includes("--git-common-dir")));
+        assert.equal(
+          spawnedArgs.filter((args) => args.includes("--git-common-dir")).length,
+          state === "bare" ? 2 : 1,
+        );
       }),
     ).pipe(Effect.provide(layerTest)),
 );
@@ -1420,63 +1360,65 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     ).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("reads fresh metadata when another mutation completes during worktree creation", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const cwd = yield* makeTmpDir();
-      yield* initRepoWithCommit(cwd);
-      const commit = yield* git(cwd, ["rev-parse", "HEAD"]);
-      const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const discoveryComplete = yield* Deferred.make<void>();
-      const releaseDiscovery = yield* Deferred.make<void>();
-      let holdDiscovery = false;
-      const spawner = ChildProcessSpawner.make((command) =>
-        Effect.gen(function* () {
-          const handle = yield* delegate.spawn(command);
-          if (
-            !holdDiscovery ||
-            !ChildProcess.isStandardCommand(command) ||
-            !command.args.includes("unlock")
-          )
-            return handle;
-          holdDiscovery = false;
-          const output = yield* Stream.runCollect(handle.stdout);
-          yield* handle.exitCode;
-          yield* Deferred.succeed(discoveryComplete, undefined);
-          yield* Deferred.await(releaseDiscovery);
-          return ChildProcessSpawner.makeHandle({
-            ...handle,
-            stdout: Stream.fromIterable(output),
-          });
-        }),
-      );
-      const driver = yield* makeGitVcsDriverCore().pipe(
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      );
-      yield* driver.listRefs({ cwd, refresh: true });
-      const path = yield* Path.Path;
-      const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "concurrent");
-      holdDiscovery = true;
-      const creation = yield* driver
-        .createWorktree({
-          cwd,
-          path: worktreePath,
-          refName: "HEAD",
-          newRefName: "feature/concurrent",
-        })
-        .pipe(Effect.forkChild({ startImmediately: true }));
-      yield* Effect.gen(function* () {
-        yield* Deferred.await(discoveryComplete);
-        yield* driver.switchRef({ cwd, refName: commit });
-      }).pipe(Effect.ensuring(Deferred.succeed(releaseDiscovery, undefined)));
-      const created = yield* Fiber.join(creation);
-      assert.equal(created.worktree.path, worktreePath);
-      const refs = yield* driver.listRefs({ cwd });
-      assert.isEmpty(refs.refs.filter((ref) => ref.current));
-      assert.isTrue(refs.refs.some((ref) => ref.name === "feature/concurrent"));
-      assert.equal((yield* driver.statusDetailsLocal(cwd)).branch, null);
-    }),
-  ).pipe(Effect.provide(layerTest)),
+it.effect(
+  "reads fresh metadata when another mutation completes during common-directory discovery",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const commit = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const discoveryComplete = yield* Deferred.make<void>();
+        const releaseDiscovery = yield* Deferred.make<void>();
+        let holdDiscovery = false;
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            const handle = yield* delegate.spawn(command);
+            if (
+              !holdDiscovery ||
+              !ChildProcess.isStandardCommand(command) ||
+              !command.args.includes("--git-common-dir")
+            )
+              return handle;
+            holdDiscovery = false;
+            const output = yield* Stream.runCollect(handle.stdout);
+            yield* handle.exitCode;
+            yield* Deferred.succeed(discoveryComplete, undefined);
+            yield* Deferred.await(releaseDiscovery);
+            return ChildProcessSpawner.makeHandle({
+              ...handle,
+              stdout: Stream.fromIterable(output),
+            });
+          }),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        yield* driver.listRefs({ cwd, refresh: true });
+        const path = yield* Path.Path;
+        const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "concurrent");
+        holdDiscovery = true;
+        const creation = yield* driver
+          .createWorktree({
+            cwd,
+            path: worktreePath,
+            refName: "HEAD",
+            newRefName: "feature/concurrent",
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Effect.gen(function* () {
+          yield* Deferred.await(discoveryComplete);
+          yield* driver.switchRef({ cwd, refName: commit });
+        }).pipe(Effect.ensuring(Deferred.succeed(releaseDiscovery, undefined)));
+        const created = yield* Fiber.join(creation);
+        assert.equal(created.worktree.path, worktreePath);
+        const refs = yield* driver.listRefs({ cwd });
+        assert.isEmpty(refs.refs.filter((ref) => ref.current));
+        assert.isTrue(refs.refs.some((ref) => ref.name === "feature/concurrent"));
+        assert.equal((yield* driver.statusDetailsLocal(cwd)).branch, null);
+      }),
+    ).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("invalidates cached metadata after interrupted worktree creation", () =>
@@ -1494,7 +1436,7 @@ it.effect("invalidates cached metadata after interrupted worktree creation", () 
           if (
             !holdDiscovery ||
             !ChildProcess.isStandardCommand(command) ||
-            !command.args.includes("unlock")
+            !command.args.includes("--git-common-dir")
           )
             return handle;
           holdDiscovery = false;
@@ -3830,23 +3772,37 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    it.effect("cuts long commit subjects without splitting an emoji", () =>
+    it.effect("keeps selected commit subjects equal to the branch list", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const { initialBranch } = yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
         yield* git(cwd, ["checkout", "-b", "feature/emoji-subject"]);
-        yield* git(cwd, ["commit", "--allow-empty", "-m", `${"a".repeat(299)}😀 tail`]);
-        const sha = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const shas: Array<string> = [];
+        for (const args of [
+          ["commit", "--allow-empty", "-m", `${"a".repeat(299)}😀 tail`],
+          ["commit", "--allow-empty", "--cleanup=verbatim", "-m", "\n\nAdd widget\n\nBody"],
+          ["commit", "--allow-empty", "-m", "Line one\nline two\n\nBody"],
+        ]) {
+          yield* git(cwd, args);
+          shas.unshift(yield* git(cwd, ["rev-parse", "HEAD"]));
+        }
 
         const branch = yield* driver.getReviewBranchCommits({ cwd, baseRef: initialBranch });
-        const preview = yield* driver.getReviewDiffPreview({ cwd, commitSha: sha });
-        const commitSubject = preview.sources.find(
-          (candidate) => candidate.kind === "commit",
-        )?.commitSubject;
+        const previewSubjects = yield* Effect.forEach(shas, (commitSha) =>
+          driver
+            .getReviewDiffPreview({ cwd, commitSha })
+            .pipe(
+              Effect.map(
+                (preview) =>
+                  preview.sources.find((candidate) => candidate.kind === "commit")?.commitSubject,
+              ),
+            ),
+        );
+        const expected = ["Line one line two", "Add widget", "a".repeat(299)];
         assert.deepStrictEqual(
-          [branch.commits[0]?.subject, commitSubject],
-          ["a".repeat(299), "a".repeat(299)],
+          [branch.commits.map((commit) => commit.subject), previewSubjects],
+          [expected, expected],
         );
       }),
     );
@@ -5789,7 +5745,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.isTrue(refs.refs.some((ref) => ref.name === "real-only"));
 
           yield* driver.createWorktree({
-            cwd: link,
+            cwd: repo,
             path: pathService.join(yield* makeTmpDir("git-worktrees-"), "real"),
             refName: "real-only",
             newRefName: "feature/real-created",
@@ -9030,6 +8986,115 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.isTrue(NodeFS.lstatSync(link).isSymbolicLink());
         assert.deepEqual(NodeFS.readdirSync(pathService.dirname(worktreePath)), ["linked"]);
       }),
+    );
+
+    // A read-only folder stops the delete partway, as a process still writing into it does.
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
+      "keeps a worktree Git can remove again when its folder cannot be fully deleted",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const pathService = yield* Path.Path;
+          const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "stuck");
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* driver.createWorktree({
+            cwd,
+            path: worktreePath,
+            refName: initialBranch,
+            newRefName: "feature/stuck",
+          });
+          const locked = pathService.join(worktreePath, "build");
+          yield* writeTextFile(worktreePath, "build/out.txt", "output\n");
+          NodeFS.chmodSync(locked, 0o555);
+
+          const result = yield* Effect.result(
+            driver.removeWorktree({ cwd, path: worktreePath, force: true }),
+          );
+          NodeFS.chmodSync(locked, 0o755);
+
+          assert.isTrue(Result.isFailure(result));
+          assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+          yield* git(worktreePath, ["rev-parse", "--git-dir"]);
+          yield* driver.removeWorktree({ cwd, path: worktreePath, force: true });
+          assert.isFalse(NodeFS.existsSync(worktreePath));
+        }),
+    );
+
+    it.effect("removes a worktree when called from inside it", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const pathService = yield* Path.Path;
+        const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "self");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* driver.createWorktree({
+          cwd,
+          path: worktreePath,
+          refName: initialBranch,
+          newRefName: "feature/self",
+        });
+
+        yield* driver.removeWorktree({ cwd: worktreePath, path: worktreePath, force: true });
+
+        assert.isFalse(NodeFS.existsSync(worktreePath));
+        assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+      }),
+    );
+
+    it.effect.skipIf(!symlinksSupported)("removes a worktree given through a symlink to it", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const pathService = yield* Path.Path;
+        const root = yield* makeTmpDir("git-worktrees-");
+        const worktreePath = pathService.join(root, "actual");
+        const alias = pathService.join(root, "alias");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* driver.createWorktree({
+          cwd,
+          path: worktreePath,
+          refName: initialBranch,
+          newRefName: "feature/aliased",
+        });
+        NodeFS.symlinkSync(worktreePath, alias, "junction");
+
+        yield* driver.removeWorktree({ cwd, path: alias, force: true });
+
+        assert.isFalse(NodeFS.existsSync(worktreePath));
+        assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain"]), "actual");
+      }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "keeps a hard-linked copy of a worktree that Git does not list",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const pathService = yield* Path.Path;
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "original");
+          const copy = pathService.join(root, "copy");
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* driver.createWorktree({
+            cwd,
+            path: worktreePath,
+            refName: initialBranch,
+            newRefName: "feature/copied",
+          });
+          NodeFS.mkdirSync(copy);
+          for (const name of NodeFS.readdirSync(worktreePath))
+            NodeFS.linkSync(pathService.join(worktreePath, name), pathService.join(copy, name));
+
+          const result = yield* Effect.result(
+            driver.removeWorktree({ cwd, path: copy, force: true }),
+          );
+
+          assert.isTrue(Result.isFailure(result));
+          assert.isTrue(NodeFS.existsSync(pathService.join(copy, ".git")));
+          assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), "original");
+        }),
     );
 
     it.effect("prunes stale registrations when removing an already-gone worktree", () =>

@@ -24,7 +24,6 @@ import { useRef, useState } from "react";
 import {
   decodeProjectScriptKeybindingRule,
   keybindingValueForCommand,
-  projectScriptKeybindingSaveWarning,
 } from "../../lib/projectScriptKeybindings";
 import {
   buildProjectScript,
@@ -66,17 +65,20 @@ export function useProjectScriptSettings(
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, "project actions update");
-  const upsertKeybinding = useAtomCommand(serverEnvironment.upsertKeybinding, {
-    reportFailure: false,
-  });
-  const removeKeybinding = useAtomCommand(serverEnvironment.removeKeybinding, {
-    reportFailure: false,
-  });
+  const upsertKeybinding = useAtomCommand(
+    serverEnvironment.upsertKeybinding,
+    "action shortcut update",
+  );
+  const removeKeybinding = useAtomCommand(
+    serverEnvironment.removeKeybinding,
+    "action shortcut removal",
+  );
 
   async function persist(
     transform: (current: readonly ProjectScript[]) => readonly ProjectScript[] | null,
     scriptId?: string,
     keybinding?: string | null,
+    onSettingsSaved?: () => void,
   ): Promise<AtomCommandResult<void, unknown>> {
     if (savingRef.current || targets.length === 0) {
       const message = m(msg("No available machine, or another action change is saving."));
@@ -105,7 +107,7 @@ export function useProjectScriptSettings(
     }
     savingRef.current = true;
     setSaving(true);
-    return writeTargets(transform, scriptId, keybinding).finally(() => {
+    return writeTargets(transform, scriptId, keybinding, onSettingsSaved).finally(() => {
       savingRef.current = false;
       setSaving(false);
     });
@@ -115,6 +117,7 @@ export function useProjectScriptSettings(
     transform: (current: readonly ProjectScript[]) => readonly ProjectScript[] | null,
     scriptId: string | undefined,
     keybinding: string | null | undefined,
+    onSettingsSaved: (() => void) | undefined,
   ): Promise<AtomCommandResult<void, unknown>> {
     for (const { environmentId, settings, keybindings, project } of targets) {
       const current = project
@@ -143,6 +146,7 @@ export function useProjectScriptSettings(
         },
       });
       if (result._tag === "Failure") return reportScriptFailure(result);
+      onSettingsSaved?.();
       const changedIds = scriptId
         ? [scriptId]
         : current
@@ -182,15 +186,18 @@ export function useProjectScriptSettings(
           : previous && !retainedElsewhere
             ? await removeKeybinding({ environmentId, input: previous })
             : null;
-        if (bindingResult?._tag === "Failure") {
-          toastManager.add(projectScriptKeybindingSaveWarning());
-        }
+        if (bindingResult?._tag === "Failure") return reportScriptFailure(bindingResult);
       }
     }
     return AsyncResult.success(undefined);
   }
 
-  function submit(scriptId: string | null, input: NewProjectScriptInput) {
+  function submit(
+    scriptId: string | null,
+    input: NewProjectScriptInput,
+    onActionCreated?: (scriptId: string) => void,
+    retryingCreation = false,
+  ) {
     const existingIds = [
       ...projects.flatMap((project) => project.scripts.map((script) => script.id)),
       ...targets.flatMap(({ settings, project }) =>
@@ -205,15 +212,20 @@ export function useProjectScriptSettings(
     ];
     const id = scriptId ?? nextProjectScriptId(input.name, existingIds);
     const next = buildProjectScript(id, input);
+    const creating = scriptId === null || retryingCreation;
     return persist(
       (current) => {
         const updated = current.map((script) =>
           script.id === id ? next : releaseClaimedRoles(script, input),
         );
-        return scriptId === null ? [...updated, next] : updated;
+        // A retried creation may have reached only some targets before failing.
+        return creating && !current.some((script) => script.id === id)
+          ? [...updated, next]
+          : updated;
       },
       id,
       input.keybinding,
+      creating ? () => onActionCreated?.(id) : undefined,
     );
   }
 

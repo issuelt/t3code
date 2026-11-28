@@ -25,6 +25,7 @@ import {
 } from "./pending-thread-creation";
 import { serverEnvironment } from "./server";
 import { environmentShell } from "./shell";
+import { environmentPresentations } from "./presentation";
 import { threadOutboxManager } from "./thread-outbox";
 
 export const threadFamilies = createThreadFamilyAtoms(
@@ -46,6 +47,7 @@ export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
 );
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
+  connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
 });
@@ -64,6 +66,7 @@ export const steadyShellsHoldingAtom = steadyShells.holdingAtom;
 export const steadyNavigationThreadShellsAtom = createListThreadShellsAtom({
   threadsAtom: createEnvironmentThreadShellAtoms({
     catalogValueAtom: environmentCatalog.catalogValueAtom,
+    connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
     snapshotAtom: steadyShells.snapshotAtom,
     hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
   }).navigationThreadShellsAtom,

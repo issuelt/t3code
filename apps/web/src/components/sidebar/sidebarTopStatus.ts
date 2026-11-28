@@ -72,6 +72,8 @@ export function sidebarTopStatusKind(
   attention: { readonly isUnread: boolean; readonly isWoke?: boolean },
 ): SidebarV2TopStatusKind | null {
   if (status === "preparing") return "working";
+  // Connection states describe the environment, not the run; rows show them on their own.
+  if (status === "connecting" || status === "reconnecting" || status === "offline") return null;
   if (status !== "ready") return status;
   if (attention.isWoke) return "woke";
   return attention.isUnread ? "done" : null;
