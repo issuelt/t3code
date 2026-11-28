@@ -10,7 +10,8 @@
     {
       "number": 15975,
       "takenSha": "b5d05a6ebf3c0b99a097f2a197983cb1203669c6",
-      "reason": "Home agent that manages threads across machines"
+      "reason": "Home agent that manages threads across machines",
+      "closedUpstream": true
     },
     {
       "number": 17195,
@@ -38,9 +39,9 @@
       "closedUpstream": true
     },
     {
-      "number": 31169,
-      "takenSha": "21d6fe6c7f65b32962fcea1fcfcb00b6ace178f5",
-      "reason": "Providers re-check after late shell PATH; rebuild only missing installs or Codex launch failures"
+      "number": 35260,
+      "takenSha": "d15f7df9d48a8df93bda4e710814c8e349b0b382",
+      "reason": "Inline videos stop when they scroll out of view"
     },
     {
       "number": 38587,
@@ -48,9 +49,9 @@
       "reason": "Muse threads can use Auto mode"
     },
     {
-      "number": 42578,
-      "takenSha": "b4a4ee90f6111c8d1c1af9a8b13d0f2eee1c04b3",
-      "reason": "Worktree launches look up the repository's git directory once"
+      "number": 42260,
+      "takenSha": "6f163cbd6c5aef920b1d27867200b52f06e10b5c",
+      "reason": "Worktree index swap no longer leaves Git commands locked out"
     },
     {
       "number": 42601,
@@ -63,16 +64,6 @@
       "reason": "Mobile launch with many environments does less work"
     },
     {
-      "number": 42700,
-      "takenSha": "1f109467668fd739126a3880b8c50579061b6b9d",
-      "reason": "Cursor follow-up turns reuse the agent's MCP connections"
-    },
-    {
-      "number": 43651,
-      "takenSha": "5082cc7c4653bcc81c1f53ebe5bf5715c6464719",
-      "reason": "Source control discovery runs its probes in parallel"
-    },
-    {
       "number": 43811,
       "takenSha": "e38016703b988b1741332a2db3a263c0995275a9",
       "reason": "Claude agent-file hooks and MCP servers run at Full access in folders opened only through T3"
@@ -83,9 +74,39 @@
       "reason": "MCP Apps can compile WebAssembly"
     },
     {
-      "number": 44020,
-      "takenSha": "cd76e5c88df6214502a47ff1426c4b7d002dc227",
-      "reason": "Idle threads detach from shared provider sessions, so the session table stops growing per thread"
+      "number": 44324,
+      "takenSha": "2571be39190e1b651a2a63e6d680812a99962f35",
+      "reason": "SQLite catches up the WAL only after a checkpoint leaves frames behind"
+    },
+    {
+      "number": 44696,
+      "takenSha": "b8229d398245334ccb6d3d5f8c1ffec96b24d57d",
+      "reason": "Open threads keep their provider session loaded while idle"
+    },
+    {
+      "number": 44742,
+      "takenSha": "4b16012003196fa024aa21a44d6771dd5a63764b",
+      "reason": "Delegated task results and background wakes no longer un-settle a thread"
+    },
+    {
+      "number": 44833,
+      "takenSha": "0b81adbc677cbdb6adcf10671dc98012bebfceab",
+      "reason": "Typing, scrolling and switching threads re-render far fewer components"
+    },
+    {
+      "number": 44850,
+      "takenSha": "80094f2d715e73724a8aabaa476f1e9b3abac263",
+      "reason": "Routes that keep dropping sessions cool down; DPoP ath hashes are cached"
+    },
+    {
+      "number": 45024,
+      "takenSha": "809b9b417b4565b5dbdc14584fd61381eaefc332",
+      "reason": "Connection moves back to LAN right after a T3 Connect connect"
+    },
+    {
+      "number": 45026,
+      "takenSha": "ad70b4ad0a9915dcaa175167da0599aa962ae3bd",
+      "reason": "Sidebar toggle no longer re-renders every thread row"
     }
   ]
 }
