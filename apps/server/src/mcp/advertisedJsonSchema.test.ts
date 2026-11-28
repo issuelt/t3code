@@ -59,12 +59,7 @@ it("advertises typed model selection fields, so clients do not invent their shap
           properties: {
             instanceId: { type: "string" },
             model: { type: "string" },
-            options: {
-              anyOf: [
-                { type: "array", items: { type: "object", required: ["id", "value"] } },
-                { type: "object" },
-              ],
-            },
+            options: { type: "object" },
           },
           required: ["model"],
           anyOf: [{ required: ["instanceId"] }, { required: ["provider"] }],

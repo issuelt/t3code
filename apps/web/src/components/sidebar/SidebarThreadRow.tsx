@@ -791,16 +791,16 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
           className: "text-muted-foreground",
         }
       : topStatusKind === null
-      ? null
-      : {
-          ...SIDEBAR_TOP_STATUS[topStatusKind],
-          label:
-            status === "preparing"
-              ? gt("Setting up")
-              : status === "working" && thread.goal?.status === "active"
-                ? gt("Goal", { $context: "thread status: working on a goal" })
-                : messages(SIDEBAR_TOP_STATUS[topStatusKind].label),
-        };
+        ? null
+        : {
+            ...SIDEBAR_TOP_STATUS[topStatusKind],
+            label:
+              status === "preparing"
+                ? gt("Setting up")
+                : status === "working" && thread.goal?.status === "active"
+                  ? gt("Goal", { $context: "thread status: working on a goal" })
+                  : messages(SIDEBAR_TOP_STATUS[topStatusKind].label),
+          };
   const isWokeStatus = topStatusKind === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
