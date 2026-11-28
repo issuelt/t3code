@@ -59,6 +59,7 @@ const skillTrigger = { kind: "skill", query: "te", rangeStart: 0, rangeEnd: 3 } 
 
 function menuHandler(overrides: Partial<Parameters<typeof composerCommandKeyHandler>[0]> = {}) {
   const input: Parameters<typeof composerCommandKeyHandler>[0] = {
+    composerRichTextEnabled: true,
     promptSuggestion: null,
     dismissPromptSuggestion: vi.fn(),
     getShortcutContext: () => ({}) as never,

@@ -755,11 +755,12 @@ export function createEnvironmentThreadShellAtoms(input: {
     const byId = new Map<EnvironmentId, Map<ThreadId, EnvironmentThreadShell>>();
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
+      const connectionPhase = get(input.connectionPhaseAtom(environmentId));
       const previousShells = previousQuietShellsById.get(environmentId);
       const shells = new Map<ThreadId, EnvironmentThreadShell>();
       for (const thread of get(environmentThreadsAtom(environmentId))) {
         if (hidden.has(threadKey({ environmentId, threadId: thread.id }))) continue;
-        const current = scopedThread(environmentId, thread, subagentRequests);
+        const current = scopedThread(environmentId, thread, subagentRequests, connectionPhase);
         const previous = previousShells?.get(thread.id);
         const shell =
           previous !== undefined &&
