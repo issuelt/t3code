@@ -846,6 +846,27 @@ it("keeps secret cards while their run is live and link cards until someone writ
     creationSource: "web" as const,
     updatedAt: at(seconds),
   });
+  const runs = [
+    {
+      id: RunId.make("live-run"),
+      status: "running" as const,
+      userMessageId: MessageId.make("go"),
+      requestedAt: at(5),
+    },
+    {
+      id: RunId.make("done-run"),
+      status: "completed" as const,
+      userMessageId: MessageId.make("old"),
+      requestedAt: at(1),
+    },
+    // T3 Code's own idle compaction is running, but shells treat it as silent.
+    {
+      id: RunId.make("idle-compaction-run"),
+      status: "running" as const,
+      userMessageId: MessageId.make("idle-compact"),
+      requestedAt: at(5),
+    },
+  ];
   const pending = derivePendingUserOnlyRequests({
     turnItems: [
       secret("live-secret", "live-run"),
@@ -854,16 +875,8 @@ it("keeps secret cards while their run is live and link cards until someone writ
       link("old-link", 2),
       link("new-link", 6),
     ],
-    runs: [
-      { id: RunId.make("live-run"), status: "running", userMessageId: MessageId.make("go") },
-      { id: RunId.make("done-run"), status: "completed", userMessageId: MessageId.make("old") },
-      // T3 Code's own idle compaction is running, but shells treat it as silent.
-      {
-        id: RunId.make("idle-compaction-run"),
-        status: "running",
-        userMessageId: MessageId.make("idle-compact"),
-      },
-    ],
+    runs,
+
     messages: [
       userMessage(4),
       {
@@ -878,6 +891,20 @@ it("keeps secret cards while their run is live and link cards until someone writ
     ],
   });
   expect(pending.map((request) => request.itemId)).toEqual(["live-secret", "new-link"]);
+  // A run that completed after the link card was asked moves past it, as the server's shell does.
+  const laterRun = {
+    id: RunId.make("later-run"),
+    status: "completed" as const,
+    userMessageId: MessageId.make("later"),
+    requestedAt: at(7),
+  };
+  expect(
+    derivePendingUserOnlyRequests({
+      turnItems: [link("new-link", 6)],
+      runs: [...runs, laterRun],
+      messages: [userMessage(4)],
+    }).map((request) => request.itemId),
+  ).toEqual([]);
 });
 
 it("names the characters of an approval that a screen would not draw", () => {
