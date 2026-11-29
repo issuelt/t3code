@@ -427,6 +427,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out the release script
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git sparse-checkout set --no-cone '/.github/fork/'
+          git -c checkout.workers=0 checkout -q --detach FETCH_HEAD
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           pattern: desktop-*
@@ -441,10 +449,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           NAME: ${{ inputs.name }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          ls release-assets/nightly-mac.yml release-assets/nightly-linux.yml release-assets/nightly.yml
           (cd release-assets && sha256sum t3-*.tar.gz t3-*.zip > SHA256SUMS && cat SHA256SUMS)
+          bash .github/fork/release-assets.sh check "$VERSION" <(ls release-assets) release-assets/SHA256SUMS
           gh release create "$TAG" release-assets/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
