@@ -24,17 +24,17 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build ${{ inputs.platform }}
-    runs-on: ${{ inputs.platform == 'mac' && (vars.FORK_MAC_RUNNER || 'macos-15') || 'windows-2025' }}
-    timeout-minutes: 90
+  # Hosted, since the self-hosted Mac runner has no gh.
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
     steps:
-      - name: Resolve the tag and platform
-        shell: bash
+      - name: Resolve the tag
+        id: sha
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-          PLATFORM: ${{ inputs.platform }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]] || { echo "Not a nightly tag: $TAG" >&2; exit 1; }
@@ -42,13 +42,29 @@ jobs:
           sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null ||
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "$TAG does not name a commit; create the draft with --target <sha>" >&2; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ inputs.platform }}
+    needs: resolve
+    runs-on: ${{ inputs.platform == 'mac' && (vars.FORK_MAC_RUNNER || 'macos-15') || 'windows-2025' }}
+    timeout-minutes: 90
+    steps:
+      - name: Resolve the platform
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
           case "$PLATFORM" in
             mac) set -- dmg arm64 aarch64-apple-darwin darwin-arm64 "" nightly-mac.yml ;;
             win) set -- nsis x64 x86_64-pc-windows-msvc win32-x64 .exe nightly.yml ;;
           esac
           {
             echo "VERSION=${TAG#v}"
-            echo "SHA=$sha"
+            echo "SHA=$SHA"
             echo "TARGET=$1"
             echo "ARCH=$2"
             echo "RUST_TARGET=$3"
