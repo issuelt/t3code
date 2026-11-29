@@ -34,7 +34,12 @@ check() {
 add() {
   local tag="$1" dir="$2" repo="$GITHUB_REPOSITORY" work gaps
   work="$(mktemp -d)"
-  gh release download "$tag" --repo "$repo" --pattern SHA256SUMS --dir "$work" || : >"$work/SHA256SUMS"
+  # Start empty only when the release has no SHA256SUMS; a failed download must not drop other lines.
+  if gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' | grep -qxF SHA256SUMS; then
+    gh release download "$tag" --repo "$repo" --pattern SHA256SUMS --dir "$work"
+  else
+    : >"$work/SHA256SUMS"
+  fi
   (cd "$dir" && sha256sum ./*) | sed 's#  \./#  #' >"$work/new-sums"
   # Keep every other file's line and replace the lines of the files uploaded here.
   awk 'NR == FNR { replaced[$2] = 1; next } !($2 in replaced)' "$work/new-sums" "$work/SHA256SUMS" >"$dir/SHA256SUMS"
