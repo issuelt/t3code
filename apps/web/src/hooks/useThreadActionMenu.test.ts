@@ -49,7 +49,6 @@ vi.mock("../state/session", () => ({
   readEnvironmentScopeDenied: (environmentId: string) => !state.granted.has(environmentId),
 }));
 vi.mock("../state/entities", () => ({
-  readEnvironmentCanContinueElsewhere: () => false,
   readEnvironmentHomeThreadId: () => null,
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
@@ -64,6 +63,10 @@ vi.mock("../state/entities", () => ({
     latestRun: state.latestRun,
   }),
   useProjects: () => [{ id: "project", environmentId: "secondary" }],
+}));
+vi.mock("../state/threadHandoff", () => ({
+  openThreadHandoffDialog: () => {},
+  readCanMoveThreads: () => false,
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
 vi.mock("../state/home", () => ({ homeEnvironment: { startFresh: "start-fresh" } }));

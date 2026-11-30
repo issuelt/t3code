@@ -11,7 +11,6 @@ import {
   WorkFilesApplied,
   type WorkFilesReceiveInput,
   type WorkFilesReceiveResult,
-  type WorkFilesSummary,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -83,14 +82,6 @@ export interface ReceiveResponse {
   readonly status: number;
   readonly body: string;
 }
-
-export const summaryOf = (selection: WorkFilesSelection): WorkFilesSummary => ({
-  directory: selection.root,
-  fileCount: selection.files.length,
-  totalBytes: selection.totalBytes,
-  deletionCount: selection.deletions.length,
-  refusal: selection.refusal,
-});
 
 /** Receiving files edits the checkout, so a link needs at least auto-accept-edits; null when it has it. */
 export const receiveAccessRefusal = (access: AuthMcpClientAccess) =>

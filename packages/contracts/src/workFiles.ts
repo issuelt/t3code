@@ -1,42 +1,10 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, ProjectId, ThreadId } from "./baseSchemas.ts";
+import { ProjectId } from "./baseSchemas.ts";
 
 /** Whether work moving to another environment brings its working directory's files. */
 export const WorkFilesMode = Schema.Literals(["transfer", "skip"]);
 export type WorkFilesMode = typeof WorkFilesMode.Type;
-
-/** What a thread's working directory would carry to another environment. */
-export const WorkFilesSummary = Schema.Struct({
-  directory: Schema.String,
-  fileCount: Schema.Int,
-  totalBytes: Schema.Int,
-  deletionCount: Schema.Int,
-  /** Why the files cannot go, with the numbers; null when they can. */
-  refusal: Schema.NullOr(Schema.String),
-});
-export type WorkFilesSummary = typeof WorkFilesSummary.Type;
-
-export const ThreadWorkFilesSummaryInput = Schema.Struct({ threadId: ThreadId });
-export type ThreadWorkFilesSummaryInput = typeof ThreadWorkFilesSummaryInput.Type;
-
-export const ThreadContinueOnEnvironmentInput = Schema.Struct({
-  threadId: ThreadId,
-  /** A linked environment this one reaches. */
-  environmentId: EnvironmentId,
-  workFiles: WorkFilesMode,
-});
-export type ThreadContinueOnEnvironmentInput = typeof ThreadContinueOnEnvironmentInput.Type;
-
-export const ThreadContinueOnEnvironmentResult = Schema.Struct({
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  projectId: ProjectId,
-  /** What this environment calls the other one. */
-  label: Schema.String,
-  transferredFiles: Schema.Int,
-});
-export type ThreadContinueOnEnvironmentResult = typeof ThreadContinueOnEnvironmentResult.Type;
 
 export class WorkFilesTransferError extends Schema.TaggedError<WorkFilesTransferError>()(
   "WorkFilesTransferError",

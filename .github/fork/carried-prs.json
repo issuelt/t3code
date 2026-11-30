@@ -49,11 +49,6 @@
       "reason": "Muse threads can use Auto mode"
     },
     {
-      "number": 42260,
-      "takenSha": "6f163cbd6c5aef920b1d27867200b52f06e10b5c",
-      "reason": "Worktree index swap no longer leaves Git commands locked out"
-    },
-    {
       "number": 42601,
       "takenSha": "86ad93943fdf568554120d2ed08a4fcd8b89a9d6",
       "reason": "A turn folding under the reader no longer re-arms live follow"
@@ -102,11 +97,6 @@
       "number": 45024,
       "takenSha": "809b9b417b4565b5dbdc14584fd61381eaefc332",
       "reason": "Connection moves back to LAN right after a T3 Connect connect"
-    },
-    {
-      "number": 45026,
-      "takenSha": "ad70b4ad0a9915dcaa175167da0599aa962ae3bd",
-      "reason": "Sidebar toggle no longer re-renders every thread row"
     }
   ]
 }

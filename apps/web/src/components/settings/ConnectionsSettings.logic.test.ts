@@ -5,6 +5,7 @@ import {
   connectLinkOrigin,
   applyWslEnableSelection,
   endpointDefaultPreferenceKey,
+  formatAccessTimestamp,
   isServerNetworkAccessible,
   parseManualDesktopSshTarget,
   resolveAccessEnvironmentId,
@@ -47,6 +48,19 @@ describe("togglePairingScopeSelection", () => {
     },
   ] as const)("$label", ({ current, scope, checked, expected }) => {
     expect(togglePairingScopeSelection(current, scope, checked)).toEqual(expected);
+  });
+});
+
+describe("formatAccessTimestamp", () => {
+  const afternoon = new Date(2026, 0, 2, 13, 5).toISOString();
+
+  it("follows the Time format setting", () => {
+    expect(formatAccessTimestamp(afternoon, "24-hour")).toContain("13:05");
+    expect(formatAccessTimestamp(afternoon, "12-hour")).toMatch(/1:05\s?PM/);
+  });
+
+  it("keeps a value it cannot parse", () => {
+    expect(formatAccessTimestamp("soon", "24-hour")).toBe("soon");
   });
 });
 
