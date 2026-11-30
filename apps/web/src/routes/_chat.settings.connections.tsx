@@ -7,7 +7,7 @@ function SettingsConnectionsRoute() {
 }
 
 export const Route = createFileRoute("/_chat/settings/connections")({
-  // `connect` opens Add environment at that address, as "Continue on another machine" does.
+  // `connect` opens Add environment at that address.
   // Only the origin stays, so the link can never carry a pairing token.
   validateSearch: (raw: Record<string, unknown>) => {
     const origin = connectLinkOrigin(raw.connect);

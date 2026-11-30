@@ -9,7 +9,6 @@ export type ThreadActionMenuId =
   | "new-thread-on-branch"
   | "filter-by-project"
   | "turn-into-project"
-  | "continue-elsewhere"
   | "project-settings"
   | "pin"
   | "unpin"
@@ -25,6 +24,7 @@ export type ThreadActionMenuId =
   | "regenerate-title"
   | "mark-unread"
   | "share-guest"
+  | "continue-elsewhere"
   | "copy"
   | "copy-path"
   | "copy-branch"
@@ -127,10 +127,10 @@ export interface ThreadActionMenuState {
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
   /** Guest links need their own grant, so the caller checks it instead of `canOperate`. */
   readonly canShareWithGuest?: boolean;
+  /** The thread's machine offers links, this client may move threads, and no move is under way. */
+  readonly canContinueElsewhere?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
-  /** A server with linked machines, which can start this thread's work on one of them. */
-  readonly canContinueElsewhere?: boolean;
   /** Active Home thread: hides normal thread lifecycle/git actions and offers Start fresh. */
   readonly isHome?: boolean;
 }
@@ -297,6 +297,17 @@ export function buildThreadActionMenuItems(
               },
             ]
           : []),
+        ...(state.canContinueElsewhere
+          ? [
+              {
+                id: "continue-elsewhere" as const,
+                label: resolve(msg("Continue on another machine…")),
+                icon: "monitor-up",
+                // A move waits for nothing: the server refuses one while a turn runs.
+                disabled: state.isRunning,
+              },
+            ]
+          : []),
         ...(state.projectFilter
           ? [
               {
@@ -315,15 +326,6 @@ export function buildThreadActionMenuItems(
                 label: resolve(msg("Turn into project")),
                 icon: "folder-plus",
                 disabled: state.isRunning,
-              },
-            ]
-          : []),
-        ...(state.canContinueElsewhere
-          ? [
-              {
-                id: "continue-elsewhere" as const,
-                label: resolve(msg("Continue on another machine")),
-                icon: "monitor-up",
               },
             ]
           : []),

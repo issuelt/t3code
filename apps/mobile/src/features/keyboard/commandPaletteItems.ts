@@ -120,8 +120,9 @@ export function nextPaletteIndex(index: number, direction: -1 | 1, count: number
 }
 
 /**
- * The palette's project and thread rows. New-thread rows leave out Home's folder; thread rows
- * keep every project's name, so older Home threads still show and match it.
+ * The palette's project and thread rows, with projects kept in the order given (the sidebar's).
+ * New-thread rows leave out Home's folder; thread rows keep every project's name, so older Home
+ * threads still show and match it.
  */
 export function commandPaletteEntityItems(input: {
   readonly projects: ReadonlyArray<EnvironmentProject>;
@@ -156,23 +157,21 @@ export function commandPaletteEntityItems(input: {
         scopedProjectKey(activeThread.environmentId, activeThread.projectId),
       ) ?? null)
     : null;
-  const openProjects = newThreadProjects.filter((project) => project.archivedAt == null);
-  const projectItems: CommandPaletteItem[] = [
-    ...openProjects.filter((project) => project.pinnedAt != null),
-    ...openProjects.filter((project) => project.pinnedAt == null),
-  ].map((project) => ({
-    key: `project:${scopedProjectKey(project.environmentId, project.id)}`,
-    kind: "project",
-    project,
-    title: project.title,
-    detail: input.resolve(
-      msg("New thread · {environment}", {
-        environment: input.environmentLabel(project.environmentId),
-      }),
-    ),
-    searchTerms: [project.workspaceRoot, "new thread", "project"],
-    run: () => input.openDraft(project),
-  }));
+  const projectItems: CommandPaletteItem[] = newThreadProjects
+    .filter((project) => project.archivedAt == null)
+    .map((project) => ({
+      key: `project:${scopedProjectKey(project.environmentId, project.id)}`,
+      kind: "project",
+      project,
+      title: project.title,
+      detail: input.resolve(
+        msg("New thread · {environment}", {
+          environment: input.environmentLabel(project.environmentId),
+        }),
+      ),
+      searchTerms: [project.workspaceRoot, "new thread", "project"],
+      run: () => input.openDraft(project),
+    }));
   const threadItems: CommandPaletteItem[] = input.threads
     .filter(
       (thread) =>

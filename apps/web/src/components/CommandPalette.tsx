@@ -90,7 +90,6 @@ import {
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
-  MonitorUpIcon,
   WorkflowIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
@@ -156,7 +155,6 @@ import {
 } from "../state/environments";
 import {
   useAnyEnvironmentHiding,
-  useEnvironmentCanContinueElsewhere,
   useDelegatedUnderParent,
   useHiddenThreadKeys,
   useEnvironmentThreadRefs,
@@ -290,7 +288,6 @@ import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
-import { openContinueOnMachineDialog } from "./chat/continueOnMachineDialogState";
 import { openUseInAnotherApp } from "./mcp/UseInAnotherAppDialog";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom, primaryServerSettingsAtom } from "../state/server";
@@ -558,9 +555,6 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadIsHome =
     !!activeThread && activeThreadServerConfig?.settings.home.threadId === activeThread.id;
   const activeThreadIsHomeFolder = !!activeThread && isHomeThreadId(activeThread.id);
-  const canContinueActiveThreadElsewhere = useEnvironmentCanContinueElsewhere(
-    activeThread?.environmentId ?? null,
-  );
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
   );
@@ -1698,20 +1692,6 @@ function OpenCommandPaletteDialog(props: {
       icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         openGuestShareDialog(threadRef);
-      },
-    });
-  }
-
-  if (activeThread !== null && !activeThreadIsHome && canContinueActiveThreadElsewhere) {
-    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
-    actionItems.push({
-      kind: "action",
-      value: "action:continue-thread-elsewhere",
-      searchTerms: ["continue", "machine", "move", "transfer", "remote", "linked", "handoff"],
-      title: gt("Continue on another machine"),
-      icon: <MonitorUpIcon className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        openContinueOnMachineDialog(threadRef);
       },
     });
   }
