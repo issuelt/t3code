@@ -219,7 +219,8 @@ function SidebarUtilityItem({
   onClick: () => void;
 }) {
   return (
-    <SidebarMenuItem className="shrink-0">
+    // Shrinking below the button width spends the menu gap, so a narrow sidebar still fits every icon.
+    <SidebarMenuItem className="min-w-7">
       <SharedTooltipTrigger
         render={
           <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
