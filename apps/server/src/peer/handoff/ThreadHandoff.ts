@@ -930,33 +930,39 @@ const make = Effect.gen(function* () {
     forkParked(
       Effect.gen(function* () {
         // Moves a restart cut short, or that were waiting for a turn that ended meanwhile.
-        const shells = yield* projections.getShellSnapshot().pipe(
-          Effect.map((snapshot) => snapshot.threads),
-          Effect.orElseSucceed(() => []),
-        );
+        const snapshot = yield* projections
+          .getShellSnapshot()
+          .pipe(Effect.orElseSucceed(() => null));
         yield* Effect.forEach(
-          shells.filter(
+          (snapshot?.threads ?? []).filter(
             (shell) => shell.handoff?.state === "pending" || shell.handoff?.state === "departing",
           ),
           (shell) => settle(shell.id),
           { discard: true },
         );
-        yield* threads.streamStoredEvents.pipe(
-          Stream.filter(
-            (stored) =>
-              stored.event.type === "run.updated" &&
-              ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
-                stored.event.payload.status,
-              ),
-          ),
-          Stream.map((stored) => stored.event.threadId),
-          Stream.merge(
-            Stream.tick("30 seconds").pipe(
-              Stream.flatMap(() => Stream.fromIterable([...recovering.keys()])),
+        // From the snapshot on: the sweep above covered everything before it, and replaying the
+        // whole event history on every restart would reload each long thread's runs.
+        yield* threads
+          .streamStoredEventsFrom({
+            eventType: "run.updated",
+            ...(snapshot === null ? {} : { afterSequence: snapshot.snapshotSequence }),
+          })
+          .pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "run.updated" &&
+                ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
+                  stored.event.payload.status,
+                ),
             ),
-          ),
-          Stream.runForEach(settle),
-        );
+            Stream.map((stored) => stored.event.threadId),
+            Stream.merge(
+              Stream.tick("30 seconds").pipe(
+                Stream.flatMap(() => Stream.fromIterable([...recovering.keys()])),
+              ),
+            ),
+            Stream.runForEach(settle),
+          );
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
