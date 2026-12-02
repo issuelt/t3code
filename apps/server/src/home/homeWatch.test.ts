@@ -335,4 +335,22 @@ describe("diffWatchedThreads over a linked environment's thread list", () => {
     );
     expect(run(done.next, userRun, home).events).toEqual([]);
   });
+
+  it("reports a side chat's question and approval on its parent, never as a thread of its own", () => {
+    const side = item("a-side", {
+      status: "waiting",
+      parentThreadId: ThreadId.make("a"),
+      relationshipToParent: "fork",
+      sideChat: true,
+    });
+    const asking = (requests: Partial<ListedRequests>) =>
+      listViews([item("a"), side], listed({ "a-side": requests }));
+    for (const home of [watching("a"), { ...watching(), watchAll: true }]) {
+      const first = run(new Map(), asking({}), home);
+      const asked = run(first.next, asking({ questions: [RuntimeRequestId.make("q")] }), home);
+      expect(asked.events).toMatchObject([{ threadId: "a", kind: "question" }]);
+      const approval = run(asked.next, asking({ approvals: [RuntimeRequestId.make("p")] }), home);
+      expect(approval.events).toMatchObject([{ threadId: "a", kind: "approval" }]);
+    }
+  });
 });

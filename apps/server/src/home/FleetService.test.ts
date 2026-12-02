@@ -5,6 +5,7 @@ import {
   EventId,
   FleetThreadSearchResult,
   MessageId,
+  OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadResult,
   RunId,
   type FleetInput,
@@ -46,6 +47,7 @@ import * as Repositories from "../sourceControl/SourceControlRepositoryService.t
 import * as FleetService from "./FleetService.ts";
 import { isCoordinationRun, requestResults } from "../orchestration-v2/CoordinationDelivery.ts";
 
+const decodeThreadList = Schema.decodeUnknownEffect(OrchestratorMcpThreadListResult);
 const decodeThreadRead = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
 const decodeThreadSearch = Schema.decodeUnknownEffect(FleetThreadSearchResult);
 
@@ -84,7 +86,7 @@ const shell = (
     ...overrides,
   }) as unknown as OrchestrationV2ThreadShell;
 
-const setup = (threadManagement?: ThreadManagement.ThreadManagementService["Service"]) => {
+const setup = (threadManagement?: Partial<ThreadManagement.ThreadManagementService["Service"]>) => {
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
   const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
   const sent: Array<ThreadManagement.ThreadManagementSendInput> = [];
@@ -249,6 +251,39 @@ it.effect("lists threads from every project, newest first, with snooze state", (
       request: { op: "threads.list", input: { snoozed: true } },
     });
     expect(snoozed).toMatchObject({ total: 1, threads: [{ threadId: "snoozed" }] });
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("marks side chats, which Home on a linked environment rolls up to their parent", () => {
+  const { layer } = setup({
+    getShellSnapshot: () =>
+      Effect.succeed({
+        schemaVersion: 1,
+        snapshotSequence: 0,
+        threads: [
+          shell("parent", "a", 2),
+          shell("side", "a", 1, {
+            lineage: {
+              parentThreadId: ThreadId.make("parent"),
+              relationshipToParent: "fork",
+              rootThreadId: ThreadId.make("parent"),
+              sideChat: true,
+            },
+          }),
+        ],
+        archivedThreads: [],
+      }),
+  });
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    // Home on another environment reads the list through the wire contract.
+    const listed = yield* decodeThreadList(
+      yield* fleet.execute({ actor, request: { op: "threads.list", input: {} } }),
+    );
+    expect(listed.threads.map((thread) => [thread.threadId, thread.sideChat])).toEqual([
+      ["parent", undefined],
+      ["side", true],
+    ]);
   }).pipe(Effect.provide(layer));
 });
 

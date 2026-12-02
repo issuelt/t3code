@@ -79,19 +79,48 @@ const UNSEEN = { attention: null, completion: null, ended: false };
 const attentionKeys = ({ kind, keys }: NonNullable<WatchedThreadView["attention"]>) =>
   keys.map((key) => `${kind}:${key}`);
 
-/** Requests a child rolls up to a listed thread: approvals up its chain, a side chat's question to its parent. */
-type ChildRequests = Map<ThreadId, { approval: Array<string>; question: Array<string> }>;
+/** A thread's place in its tree and its own pending requests, from a shell or a list item. */
+interface RequestingThread {
+  readonly threadId: ThreadId;
+  readonly parentThreadId: ThreadId | null;
+  readonly sideChat: boolean;
+  /** A listed thread keeps its requests; a subagent's or side chat's go to its parent. */
+  readonly listed: boolean;
+  readonly approvals: ReadonlyArray<string>;
+  readonly questions: ReadonlyArray<string>;
+}
 
-const addChildRequest = (
-  requests: ChildRequests,
-  threadId: ThreadId,
-  kind: "approval" | "question",
-  key: string,
-) => {
-  let entry = requests.get(threadId);
-  if (entry === undefined) requests.set(threadId, (entry = { approval: [], question: [] }));
-  entry[kind].push(key);
-};
+/**
+ * Requests children roll up to a listed thread: approvals up the subagent and side chat chain,
+ * a side chat's question to its parent. Each is keyed `child@request`, so it stays the same
+ * across the parent's runs.
+ */
+function childRequests(threads: ReadonlyArray<RequestingThread>) {
+  const byId = new Map(threads.map((thread) => [thread.threadId, thread]));
+  const children = new Map<ThreadId, { approval: Array<string>; question: Array<string> }>();
+  const add = (threadId: ThreadId, kind: "approval" | "question", key: string) => {
+    let entry = children.get(threadId);
+    if (entry === undefined) children.set(threadId, (entry = { approval: [], question: [] }));
+    entry[kind].push(key);
+  };
+  for (const child of threads) {
+    if (child.listed) continue;
+    const keyOf = (id: string) => `${child.threadId}@${id}`;
+    if (child.sideChat && child.parentThreadId !== null) {
+      for (const id of child.questions) add(child.parentThreadId, "question", keyOf(id));
+    }
+    let current: RequestingThread | undefined = child;
+    const seen = new Set<ThreadId>([child.threadId]);
+    while (child.approvals.length > 0 && current !== undefined && !current.listed) {
+      const nextId: ThreadId | null = current.parentThreadId;
+      if (nextId === null || seen.has(nextId)) break;
+      seen.add(nextId);
+      for (const id of child.approvals) add(nextId, "approval", keyOf(id));
+      current = byId.get(nextId);
+    }
+  }
+  return children;
+}
 
 const viewFor = (input: {
   readonly threadId: ThreadId;
@@ -118,43 +147,27 @@ const viewFor = (input: {
 
 type PendingRequest = NonNullable<OrchestrationV2ThreadShell["pendingRuntimeRequest"]>;
 
-const requestKind = (request: PendingRequest | null) =>
+/** A shell's own pending request, as the approval or question Home hears it as. */
+const ownRequests = (request: PendingRequest | null) =>
   request === null || request.kind === "auth_refresh"
-    ? null
+    ? { approvals: [], questions: [] }
     : request.kind === "user_input"
-      ? ("question" as const)
-      : ("approval" as const);
+      ? { approvals: [], questions: [request.id] }
+      : { approvals: [request.id], questions: [] };
 
 /** Views of this server's listed threads from its shells, subagents and side chats rolled up. */
 export function shellViews(shells: ReadonlyArray<OrchestrationV2ThreadShell>) {
-  const byId = new Map(shells.map((shell) => [shell.id, shell]));
-  const children: ChildRequests = new Map();
-  for (const child of shells) {
-    const request = child.pendingRuntimeRequest;
-    const kind = requestKind(request);
-    if (request === null || kind === null) continue;
-    const key = `${child.id}@${request.id}`;
-    const parentId = child.lineage.parentThreadId;
-    if (kind === "question") {
-      if (child.lineage.sideChat === true && parentId !== null) {
-        addChildRequest(children, parentId, "question", key);
-      }
-      continue;
-    }
-    let current: OrchestrationV2ThreadShell | undefined = child;
-    const seen = new Set<ThreadId>([child.id]);
-    while (current !== undefined && !isListedThreadLineage(current.lineage)) {
-      const nextId: ThreadId | null = current.lineage.parentThreadId;
-      if (nextId === null || seen.has(nextId)) break;
-      seen.add(nextId);
-      addChildRequest(children, nextId, "approval", key);
-      current = byId.get(nextId);
-    }
-  }
-  return shells.flatMap((shell): ReadonlyArray<WatchedThreadView> => {
-    if (!isListedThreadLineage(shell.lineage) || isHomeThreadId(shell.id)) return [];
-    const kind = requestKind(shell.pendingRuntimeRequest);
-    const own = shell.pendingRuntimeRequest?.id;
+  const threads = shells.map((shell) => ({
+    shell,
+    threadId: shell.id,
+    parentThreadId: shell.lineage.parentThreadId,
+    sideChat: shell.lineage.sideChat === true,
+    listed: isListedThreadLineage(shell.lineage),
+    ...ownRequests(shell.pendingRuntimeRequest),
+  }));
+  const children = childRequests(threads);
+  return threads.flatMap(({ shell, listed, approvals, questions }) => {
+    if (!listed || isHomeThreadId(shell.id)) return [];
     const rolled = children.get(shell.id);
     const idle = shell.activityRunStatus == null;
     const completed =
@@ -167,14 +180,8 @@ export function shellViews(shells: ReadonlyArray<OrchestrationV2ThreadShell>) {
       viewFor({
         threadId: shell.id,
         title: shell.title,
-        approvals: [
-          ...(kind === "approval" && own !== undefined ? [own] : []),
-          ...(rolled?.approval ?? []),
-        ],
-        questions: [
-          ...(kind === "question" && own !== undefined ? [own] : []),
-          ...(rolled?.question ?? []),
-        ],
+        approvals: [...approvals, ...(rolled?.approval ?? [])],
+        questions: [...questions, ...(rolled?.question ?? [])],
         failedRunId: idle && shell.status === "failed" ? shell.latestRunId : null,
         completed:
           completed && shell.latestRunId !== null
@@ -199,6 +206,13 @@ export interface ListedRequests {
 }
 
 /**
+ * `isListedThreadLineage` for a list item. A linked environment that predates `sideChat` lists
+ * its side chats as forks.
+ */
+const isListedItem = (item: OrchestratorMcpThreadListItem) =>
+  item.relationshipToParent !== "subagent" && item.sideChat !== true;
+
+/**
  * Views of a linked environment's listed threads from its thread list. A thread there that
  * waits names its requests only when asked, so `requests` holds what each waiting one listed.
  */
@@ -206,32 +220,25 @@ export function listViews(
   items: ReadonlyArray<OrchestratorMcpThreadListItem>,
   requests: ReadonlyMap<ThreadId, ListedRequests>,
 ) {
-  const byId = new Map(items.map((item) => [item.threadId, item]));
-  const children: ChildRequests = new Map();
-  for (const child of items) {
-    if (child.relationshipToParent !== "subagent") continue;
-    const approvals = requests.get(child.threadId)?.approvals ?? [];
-    let current: OrchestratorMcpThreadListItem | undefined = child;
-    const seen = new Set<ThreadId>([child.threadId]);
-    while (approvals.length > 0 && current?.relationshipToParent === "subagent") {
-      const nextId: ThreadId | null = current.parentThreadId;
-      if (nextId === null || seen.has(nextId)) break;
-      seen.add(nextId);
-      for (const id of approvals)
-        addChildRequest(children, nextId, "approval", `${child.threadId}@${id}`);
-      current = byId.get(nextId);
-    }
-  }
-  return items.flatMap((item): ReadonlyArray<WatchedThreadView> => {
-    if (item.relationshipToParent === "subagent" || isHomeThreadId(item.threadId)) return [];
-    const own = requests.get(item.threadId);
+  const threads = items.map((item) => ({
+    item,
+    threadId: item.threadId,
+    parentThreadId: item.parentThreadId,
+    sideChat: item.sideChat === true,
+    listed: isListedItem(item),
+    approvals: requests.get(item.threadId)?.approvals ?? [],
+    questions: requests.get(item.threadId)?.questions ?? [],
+  }));
+  const children = childRequests(threads);
+  return threads.flatMap(({ item, listed, approvals, questions }) => {
+    if (!listed || isHomeThreadId(item.threadId)) return [];
     const rolled = children.get(item.threadId);
     return [
       viewFor({
         threadId: item.threadId,
         title: item.title,
-        approvals: [...(own?.approvals ?? []), ...(rolled?.approval ?? [])],
-        questions: own?.questions ?? [],
+        approvals: [...approvals, ...(rolled?.approval ?? [])],
+        questions: [...questions, ...(rolled?.question ?? [])],
         failedRunId: item.status === "failed" ? item.latestRunId : null,
         completed:
           item.status === "completed" && item.latestRunId !== null
