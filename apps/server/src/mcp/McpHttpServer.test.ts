@@ -842,10 +842,12 @@ it.effect("records invalid_params for rejected arguments and notes it for feedba
   );
   return Effect.gen(function* () {
     const failures = yield* ToolFailures.ToolFailures;
-    const error = yield* Effect.flip(
-      callTool("t3_thread_wait", { threadId: "thread-invalid-params", timeout: 5_000 }),
-    );
-    expect(error).toBeInstanceOf(McpSchema.InvalidParams);
+    // The fork answers rejected arguments with a tool result the model can read.
+    const result = yield* callTool("t3_thread_wait", {
+      threadId: "thread-invalid-params",
+      timeout: 5_000,
+    });
+    expect(result.isError).toBe(true);
     expect(yield* Deferred.await(recorded)).toMatchObject({
       event: "mcp.tool.invoked",
       properties: { tool: "t3_thread_wait", outcome: "error", errorCode: "invalid_params" },
