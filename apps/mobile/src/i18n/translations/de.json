@@ -4995,6 +4995,7 @@
   "7fa8a4d836b4d075": "Dieser Rechner hat keine verknüpften Rechner. Verknüpfe einen in den Einstellungen der Desktop- oder Web-App.",
   "05ba3b5f06a7acfe": "Dateien schließen",
   "c7e4f052c3d6c066": "Dateien öffnen",
+  "2efbbd9bb89efd31": "In {editor} öffnen",
   "b48a4b390016a4f0": "Belegt {usage}, während Arbeitsspeicher Agents ausbremst. Ihn zu stoppen hilft den übrigen.",
   "0d23483df1d6fc87": "Belegt {usage}, während dieser Rechner überlastet ist. Ihn zu stoppen hilft den übrigen.",
   "740ee1b96278f02f": "Audio · {size}",

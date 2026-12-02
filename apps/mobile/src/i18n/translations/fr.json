@@ -4989,6 +4989,7 @@
   "7fa8a4d836b4d075": "Cette machine n’a aucune machine associée. Associez-en une dans les Paramètres de l’app de bureau ou du web.",
   "05ba3b5f06a7acfe": "Fermer les fichiers",
   "c7e4f052c3d6c066": "Ouvrir les fichiers",
+  "2efbbd9bb89efd31": "Ouvrir dans {editor}",
   "b48a4b390016a4f0": "Utilise {usage} alors que la mémoire ralentit les agents. L’arrêter aide les autres.",
   "0d23483df1d6fc87": "Utilise {usage} alors que cette machine est surchargée. L’arrêter aide les autres.",
   "740ee1b96278f02f": "Audio · {size}",

@@ -4997,6 +4997,7 @@
   "7fa8a4d836b4d075": "This machine has no linked machines. Link one in Settings on desktop or web.",
   "05ba3b5f06a7acfe": "Close files",
   "c7e4f052c3d6c066": "Open files",
+  "2efbbd9bb89efd31": "Open in {editor}",
   "b48a4b390016a4f0": "Using {usage} while memory is slowing agents down. Stopping it helps the rest.",
   "0d23483df1d6fc87": "Using {usage} while this machine is overloaded. Stopping it helps the rest.",
   "740ee1b96278f02f": "Audio · {size}",
