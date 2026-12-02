@@ -37,6 +37,7 @@ import type {
 } from "./model.ts";
 import { ConnectionBlockedError } from "./model.ts";
 import * as Persistence from "../platform/persistence.ts";
+import * as DpopProof from "../relay/dpopProof.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import * as ConnectionDriver from "./driver.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
@@ -923,6 +924,8 @@ export const make = Effect.gen(function* () {
           ),
         ),
         ownedDataCleanup.clear(environmentId),
+        // The cache does not know which environment a token belongs to.
+        DpopProof.forgetAccessTokenHashes,
       ],
       { concurrency: "unbounded", discard: true },
     );

@@ -61,6 +61,9 @@ const accessTokenHash = (accessToken: string) => {
   );
 };
 
+/** Drops every cached hash, and with it the access tokens it is keyed by. */
+export const forgetAccessTokenHashes = Effect.sync(() => accessTokenHashes.clear());
+
 export const createProof = Effect.fn("DpopProof.createProof")(function* (input: {
   readonly method: string;
   readonly url: string;
