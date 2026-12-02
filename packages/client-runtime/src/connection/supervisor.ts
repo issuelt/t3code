@@ -1011,8 +1011,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         }
         if (probeEvent._tag === "SocketSilent") {
           // The host is reachable, so replace the socket at once, even while
-          // the network reports offline.
+          // the network reports offline. The route lost a live session unless
+          // a long suspension let the OS kill the socket.
           yield* stopProbe;
+          if (!longResume) yield* recordRouteLoss(connectionRouteId(lease.prepared.target));
           return true;
         }
         if (probeEvent._tag === "TimedOut") {
@@ -1025,7 +1027,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           }
           yield* stopProbe;
           // A long suspension leaves the socket suspect even when the network
-          // reports offline, so it is replaced like a silent one.
+          // reports offline, so it is replaced like a silent one, without a route loss.
           if (longResume) return true;
           return yield* new ConnectionTransientError({
             reason: "timeout",
