@@ -1,6 +1,6 @@
 /**
- * Runs one Home operation in this environment, in process on Home's own server and over
- * `fleet.invoke` elsewhere. It acts with the reach of the user's client: any project, no
+ * Runs one Home operation in this environment, for Home here or for Home on a linked environment
+ * calling through a full-access link. It acts with the user's reach: any project, no
  * calling-project limit. Nothing here deletes data.
  */
 import {
@@ -134,6 +134,14 @@ const make = Effect.gen(function* () {
   const threadSearch = yield* ThreadSearch.ThreadSearch;
   // Links in results point at this environment, wherever the call came from.
   const environmentId = (yield* environment.getDescriptor).environmentId;
+
+  // Home on a linked environment has no thread here, so what it sends names it as its link does.
+  const isHere = (actor: FleetActor) => actor.environmentId === environmentId;
+  const linkedSender = (actor: FleetActor) => ({
+    environmentId: actor.environmentId,
+    threadId: actor.threadId,
+    title: actor.title ?? "Home",
+  });
 
   // A retried request with the same clientRequestId maps to the same command
   // for the same target thread; another target gets its own command.
@@ -410,13 +418,14 @@ const make = Effect.gen(function* () {
             : {
                 initialMessage: {
                   messageId,
-                  senderThreadId: actor.threadId,
+                  ...(isHere(actor) ? { senderThreadId: actor.threadId } : {}),
                   text: input.message,
                   attachments: [],
                 },
               }),
           createdBy: "agent",
           creationSource: "mcp",
+          ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
         })
         .pipe(Effect.mapError(orchestrationError));
       const thread = result.projection.thread;
@@ -461,7 +470,10 @@ const make = Effect.gen(function* () {
           : actor;
       const id = yield* commandId(actor, "send", input);
       const messageId = MessageId.make(id);
-      if (requester !== undefined && requester.environmentId === environmentId) {
+      // This environment cannot reach a linked Home, so that Home follows its request's run from
+      // its own side; only a request from here is recorded and answered from here.
+      const local = isHere(actor);
+      if (requester !== undefined && local) {
         yield* threads
           .registerCoordinationRequest({
             requesterThreadId: requester.threadId,
@@ -475,10 +487,15 @@ const make = Effect.gen(function* () {
           projectId: shell.projectId,
           commandId: id,
           threadId: input.threadId,
-          senderThreadId: actor.threadId,
-          ...(requester === undefined
+          ...(local ? { senderThreadId: actor.threadId } : { linkedSender: linkedSender(actor) }),
+          ...(requester === undefined || !local
             ? {}
-            : { coordination: { kind: "request" as const, requester } }),
+            : {
+                coordination: {
+                  kind: "request" as const,
+                  requester: { environmentId, threadId: requester.threadId },
+                },
+              }),
           messageId,
           text: input.message,
           attachments: [],
@@ -495,22 +512,6 @@ const make = Effect.gen(function* () {
         delivery: result.delivery,
       };
     }),
-
-    "threads.coordination": Effect.fn("FleetService.threads.coordination")(function* (input) {
-      const shell = yield* loadShell(input.threadId);
-      const runId = input.runId ?? shell.latestRunId;
-      if (runId === null) return { coordination: false };
-      const coordination = yield* threads
-        .isCoordinationRun(input.threadId, runId)
-        .pipe(Effect.mapError(threadManagementFailure));
-      return { coordination };
-    }),
-
-    "threads.deliver-result": Effect.fn("FleetService.threads.deliver-result")((input, actor) =>
-      threads
-        .deliverCoordinationResult(input, actor)
-        .pipe(Effect.as({ delivered: true }), Effect.mapError(threadManagementFailure)),
-    ),
 
     "threads.interrupt": Effect.fn("FleetService.threads.interrupt")(function* (input, actor) {
       const shell = yield* loadShell(input.threadId);

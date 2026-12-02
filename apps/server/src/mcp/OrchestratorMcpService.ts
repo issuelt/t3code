@@ -1114,6 +1114,9 @@ export function listItemFromShell(
     creationSource: shell.creationSource,
     status: threadStatus(shell),
     latestRunId: shell.latestRunId,
+    latestRunStartedAt:
+      shell.latestRunStartedAt == null ? null : DateTime.formatIso(shell.latestRunStartedAt),
+    latestRunStartedByUser: shell.latestRunStartedByUser === true,
     providerInstanceId: shell.modelSelection.instanceId,
     model: shell.modelSelection.model,
     runtimeMode: shell.runtimeMode,
@@ -1126,6 +1129,7 @@ export function listItemFromShell(
     ...threadBackgroundWork(shell),
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
+    ...(shell.lineage.sideChat === true ? { sideChat: true } : {}),
     ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
     itemCount: shell.visibleItemCount,
     createdAt: DateTime.formatIso(shell.createdAt),

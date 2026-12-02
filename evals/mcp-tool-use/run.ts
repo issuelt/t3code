@@ -17,7 +17,6 @@ import {
   ComposerContextRecord,
   DeviceOperationError,
   DeviceSummary,
-  HomeWatchEvent,
   OrchestratorMcpTaskRole,
   PreviewAutomationError,
   PreviewAutomationUnavailableError,
@@ -71,6 +70,7 @@ import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environme
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
 import { HomeToolkit } from "../../apps/server/src/mcp/toolkits/home/tools.ts";
 import { formatWatchReport } from "../../apps/server/src/home/HomeService.ts";
+import { HomeWatchEvent } from "../../apps/server/src/home/homeWatch.ts";
 import { refreshHomeAgents } from "../../apps/server/src/home/HomeWorkspace.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";

@@ -18,7 +18,7 @@ import { DeviceService } from "../device/DeviceService.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { GitManager } from "../git/GitManager.ts";
 import { GitWorkflowService } from "../git/GitWorkflowService.ts";
-import { FleetBroker } from "../home/FleetBroker.ts";
+import { HomeRemoteRequests } from "../home/HomeRemoteRequests.ts";
 import { FleetService } from "../home/FleetService.ts";
 import { HomeService } from "../home/HomeService.ts";
 import { HomeWorkspace } from "../home/HomeWorkspace.ts";
@@ -114,9 +114,9 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(ThreadManagementService)({}),
   Layer.mock(ThreadSearch)({}),
   Layer.mock(VcsStatusBroadcaster)({}),
-  Layer.mock(FleetBroker)({}),
+  Layer.mock(HomeRemoteRequests)({}),
   Layer.mock(FleetService)({}),
-  Layer.mock(HomeService)({ available: false }),
+  Layer.mock(HomeService)({}),
   Layer.mock(HomeWorkspace)({ root: "" }),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 

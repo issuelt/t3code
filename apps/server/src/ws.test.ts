@@ -38,8 +38,6 @@ import {
   WsRpcGroup,
   WsServerRefreshProvidersRpc,
   WsSubscribeServerConfigRpc,
-  type FleetInvokeInput,
-  type FleetHostRequest,
   type AuthAccessStreamEvent,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
@@ -63,19 +61,16 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
-import { ChildProcessSpawner } from "effect/process";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { Headers, HttpRouter, HttpServer } from "effect/http";
-import type * as NetAddress from "effect/net/NetAddress";
-import { RpcClient, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
+import { RpcGroup, RpcMessage, RpcServer } from "effect/rpc";
 import * as Context from "effect/Context";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as Ws from "./ws.ts";
 import * as RpcTest from "effect/rpc/RpcTest";
-import * as Socket from "effect/socket/Socket";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import { vi } from "vite-plus/test";
@@ -174,9 +169,6 @@ import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import { AutoFallbackCooldownTracker } from "./orchestration-v2/autoFallback/CooldownTracker.ts";
-import * as DesktopMcpRelay from "./mcp/DesktopMcpRelay.ts";
-import * as FleetBroker from "./home/FleetBroker.ts";
-import * as FleetService from "./home/FleetService.ts";
 import * as HomeService from "./home/HomeService.ts";
 import * as HomeWorkspace from "./home/HomeWorkspace.ts";
 import { ProviderLoginManager } from "./provider/ProviderLoginManager.ts";
@@ -209,7 +201,6 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import {
-  layer as layerWsRoute,
   layerWsRpc,
   resolveOpenDiscoveryForConfig,
   subscribeOrchestrationV2Shell,
@@ -998,10 +989,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(WorktreeSetupTracker.WorktreeSetupTracker)({}),
   // Fork-only services.
   Layer.mock(AutoFallbackCooldownTracker)({ decorateProviders: Effect.succeed }),
-  Layer.mock(FleetBroker.FleetBroker)({}),
-  Layer.mock(DesktopMcpRelay.DesktopMcpRelay)({}),
-  Layer.mock(FleetService.FleetService)({}),
-  Layer.mock(HomeService.HomeService)({ available: false }),
+  Layer.mock(HomeService.HomeService)({}),
   Layer.mock(HomeWorkspace.HomeWorkspace)({ root: "/home-test" }),
   Layer.mock(ProviderLoginManager)({}),
   FeatureFlags.layerTest(),
@@ -3057,145 +3045,6 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
         Layer.mock(ServerBrowser.ServerBrowser)({}),
       ),
     ),
-  ),
-);
-
-// Revocation reaches a relay only through the /ws route's race with SessionStore.awaitInvalidation.
-it.live("revoking a session ends the desktop relay connected with it", () =>
-  Effect.gen(function* () {
-    const sessions = yield* SessionStore.SessionStore;
-    const broker = yield* FleetBroker.FleetBroker;
-    const relayed = EnvironmentId.make("relayed-environment");
-    const invoke: FleetInvokeInput = {
-      actor: { environmentId: EnvironmentId.make("home"), threadId: ThreadId.make("home") },
-      request: { op: "requests.list", input: { threadId: ThreadId.make("thread") } },
-    };
-    const desktop = yield* sessions.issue({
-      subject: "relay-desktop",
-      scopes: [AuthOrchestrationOperateScope],
-    });
-
-    // The upgrade verifies the query token against the real store, so a revoked desktop
-    // cannot reconnect and register again.
-    const auth = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
-      authenticateWebSocketUpgrade: (request) =>
-        sessions
-          .verify(new URL(request.url, "http://localhost").searchParams.get("token") ?? "")
-          .pipe(
-            Effect.mapError(
-              (cause) => new EnvironmentAuth.ServerAuthInvalidCredentialError({ cause }),
-            ),
-          ),
-    });
-    yield* Layer.build(
-      HttpRouter.serve(layerWsRoute, { disableLogger: true, disableListenLog: true }).pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            layerUnusedConfigRpcServices,
-            Layer.mock(VcsProcess.VcsProcess)({
-              run: () =>
-                Effect.succeed({
-                  exitCode: ChildProcessSpawner.ExitCode(1),
-                  stdout: "",
-                  stderr: "",
-                  stdoutTruncated: false,
-                  stderrTruncated: false,
-                }),
-            }),
-            Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-            Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-            Layer.mock(UsageLimitSources.UsageLimitSources)({}),
-            Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
-            Layer.mock(DirectEndpoints.DirectEndpoints)({}),
-            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-              namedProjectsRoot: "/unused",
-            }),
-            Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
-            Layer.mock(ServerEnvironment.ServerEnvironment)({}),
-            Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
-            auth,
-            Layer.succeed(SessionStore.SessionStore, sessions),
-            Layer.succeed(FleetBroker.FleetBroker, broker),
-            Layer.mock(ProviderInstallationGate.ProviderInstallationGate)({}),
-            Layer.mock(AnalyticsService.AnalyticsService)({
-              recordOwners: () => Effect.void,
-              record: () => Effect.succeed(true),
-            }),
-            Layer.mock(ServerBrowser.ServerBrowser)({
-              profileReporter: Effect.succeed(() => Effect.void),
-            }),
-          ),
-        ),
-      ),
-    );
-    const address = (yield* HttpServer.HttpServer).address as NetAddress.InetAddress;
-    const url = new URL(`ws://127.0.0.1:${address.port}/ws`);
-    url.searchParams.set(
-      ORCHESTRATION_PROTOCOL_QUERY_PARAM,
-      String(ORCHESTRATION_PROTOCOL_VERSION),
-    );
-    url.searchParams.set("token", desktop.token);
-
-    // Built in the test scope so the socket outlives client construction.
-    const protocol = yield* Layer.build(
-      RpcClient.layerProtocolSocket().pipe(
-        Layer.provide(Socket.layerWebSocket(url.toString())),
-        Layer.provide(Socket.layerWebSocketConstructorGlobal),
-        Layer.provide(RpcSerialization.layerJson),
-      ),
-    );
-    const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
-    const firstRequest = yield* Deferred.make<FleetHostRequest>();
-    const relayEnded = yield* Deferred.make<Exit.Exit<void, unknown>>();
-    yield* client[WS_METHODS.fleetConnect]({
-      clientId: "desktop",
-      mcpRelay: true,
-      environments: [{ environmentId: relayed, label: "Relayed", connected: true }],
-    }).pipe(
-      Stream.runForEach((request) => Deferred.succeed(firstRequest, request)),
-      Effect.exit,
-      Effect.flatMap((exit) => Deferred.succeed(relayEnded, exit)),
-      Effect.forkScoped({ startImmediately: true }),
-    );
-
-    // The broker registers the host on the stream's first pull and offers no receipt for it,
-    // so retry only while it still reports no relay host. The relayed request is the receipt.
-    const pending = yield* broker
-      .invoke(relayed, invoke)
-      .pipe(
-        Effect.retry({ while: (failure) => failure.message.startsWith("No desktop window") }),
-        Effect.forkScoped({ startImmediately: true }),
-      );
-    const request = yield* Deferred.await(firstRequest);
-    assert.equal(request.environmentId, relayed);
-
-    yield* sessions.revoke(desktop.sessionId);
-
-    const failure = yield* Fiber.join(pending).pipe(Effect.asVoid, Effect.flip);
-    assert.equal(failure.code, "environment_unavailable");
-    assert.include(failure.message, "disconnected");
-    const after = yield* broker.invoke(relayed, invoke).pipe(Effect.asVoid, Effect.flip);
-    assert.include(after.message, "No desktop window");
-    assert.isFalse((yield* broker.reach).hostConnected);
-    assert.isTrue(Exit.isFailure(yield* Deferred.await(relayEnded)));
-  }).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        FleetBroker.layer,
-        SessionStore.layer.pipe(
-          Layer.provide(ServerSecretStore.layer),
-          Layer.provide(
-            Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
-              getEnvironmentId: Effect.succeed(EnvironmentId.make("relay-revocation-test")),
-            }),
-          ),
-        ),
-      ).pipe(
-        Layer.provideMerge(NodeHttpServer.layerTest),
-        Layer.provideMerge(Layer.fresh(layerConfigSources)),
-      ),
-    ),
-    Effect.scoped,
   ),
 );
 

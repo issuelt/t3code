@@ -10,8 +10,6 @@ import {
   ProviderInstanceMutation,
   requiredScopesForServerSettingsPatch,
   requiredScopesForProjectMutation,
-  FleetInvokeInput,
-  AuthSourceControlWriteScope,
   ProjectMutation,
   SecretRequestAnswerInput,
   AuthSettingsWriteScope,
@@ -250,12 +248,6 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.homeEnable]: AuthOrchestrationOperateScope,
   [WS_METHODS.homeDisable]: AuthOrchestrationOperateScope,
   [WS_METHODS.homeStartFresh]: AuthOrchestrationOperateScope,
-  // Home acts with the user's reach. Operations beyond orchestration:operate add their
-  // own scopes in requiredScopesForFleetInvoke.
-  [WS_METHODS.fleetInvoke]: AuthOrchestrationOperateScope,
-  [WS_METHODS.fleetConnect]: AuthOrchestrationOperateScope,
-  [WS_METHODS.fleetRespond]: AuthOrchestrationOperateScope,
-  [WS_METHODS.fleetReportWatchEvents]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
   [WS_METHODS.subscribePreviewEvents]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeHtmlPreviewTheme]: AuthOrchestrationReadScope,
@@ -310,68 +302,6 @@ const requiredScopesForSettingsUpdate = (payload: unknown) => {
 };
 
 const decodeProjectMutation = Schema.decodeUnknownSync(ProjectMutation);
-const decodeFleetInvoke = Schema.decodeUnknownSync(FleetInvokeInput);
-
-const createsWorktree = (workspaceStrategy: unknown) =>
-  (workspaceStrategy as { readonly type?: unknown } | null | undefined)?.type === "worktree";
-
-/** A relayed operation needs the scopes its own RPC would. */
-const requiredScopesForFleetInvoke = (payload: unknown): ReadonlyArray<AuthEnvironmentScope> => {
-  const invoke = decodeFleetInvoke(payload);
-  if ("mcp" in invoke) {
-    const { tool, arguments: input } = invoke.mcp;
-    if (
-      tool === "t3_project_clone" ||
-      (tool === "t3_thread_launch" && createsWorktree(input.workspaceStrategy))
-    )
-      return [AuthOrchestrationOperateScope, AuthSourceControlWriteScope];
-    if (
-      (tool === "t3_project_create" || tool === "t3_project_update") &&
-      input.scripts !== undefined
-    ) {
-      return [AuthOrchestrationOperateScope, AuthSettingsWriteScope];
-    }
-    switch (tool) {
-      case "orchestrator_capabilities":
-      case "list_scheduled_tasks":
-      case "t3_project_list":
-      case "t3_project_read":
-      case "t3_thread_search":
-      case "t3_thread_list":
-      case "t3_thread_read":
-      case "t3_thread_wait":
-        return [AuthOrchestrationReadScope];
-      case "t3_pending_request":
-      case "t3_queue":
-        if (input.action === "list" || input.action === "read") return [AuthOrchestrationReadScope];
-        break;
-      case "t3_thread_configure":
-        if (input.modelSelection === undefined) return [AuthOrchestrationReadScope];
-        break;
-      case "t3_thread_transfer":
-        if (input.action === "status") return [AuthOrchestrationReadScope];
-        break;
-    }
-    return [AuthOrchestrationOperateScope];
-  }
-  const { request } = invoke;
-  if (
-    request.op === "projects.clone" ||
-    (request.op === "threads.launch" && createsWorktree(request.input.workspaceStrategy))
-  ) {
-    return [AuthOrchestrationOperateScope, AuthSourceControlWriteScope];
-  }
-  if (
-    (request.op === "projects.create" || request.op === "projects.update") &&
-    request.input.scripts !== undefined
-  ) {
-    return [
-      AuthOrchestrationOperateScope,
-      ...requiredScopesForServerSettingsPatch({ defaultProjectScripts: request.input.scripts }),
-    ];
-  }
-  return [AuthOrchestrationOperateScope];
-};
 const decodeAssetCreateUrlInput = Schema.decodeUnknownSync(AssetCreateUrlInput);
 const decodeSecretRequestAnswer = Schema.decodeUnknownSync(SecretRequestAnswerInput);
 
@@ -420,7 +350,6 @@ const requiredScopesForRpcCall = (
     ];
   }
   if (method === WS_METHODS.serverUpdateSettings) return requiredScopesForSettingsUpdate(payload);
-  if (method === WS_METHODS.fleetInvoke) return requiredScopesForFleetInvoke(payload);
   // These send the credential they are given to a URL the caller names, as a saved setting would.
   if (
     (method === WS_METHODS.deviceSimlockIdentity ||

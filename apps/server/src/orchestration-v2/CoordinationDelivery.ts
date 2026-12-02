@@ -72,13 +72,15 @@ function finalSendTarget(toolItems: ReadonlyArray<ToolItem>) {
 }
 
 /**
- * A send that names no environment acts in the run's own; its thread id stands for the
- * requester there.
+ * Whether the run chain's final tool work was a completed `t3_thread_send` to `requester`, which
+ * then has its answer. A send that names no environment acts in the run's own; its thread id
+ * stands for the requester there.
  */
-function isRequester(
-  target: { readonly threadId?: unknown; readonly environmentId?: unknown } | undefined,
+export function answeredBySend(
+  toolItems: ReadonlyArray<ToolItem>,
   requester: { readonly environmentId: string; readonly threadId: string },
 ) {
+  const target = finalSendTarget(toolItems);
   return (
     target !== undefined &&
     target.threadId === requester.threadId &&
@@ -116,9 +118,8 @@ export function requestResults(input: {
       requestMessageId: message.id,
     });
   }
-  const answered = finalSendTarget(input.toolItems);
   return [...latestByRequester.values()]
-    .filter(({ requester }) => !isRequester(answered, requester))
+    .filter(({ requester }) => !answeredBySend(input.toolItems, requester))
     .map(({ requester, requestMessageId }) => ({
       requester,
       requestMessageId,

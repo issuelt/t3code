@@ -11,7 +11,6 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { useOpenInPreferredEditor } from "../../editorPreferences";
-import { isElectron } from "../../env";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import {
   getCustomModelOptionsByInstance,
@@ -41,10 +40,10 @@ import {
 import { useSearchableSetting } from "./settingsSearch";
 
 const HOME_DESCRIPTION = msg(
-  "An agent that can act across all your projects and connected machines. It can answer questions and approve requests for you.",
+  "An agent that can act across all your projects and linked machines. It can answer questions and approve requests for you.",
 );
 
-/** Settings page for Home. Only a desktop app's own server can run it. */
+/** Settings page for Home on the primary environment's server. */
 export function HomeSettings() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
@@ -57,10 +56,10 @@ export function HomeSettings() {
   return (
     <SettingsPageContainer>
       <SettingsSection title={gt("Home", { $context: "Home settings section" })}>
-        {!isElectron || environmentId === null || homeWorkspaceRoot === null ? (
+        {environmentId === null || homeWorkspaceRoot === null ? (
           <SettingsRow
             {...searchableSetting("home")}
-            description={gt("Home runs in the desktop app.")}
+            description={gt("Update this server to run Home.")}
           />
         ) : homeThreadId === null ? (
           <HomeOffRows environmentId={environmentId} />

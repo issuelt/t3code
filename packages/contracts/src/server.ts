@@ -801,8 +801,8 @@ export const ServerConfig = Schema.Struct({
   secretRequestReferences: Schema.optionalKey(Schema.Boolean),
   scratchWorkspaceRoot: Schema.optionalKey(TrimmedNonEmptyString),
   /**
-   * Folder behind Home, the fleet-wide agent thread. Present only on servers a
-   * desktop app hosts, which are the only ones that can run Home.
+   * Folder behind Home, the fleet-wide agent thread. Present on servers that can
+   * run Home; older ones offered it only when a desktop app hosted them.
    */
   homeWorkspaceRoot: Schema.optionalKey(TrimmedNonEmptyString),
   /**

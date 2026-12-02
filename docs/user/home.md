@@ -1,19 +1,23 @@
 # Home
 
-Home is an agent that works across all of your projects and every machine your
-desktop app is connected to. Ask it to start threads, check on them, answer
-their questions, approve their requests, rename, settle, snooze or archive them.
+Home is an agent that works across all of your projects and every machine you
+have linked. Ask it to start threads, check on them, answer their questions,
+approve their requests, rename, settle, snooze or archive them.
 
 ## Start Home
 
-Home runs in the desktop app. Open **Settings → Home**, choose a model and turn
-it on. Home then sits at the top of the sidebar. Open it from there, from the
-command palette, or with its keyboard shortcut.
+Home runs on a T3 Code server: the one the desktop app starts, or one you run
+with `t3 serve`. Open **Settings → Home**, choose a model and turn it on. Home
+then sits at the top of the sidebar. Open it from there, from the command
+palette, or with its keyboard shortcut.
 
-On mobile, connect to the environment hosted by that desktop, then select
-**Home** in the thread list or sidebar. This opens the same conversation.
-If several connected environments have Home enabled, each shortcut names its
-environment. Keep the desktop app running for access to other machines.
+Home keeps working while no app is open, as long as its server runs. On macOS
+the desktop app's server keeps running after you close its window, until you
+quit the app.
+
+On mobile, connect to the environment that runs Home, then select **Home** in
+the thread list or sidebar. This opens the same conversation. If several
+connected environments have Home enabled, each shortcut names its environment.
 
 Home always runs in full access. It can approve requests in your other threads,
 so choose a model you trust with that.
@@ -25,7 +29,7 @@ so choose a model you trust with that.
 - Home links every thread it mentions. Click a link to open that thread, on any
   of your machines.
 - Home hears about the threads it started when they finish, fail, ask a question
-  or need an approval. The desktop app does not notify you about those threads.
+  or need an approval. The app does not notify you about those threads.
   Home texts you instead: one short line when a thread finishes, and otherwise only
   when something needs you. Ask it for details when you want them.
 - Home leaves the threads you started alone. Ask it to watch a thread, or every
@@ -48,12 +52,19 @@ or when auto-settle settles it (Settings → Threads → Auto-settle).
 
 ## Other machines
 
-Home reaches your other machines through the desktop app's own connections.
-Keep the app running: on macOS, closing the window keeps Home connected until
-you quit. When the app is not running, Home can only act on this machine.
+Home reaches another machine through a link from the machine Home runs on
+([link another environment](remote-access.md#link-another-environment), a Labs beta). Turn on **Settings →
+Labs → Linked environments** on both machines and link the other machine from
+the one running Home. Home can also ask you to link a machine it needs.
 
-On another machine, Home can search threads, clone a repository, and register
-or update a project. Cloning needs a connection that may write to source control there.
+Link with **Full access** to let Home act there as it does on its own machine:
+answer questions, approve requests, and change any thread or project. Through a
+narrower link Home works like any other agent, within what the link allows.
+When a thread there that Home sent a message to answers, the answer comes back
+into Home's thread.
+
+On another machine, Home can also search threads, clone a repository, and
+register or update a project.
 
 ## Instructions and fresh starts
 

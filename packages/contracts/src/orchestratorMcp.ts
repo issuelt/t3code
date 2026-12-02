@@ -447,6 +447,10 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   creationSource: OrchestrationV2CreationSource,
   status: OrchestratorMcpThreadStatus,
   latestRunId: Schema.NullOr(RunId),
+  /** Absent from linked environments that predate it. */
+  latestRunStartedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  /** The user typed the message that started the latest run. Absent from linked environments that predate it. */
+  latestRunStartedByUser: Schema.optional(Schema.Boolean),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   runtimeMode: RuntimeMode,
@@ -468,6 +472,8 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  /** A side chat, which lives in its parent's view. Absent from linked environments that predate it. */
+  sideChat: Schema.optional(Schema.Boolean),
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   itemCount: NonNegativeInt,
@@ -826,27 +832,16 @@ export const OrchestratorMcpThreadHandoffResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHandoffResult.Type;
 
-const EnvironmentConnectionFields = {
+export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   environmentId: EnvironmentId,
   label: Schema.String,
+  /** Whether it answered just now. An expired link must be linked again there. */
+  status: Schema.Literals(["reachable", "unreachable", "expired"]),
+  /** The most the linked environment lets this one's agents do there. */
+  access: AuthMcpClientAccess,
+  expiresAt: IsoDateTime,
   lastError: Schema.NullOr(Schema.String),
-};
-export const OrchestratorMcpEnvironmentLink = Schema.Union([
-  Schema.Struct({
-    ...EnvironmentConnectionFields,
-    source: Schema.optional(Schema.Literal("peer")),
-    status: Schema.Literals(["reachable", "unreachable", "expired"]),
-    access: AuthMcpClientAccess,
-    expiresAt: IsoDateTime,
-  }),
-  Schema.Struct({
-    ...EnvironmentConnectionFields,
-    source: Schema.Literal("desktop"),
-    status: Schema.Literals(["reachable", "unreachable"]),
-    access: Schema.Null,
-    expiresAt: Schema.Null,
-  }),
-]);
+});
 export type OrchestratorMcpEnvironmentLink = typeof OrchestratorMcpEnvironmentLink.Type;
 
 export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({

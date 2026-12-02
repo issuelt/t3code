@@ -5,6 +5,7 @@ import {
   EventId,
   FleetThreadSearchResult,
   MessageId,
+  OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadResult,
   RunId,
   type FleetInput,
@@ -46,6 +47,7 @@ import * as Repositories from "../sourceControl/SourceControlRepositoryService.t
 import * as FleetService from "./FleetService.ts";
 import { isCoordinationRun, requestResults } from "../orchestration-v2/CoordinationDelivery.ts";
 
+const decodeThreadList = Schema.decodeUnknownEffect(OrchestratorMcpThreadListResult);
 const decodeThreadRead = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
 const decodeThreadSearch = Schema.decodeUnknownEffect(FleetThreadSearchResult);
 
@@ -84,7 +86,7 @@ const shell = (
     ...overrides,
   }) as unknown as OrchestrationV2ThreadShell;
 
-const setup = (threadManagement?: ThreadManagement.ThreadManagementService["Service"]) => {
+const setup = (threadManagement?: Partial<ThreadManagement.ThreadManagementService["Service"]>) => {
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
   const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
   const sent: Array<ThreadManagement.ThreadManagementSendInput> = [];
@@ -249,6 +251,39 @@ it.effect("lists threads from every project, newest first, with snooze state", (
       request: { op: "threads.list", input: { snoozed: true } },
     });
     expect(snoozed).toMatchObject({ total: 1, threads: [{ threadId: "snoozed" }] });
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("marks side chats, which Home on a linked environment rolls up to their parent", () => {
+  const { layer } = setup({
+    getShellSnapshot: () =>
+      Effect.succeed({
+        schemaVersion: 1,
+        snapshotSequence: 0,
+        threads: [
+          shell("parent", "a", 2),
+          shell("side", "a", 1, {
+            lineage: {
+              parentThreadId: ThreadId.make("parent"),
+              relationshipToParent: "fork",
+              rootThreadId: ThreadId.make("parent"),
+              sideChat: true,
+            },
+          }),
+        ],
+        archivedThreads: [],
+      }),
+  });
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    // Home on another environment reads the list through the wire contract.
+    const listed = yield* decodeThreadList(
+      yield* fleet.execute({ actor, request: { op: "threads.list", input: {} } }),
+    );
+    expect(listed.threads.map((thread) => [thread.threadId, thread.sideChat])).toEqual([
+      ["parent", undefined],
+      ["side", true],
+    ]);
   }).pipe(Effect.provide(layer));
 });
 
@@ -735,7 +770,7 @@ it("still relays the final answer when tool work followed the send to the reques
 });
 
 it.effect(
-  "registers fleet requests with their caller and scopes retry keys to concurrent callers",
+  "records a request from Home here, labels one from a linked Home, and scopes retry keys",
   () => {
     const { layer, sent } = setup();
     return Effect.gen(function* () {
@@ -744,17 +779,25 @@ it.effect(
         op: "threads.send",
         input: { threadId, message: "Which dependency is pinned?", clientRequestId: "question" },
       } as const;
-      yield* fleet.execute({ actor, request });
-      yield* fleet.execute({ actor, request });
+      const here = { ...actor, environmentId: EnvironmentId.make("studio") };
+      yield* fleet.execute({ actor: here, request });
+      yield* fleet.execute({ actor: here, request });
+      // Home on a linked environment follows its request's run from there.
       const other = { environmentId: EnvironmentId.make("remote"), threadId: actor.threadId };
-      yield* fleet.execute({ actor: other, request });
+      yield* fleet.execute({ actor: { ...other, title: "Home on the desk" }, request });
       expect(sent[0]).toMatchObject({
-        coordination: { kind: "request", requester: actor },
+        senderThreadId: here.threadId,
+        coordination: { kind: "request", requester: here },
         mode: "queue",
       });
       expect(sent[1]?.commandId).toBe(sent[0]?.commandId);
       expect(sent[2]?.commandId).not.toBe(sent[0]?.commandId);
-      expect(sent[2]?.coordination).toEqual({ kind: "request", requester: other });
+      expect(sent[2]).toMatchObject({
+        linkedSender: { ...other, title: "Home on the desk" },
+        mode: "queue",
+      });
+      expect(sent[2]?.coordination).toBeUndefined();
+      expect(sent[2]?.senderThreadId).toBeUndefined();
       // A report to Home is delivered at once and expects no returned answer.
       yield* fleet.execute({
         actor: other,

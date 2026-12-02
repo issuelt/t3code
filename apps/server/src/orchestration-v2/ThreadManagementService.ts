@@ -14,7 +14,6 @@ import {
   type ChatAttachment,
   CommandId,
   type FleetActor,
-  type FleetInput,
   isDelegatedAppThread,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
@@ -179,6 +178,14 @@ export interface ThreadManagementSendInput {
   readonly outputSchema?: Readonly<Record<string, Schema.Json>>;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
+}
+
+/** A responder's answer to a coordination request, delivered into the requester's thread. */
+export interface CoordinationResultInput {
+  readonly threadId: ThreadId;
+  readonly requestMessageId: MessageId;
+  readonly sourceRunId?: RunId | undefined;
+  readonly text: string;
 }
 
 export interface ThreadManagementSendResult {
@@ -517,7 +524,7 @@ export interface ThreadManagementServiceShape {
     readonly requestMessageId: MessageId;
   }) => Effect.Effect<void, ThreadManagementFailure>;
   readonly deliverCoordinationResult: (
-    input: FleetInput<"threads.deliver-result">,
+    input: CoordinationResultInput,
     actor: FleetActor,
   ) => Effect.Effect<ThreadManagementSendResult, ThreadManagementFailure>;
   /** Whether every input of the run, across restart continuations, is coordination. */
@@ -1131,7 +1138,7 @@ const make = Effect.gen(function* () {
   );
 
   const deliverCoordinationResult = Effect.fn("ThreadManagementService.deliverCoordinationResult")(
-    function* (input: FleetInput<"threads.deliver-result">, actor: FleetActor) {
+    function* (input: CoordinationResultInput, actor: FleetActor) {
       if (sql === undefined) {
         return yield* new ThreadManagementCoordinationError({ ...input, reason: "storage" });
       }

@@ -62,7 +62,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import { notHomeLayer } from "../../home/HomeTestkit.ts";
 import * as HomeService from "../../home/HomeService.ts";
-import * as FleetBroker from "../../home/FleetBroker.ts";
+import * as HomeRemoteRequests from "../../home/HomeRemoteRequests.ts";
 import * as FleetService from "../../home/FleetService.ts";
 import * as HomeWorkspace from "../../home/HomeWorkspace.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
@@ -1745,8 +1745,11 @@ const homeToolkitLayer = (
     | HomeService.HomeService
     | HomeWorkspace.HomeWorkspace
     | FleetService.FleetService
-    | FleetBroker.FleetBroker
+    | HomeRemoteRequests.HomeRemoteRequests
   >,
+  forwarding: Layer.Layer<PeerForwarding.PeerForwarding> = Layer.mock(
+    PeerForwarding.PeerForwarding,
+  )({}),
 ) =>
   layerOrchestratorToolkit.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
@@ -1763,7 +1766,7 @@ const homeToolkitLayer = (
     Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
     Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
     Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
-    Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+    Layer.provide(forwarding),
     Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
     Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
     Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
@@ -1777,6 +1780,7 @@ it.effect.each([
     tool: "t3_thread_wait",
     args: { threadId: "worker", timeoutMs: 1000 },
     reply: { threadId: "worker", runId: null, status: "idle", timedOut: false },
+    tracked: [],
   },
   {
     tool: "t3_thread_send",
@@ -1788,45 +1792,61 @@ it.effect.each([
       status: "running",
       delivery: "started",
     },
-  },
-] as const)("Home's $tool reaches a remote thread through the fleet", ({ tool, args, reply }) => {
-  const remote = EnvironmentId.make("remote");
-  const requests: Array<unknown> = [];
-  const home = Layer.mergeAll(
-    Layer.mock(HomeService.HomeService)({ available: true, isHome: () => Effect.succeed(true) }),
-    Layer.mock(HomeWorkspace.HomeWorkspace)({ root: "/home" }),
-    Layer.mock(FleetService.FleetService)({}),
-    Layer.mock(FleetBroker.FleetBroker)({
-      invoke: (environmentId, input) => {
-        requests.push({ environmentId, input });
-        return Effect.succeed(reply);
-      },
-    }),
-  );
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const result = yield* server
-      .callTool({
-        name: tool,
-        arguments: { environmentId: remote, ...args },
-      })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
-    expect(result.structuredContent).toMatchObject(reply);
-    expect(requests).toMatchObject([
+    // The other side cannot hand its answer back, so Home follows the run from here.
+    tracked: [
       {
-        environmentId: remote,
-        input: { request: { op: tool.replace("t3_thread_", "threads."), input: args } },
+        requesterThreadId: "mcp-core-thread",
+        environmentId: "remote",
+        threadId: "worker",
+        messageId: "message-1",
+        runId: "run-1",
       },
-    ]);
-  }).pipe(Effect.provide(homeToolkitLayer(home)));
-});
+    ],
+  },
+] as const)(
+  "Home's $tool reaches a thread in a linked environment over its link",
+  ({ tool, args, reply, tracked }) => {
+    const remote = EnvironmentId.make("remote");
+    const forwarded: Array<unknown> = [];
+    const followed: Array<unknown> = [];
+    const home = Layer.mergeAll(
+      Layer.mock(HomeService.HomeService)({ isHome: () => Effect.succeed(true) }),
+      Layer.mock(HomeWorkspace.HomeWorkspace)({ root: "/home" }),
+      Layer.mock(FleetService.FleetService)({}),
+      Layer.mock(HomeRemoteRequests.HomeRemoteRequests)({
+        track: (request) => Effect.sync(() => void followed.push(request)),
+      }),
+    );
+    const forwarding = Layer.mock(PeerForwarding.PeerForwarding)({
+      call: (_scope, called, environmentId, params) =>
+        Effect.sync(() => {
+          forwarded.push({ tool: called.name, environmentId, params });
+          return reply as never;
+        }),
+    });
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const result = yield* server
+        .callTool({
+          name: tool,
+          arguments: { environmentId: remote, ...args },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(result.structuredContent).toMatchObject(reply);
+      expect(forwarded).toMatchObject([
+        { tool, environmentId: remote, params: { environmentId: remote, ...args } },
+      ]);
+      expect(followed).toEqual(tracked);
+    }).pipe(Effect.provide(homeToolkitLayer(home, forwarding)));
+  },
+);
 it.effect("Home reads its own thread when it omits threadId", () => {
   const requests: Array<unknown> = [];
   const home = Layer.mergeAll(
-    Layer.mock(HomeService.HomeService)({ available: true, isHome: () => Effect.succeed(true) }),
+    Layer.mock(HomeService.HomeService)({ isHome: () => Effect.succeed(true) }),
     Layer.mock(HomeWorkspace.HomeWorkspace)({ root: "/home" }),
     Layer.mock(FleetService.FleetService)({
       execute: (invoke) => {
@@ -1834,7 +1854,7 @@ it.effect("Home reads its own thread when it omits threadId", () => {
         return Effect.succeed({ items: [] } as never);
       },
     }),
-    Layer.mock(FleetBroker.FleetBroker)({}),
+    Layer.mock(HomeRemoteRequests.HomeRemoteRequests)({}),
   );
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;

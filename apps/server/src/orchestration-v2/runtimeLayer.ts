@@ -1,4 +1,3 @@
-import * as FleetBroker from "../home/FleetBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
@@ -383,7 +382,6 @@ const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.laye
   ),
 );
 const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
-  Layer.provide(FleetBroker.layer),
   Layer.provide(ServerEnvironment.layerIdentity),
   Layer.provide(
     Layer.mergeAll(

@@ -4,6 +4,7 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  type FleetInput,
   ThreadId,
   type HomeSettings,
   isHomeLaunchedThreadId,
@@ -51,7 +52,6 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../../vcs/VcsProcess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import * as FleetBroker from "../../../home/FleetBroker.ts";
 import * as FleetService from "../../../home/FleetService.ts";
 import * as HomeService from "../../../home/HomeService.ts";
 import * as HomeWorkspace from "../../../home/HomeWorkspace.ts";
@@ -81,7 +81,6 @@ it.effect("makes Home name a project and watches the thread before launching it"
     const dependencies = Layer.mergeAll(
       NodeCrypto.layer,
       Layer.mock(HomeService.HomeService)({
-        available: true,
         isHome: () => Effect.succeed(true),
         updateWatches: (_homeThreadId, update) => {
           home = update(home);
@@ -104,7 +103,21 @@ it.effect("makes Home name a project and watches the thread before launching it"
           });
         },
       }),
-      Layer.mock(FleetBroker.FleetBroker)({}),
+      // Another environment picks the id of a thread Home launches there.
+      Layer.mock(PeerForwarding.PeerForwarding)({
+        call: (_scope, tool, environmentId, params) =>
+          Effect.sync(() => {
+            steps.push(`${tool.name} in ${environmentId}`);
+            return {
+              threadId: ThreadId.make("home-launched:there"),
+              link: `[${(params as { title: string }).title}](t3-thread://v1/studio/there)`,
+              projectId: ProjectId.make("project:there"),
+              modelSelection: caller.modelSelection,
+              runId: null,
+              status: null,
+            } as never;
+          }),
+      }),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       ServerSettings.layerTest(),
       Layer.succeed(McpInvocationContext.McpInvocationContext, {
@@ -174,11 +187,118 @@ it.effect("makes Home name a project and watches the thread before launching it"
     expect(jobs).toEqual(["Release audit"]);
     expect(launched).toHaveLength(0);
 
+    // A launch in a linked environment goes over its link, and Home watches what it started there.
+    steps.length = 0;
+    const there = yield* handle({
+      title: "Audit",
+      job: "Release audit",
+      projectId: ProjectId.make("project:there"),
+      environmentId: EnvironmentId.make("studio"),
+    });
+    expect(there.at(-1)?.result).toMatchObject({ threadId: "home-launched:there" });
+    expect(steps).toEqual(["t3_thread_launch in studio", `watch ${threadId},home-launched:there`]);
+
     // Home archives and settles; it never deletes.
     const deleted = yield* toolkit
       .handle("t3_project_delete", { projectId: ProjectId.make("project:app"), force: true })
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
     expect(deleted.at(-1)?.result).toMatchObject({ code: "capability_denied" });
+  }),
+);
+
+it.effect("launches for Home on a linked environment under a Home id, watched there", () =>
+  Effect.gen(function* () {
+    const providerInstanceId = ProviderInstanceId.make("codex");
+    const launches: Array<FleetInput<"threads.launch">> = [];
+    const watched: Array<unknown> = [];
+    const dependencies = Layer.mergeAll(
+      NodeCrypto.layer,
+      Layer.mock(HomeService.HomeService)({
+        isHome: () => Effect.succeed(false),
+        updateWatches: (homeThreadId) =>
+          Effect.sync(() => {
+            watched.push(homeThreadId);
+          }).pipe(Effect.andThen(Effect.die("Home on another environment watches there."))),
+      }),
+      Layer.mock(FleetService.FleetService)({
+        execute: ({ request, actor }) => {
+          if (request.op !== "threads.launch") return Effect.die("Unexpected operation.");
+          launches.push(request.input);
+          expect(actor).toEqual({
+            environmentId: EnvironmentId.make("hub"),
+            threadId: ThreadId.make("home:hub"),
+            title: "Home",
+          });
+          return Effect.succeed({
+            threadId: request.input.threadId!,
+            link: "[Audit](t3-thread://v1/environment/thread)",
+            projectId: request.input.projectId!,
+            modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+            runId: null,
+            status: null,
+          });
+        },
+      }),
+      Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+      ServerSettings.layerTest(),
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("environment"),
+        requestNamespace: "link",
+        thread: undefined,
+        client: {
+          sessionId: "link",
+          label: "Desktop",
+          access: "full-access",
+          linked: true,
+          senderThread: {
+            environmentId: EnvironmentId.make("hub"),
+            threadId: ThreadId.make("home:hub"),
+            title: "Home",
+          },
+        },
+        issuedAt: 0,
+        capabilities: new Set(["orchestration" as const]),
+      }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({}),
+      Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
+      Layer.mock(Project.ProjectService)({
+        getById: (projectId) =>
+          Effect.succeedSome({ id: projectId, workspaceRoot: "/code/app" } as never),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+      }),
+      Layer.mock(HomeWorkspace.HomeWorkspace)({
+        root: "/data/home",
+        contains: (candidate) => Effect.succeed(candidate.startsWith("/data/home")),
+      }),
+      Layer.mock(DocumentText.DocumentText)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+      Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+      NodeServices.layer,
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-linked-home-launch-" }).pipe(
+        Layer.provide(NodeServices.layer),
+      ),
+    );
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const result = yield* toolkit
+      .handle("t3_thread_launch", {
+        title: "Audit",
+        job: "Release audit",
+        projectId: ProjectId.make("project:app"),
+        clientRequestId: "audit",
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    const { threadId } = result.at(-1)!.result as { threadId: string };
+    expect(isHomeLaunchedThreadId(threadId)).toBe(true);
+    expect(launches).toMatchObject([
+      { threadId, job: "Release audit", linkOrigin: { sessionId: "link", access: "full-access" } },
+    ]);
+    expect(watched).toEqual([]);
   }),
 );
 

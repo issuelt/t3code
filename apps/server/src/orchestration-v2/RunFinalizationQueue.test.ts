@@ -1,5 +1,4 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import * as FleetBroker from "../home/FleetBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { assert, it } from "@effect/vitest";
 import { CheckpointScopeId, CommandId, GitCommandError, RunId, ThreadId } from "@t3tools/contracts";
@@ -94,7 +93,6 @@ const makeWorker = (
     ),
   );
   const executor = EffectWorker.layerExecutor.pipe(
-    Layer.provide(Layer.mock(FleetBroker.FleetBroker)({})),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
         getEnvironmentId: Effect.succeed(EnvironmentId.make("test")),

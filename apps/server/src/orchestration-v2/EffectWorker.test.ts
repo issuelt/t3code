@@ -1,5 +1,4 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import * as FleetBroker from "../home/FleetBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { assert, it } from "@effect/vitest";
 import {
@@ -94,7 +93,6 @@ function restartEffect(
 
 function layerExecutorFor(input: {
   readonly events: Ref.Ref<ReadonlyArray<string>>;
-  readonly broker?: Partial<FleetBroker.FleetBroker["Service"]>;
   readonly failFirstStart?: Ref.Ref<boolean>;
   readonly threads?: Partial<ThreadManagementService.ThreadManagementService["Service"]>;
   readonly continueAfterRestart?: boolean;
@@ -180,7 +178,6 @@ function layerExecutorFor(input: {
     ),
   );
   return EffectWorker.layerExecutor.pipe(
-    Layer.provide(Layer.mock(FleetBroker.FleetBroker)(input.broker ?? {})),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
         getEnvironmentId: Effect.succeed(EnvironmentId.make("test")),
@@ -802,83 +799,74 @@ it.effect.each(["confirmed", "unconfirmed", "failed"] as const)(
     }),
 );
 
-it.effect(
-  "routes remote request results by environment and preserves correlation across retries",
-  () =>
-    Effect.gen(function* () {
-      const events = yield* Ref.make<ReadonlyArray<string>>([]);
-      const invokes: Array<Parameters<FleetBroker.FleetBroker["Service"]["invoke"]>> = [];
-      const remote = EnvironmentId.make("remote");
-      const requester = ThreadId.make("requester");
-      const requestMessageId = MessageId.make("question");
-      const layer = layerExecutorFor({
-        events,
-        broker: {
-          invoke: (environmentId, invoke) =>
-            Effect.sync(() => {
-              invokes.push([environmentId, invoke]);
-              return { delivered: true };
-            }),
-        },
-      });
-      const now = yield* DateTime.now;
-      const effect = {
+it.effect("delivers a result here and leaves another environment's to its own follower", () =>
+  Effect.gen(function* () {
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
+    const delivered: Array<unknown> = [];
+    const requester = ThreadId.make("requester");
+    const layer = layerExecutorFor({
+      events,
+      threads: {
+        deliverCoordinationResult: (input, actor) =>
+          Effect.sync(() => {
+            delivered.push({ input, actor });
+            return {} as never;
+          }),
+      },
+    });
+    const now = yield* DateTime.now;
+    const result = (environmentId: EnvironmentId) =>
+      ({
         ...restartEffect(now, { type: "detach" }),
         request: {
           type: "coordination.result",
-          requester: { environmentId: remote, threadId: requester },
-          requestMessageId,
+          requester: { environmentId, threadId: requester },
+          requestMessageId: MessageId.make("question"),
           sourceRunId: runId,
           text: "Pinned to version 3.",
         },
-      } satisfies EffectOutbox.OrchestrationEffectV2;
-      yield* Effect.gen(function* () {
-        const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
-        yield* executor.execute(effect);
-        yield* executor.execute(effect);
-      }).pipe(Effect.provide(layer));
-      assert.equal(invokes.length, 2);
-      assert.deepEqual(invokes[0], invokes[1]);
-      assert.deepEqual(invokes[0], [
-        remote,
-        {
-          actor: { environmentId: EnvironmentId.make("test"), threadId },
-          request: {
-            op: "threads.deliver-result",
-            input: {
-              threadId: requester,
-              requestMessageId,
-              sourceRunId: runId,
-              text: "Pinned to version 3.",
-            },
-          },
+      }) satisfies EffectOutbox.OrchestrationEffectV2;
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      yield* executor.execute(result(EnvironmentId.make("remote")));
+      yield* executor.execute(result(EnvironmentId.make("test")));
+    }).pipe(Effect.provide(layer));
+    assert.deepEqual(delivered, [
+      {
+        input: {
+          threadId: requester,
+          requestMessageId: MessageId.make("question"),
+          sourceRunId: runId,
+          text: "Pinned to version 3.",
         },
-      ]);
-    }),
+        actor: { environmentId: EnvironmentId.make("test"), threadId },
+      },
+    ]);
+  }),
 );
 
 it.effect("leaves a cut run's result to its restart continuation", () =>
   Effect.gen(function* () {
     const events = yield* Ref.make<ReadonlyArray<string>>([]);
-    const invokes: Array<unknown> = [];
+    const delivered: Array<unknown> = [];
     const state = { current: "pending" as "pending" | "continued" };
     const layer = layerExecutorFor({
       events,
-      broker: {
-        invoke: (_environmentId, invoke) =>
+      threads: {
+        restartContinuationState: () => Effect.succeed(state.current),
+        deliverCoordinationResult: (input) =>
           Effect.sync(() => {
-            invokes.push(invoke);
-            return { delivered: true };
+            delivered.push(input);
+            return {} as never;
           }),
       },
-      threads: { restartContinuationState: () => Effect.succeed(state.current) },
     });
     const now = yield* DateTime.now;
     const effect = {
       ...restartEffect(now, { type: "detach" }),
       request: {
         type: "coordination.result",
-        requester: { environmentId: EnvironmentId.make("remote"), threadId },
+        requester: { environmentId: EnvironmentId.make("test"), threadId },
         requestMessageId: MessageId.make("question"),
         sourceRunId: runId,
         text: "interrupted",
@@ -891,12 +879,12 @@ it.effect("leaves a cut run's result to its restart continuation", () =>
       state.current = "continued";
       yield* executor.execute(effect);
     }).pipe(Effect.provide(layer));
-    assert.deepEqual(invokes, []);
+    assert.deepEqual(delivered, []);
   }),
 );
 
-it.effect.each(["environment_unavailable", "thread_not_found", "restart_pending"] as const)(
-  "keeps an offline result pending past the retry budget, but bounds permanent failures: %s",
+it.effect.each(["thread_not_found", "restart_pending"] as const)(
+  "keeps a deferred result pending past the retry budget, but bounds failures: %s",
   (code) =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
@@ -904,7 +892,7 @@ it.effect.each(["environment_unavailable", "thread_not_found", "restart_pending"
         ...restartEffect(now, { type: "detach" }),
         request: {
           type: "coordination.result",
-          requester: { environmentId: EnvironmentId.make("remote"), threadId },
+          requester: { environmentId: EnvironmentId.make("test"), threadId },
           requestMessageId: MessageId.make("offline-question"),
           sourceRunId: runId,
           text: "The result",

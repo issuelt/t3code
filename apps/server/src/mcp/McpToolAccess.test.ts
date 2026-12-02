@@ -9,11 +9,9 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -22,10 +20,8 @@ import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import { OrchestratorProjectionError } from "../orchestration-v2/Orchestrator.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
-import * as FleetBroker from "../home/FleetBroker.ts";
 import * as FleetService from "../home/FleetService.ts";
 import * as HomeWorkspace from "../home/HomeWorkspace.ts";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { HomeToolkit } from "./toolkits/home/tools.ts";
 import * as HomeHandlers from "./toolkits/home/handlers.ts";
@@ -537,34 +533,27 @@ it.effect("refuses a linked environment to a tool that acts as its calling threa
   }),
 );
 
-it.effect("keeps Home fleet operations on their existing route", () => {
+it.effect("sends Home's calls to another environment over its link, as any agent's", () => {
   const toolkit = Toolkit.make(
     Tool.make("t3_thread_list", linkedProbe),
-    Tool.make("t3_thread_wait", linkedProbe),
-    Tool.make("t3_project_delete", linkedProbe),
-    Tool.make("t3_project_clone", linkedProbe),
+    Tool.make("t3_thread_send", linkedProbe),
     Tool.make("t3_project_create", linkedProbe),
-    Tool.make("t3_project_update", linkedProbe),
-    Tool.make("t3_thread_search", linkedProbe),
   );
   const layer = McpHttpServer.toolkitRegistration(
     toolkit,
     McpToolAccess.toLayer(toolkit, {
       t3_thread_list: McpToolAccess.reads(ranHere),
-      t3_thread_wait: McpToolAccess.reads(ranHere),
-      t3_project_delete: McpToolAccess.writesEnvironment(ranHere),
-      t3_project_clone: McpToolAccess.writesEnvironment(ranHere),
+      t3_thread_send: McpToolAccess.writes(ranHere),
       t3_project_create: McpToolAccess.writesEnvironment(ranHere),
-      t3_project_update: McpToolAccess.writesEnvironment(ranHere),
-      t3_thread_search: McpToolAccess.reads(ranHere),
     }),
   ).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(Layer.mock(HomeService.HomeService)({ isHome: () => Effect.succeed(true) })),
     Layer.provide(
-      Layer.mock(HomeService.HomeService)({ available: true, isHome: () => Effect.succeed(true) }),
-    ),
-    Layer.provide(
-      Layer.mock(PeerForwarding.PeerForwarding)({ call: () => Effect.die("unexpected peer call") }),
+      Layer.mock(PeerForwarding.PeerForwarding)({
+        call: (_scope, tool, environmentId) =>
+          Effect.succeed({ ran: `${tool.name} in ${environmentId}` } as never),
+      }),
     ),
     Layer.provideMerge(
       Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -573,125 +562,24 @@ it.effect("keeps Home fleet operations on their existing route", () => {
     ),
   );
   return Effect.gen(function* () {
-    expect(yield* call("t3_thread_list", fullAccess, { environmentId: box })).toBe(
-      "saw environmentId",
-    );
-    expect(yield* call("t3_thread_wait", fullAccess, { environmentId: box })).toBe(
-      "saw environmentId",
-    );
-    for (const tool of [
-      "t3_project_clone",
-      "t3_project_create",
-      "t3_project_update",
-      "t3_thread_search",
-    ]) {
-      expect(yield* call(tool, fullAccess, { environmentId: box })).toBe("saw environmentId");
+    for (const tool of ["t3_thread_list", "t3_thread_send", "t3_project_create"]) {
+      expect(yield* call(tool, fullAccess, { environmentId: box })).toBe(
+        `${tool} in environment-box`,
+      );
     }
-    expect(yield* call("t3_project_delete", fullAccess, { environmentId: box })).toBe(
-      "capability_denied",
-    );
   }).pipe(Effect.provide(layer));
 });
 
-const LIVE = "2030-01-01T00:00:00Z";
-const EXPIRED = "1960-01-01T00:00:00Z";
-it.effect.each([
-  ["t3_thread_read", "desktop reaches it", true, LIVE, "saw environmentId"],
-  [
-    "t3_thread_read",
-    "only a peer link reaches it",
-    false,
-    LIVE,
-    "t3_thread_read in environment-box",
-  ],
-  ["t3_thread_read", "neither reaches it", false, null, "saw environmentId"],
-  ["t3_thread_read", "its only link expired", false, EXPIRED, "saw environmentId"],
-  // Changes keep the fleet route, which registers Home's report and checks its mode.
-  ["t3_thread_send", "only a peer link reaches it", false, LIVE, "saw environmentId"],
-] as const)(
-  "Home's %s in another environment when %s",
-  ([tool, , desktopReaches, linkExpiresAt, expected]) => {
-    const toolkit = Toolkit.make(
-      Tool.make("t3_thread_read", linkedProbe),
-      Tool.make("t3_thread_send", linkedProbe),
-    );
-    const layer = McpHttpServer.toolkitRegistration(
-      toolkit,
-      McpToolAccess.toLayer(toolkit, {
-        t3_thread_read: McpToolAccess.reads(ranHere),
-        t3_thread_send: McpToolAccess.writes(ranHere),
-      }),
-    ).pipe(
-      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-      Layer.provide(
-        Layer.mock(HomeService.HomeService)({
-          available: true,
-          isHome: () => Effect.succeed(true),
-        }),
-      ),
-      Layer.provide(
-        Layer.mock(FleetBroker.FleetBroker)({
-          reach: Effect.succeed({
-            hostConnected: true,
-            mcpRelay: true,
-            environments: desktopReaches
-              ? [{ environmentId: box, label: "box", connected: true }]
-              : [],
-          }),
-        }),
-      ),
-      Layer.provide(
-        Layer.mock(PeerLinks.PeerLinks)({
-          enabled: Effect.succeed(true),
-          get: (environmentId) =>
-            Effect.succeed(
-              linkExpiresAt !== null && environmentId === box
-                ? Option.some({ expiresAt: DateTime.makeUnsafe(linkExpiresAt) } as never)
-                : Option.none(),
-            ),
-        }),
-      ),
-      Layer.provide(
-        Layer.mock(PeerForwarding.PeerForwarding)({
-          call: (_scope, tool, environmentId) =>
-            Effect.succeed({ ran: `${tool.name} in ${environmentId}` } as never),
-        }),
-      ),
-      Layer.provideMerge(
-        Layer.mock(ThreadManagement.ThreadManagementService)({
-          getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
-        }),
-      ),
-    );
-    return call(tool, fullAccess, { environmentId: box }).pipe(
-      Effect.map((outcome) => expect(outcome).toBe(expected)),
-      Effect.provide(layer),
-    );
-  },
-);
-
-it.effect("Home lists environments it reaches only through a peer link", () => {
+it.effect("Home lists the environments linked to its own", () => {
   const windows = EnvironmentId.make("environment-windows");
   const layer = McpHttpServer.toolkitRegistration(HomeToolkit, HomeHandlers.layer).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-    Layer.provide(NodeCrypto.layer),
     Layer.provide(Layer.mock(FleetService.FleetService)({})),
     Layer.provide(Layer.mock(HomeWorkspace.HomeWorkspace)({ root: "/home" })),
-    Layer.provide(
-      Layer.mock(HomeService.HomeService)({ available: true, isHome: () => Effect.succeed(true) }),
-    ),
+    Layer.provide(Layer.mock(HomeService.HomeService)({ isHome: () => Effect.succeed(true) })),
     Layer.provide(
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getDescriptor: Effect.succeed({ label: "this mac" } as never),
-      }),
-    ),
-    Layer.provide(
-      Layer.mock(FleetBroker.FleetBroker)({
-        reach: Effect.succeed({
-          hostConnected: true,
-          mcpRelay: true,
-          environments: [{ environmentId: box, label: "box", connected: true }],
-        }),
       }),
     ),
     Layer.provide(
@@ -699,6 +587,7 @@ it.effect("Home lists environments it reaches only through a peer link", () => {
         enabled: Effect.succeed(true),
         list: Effect.succeed([
           { environmentId: windows, label: "windows", status: "reachable" } as never,
+          { environmentId: box, label: "box", status: "unreachable" } as never,
         ]),
       }),
     ),
@@ -711,17 +600,21 @@ it.effect("Home lists environments it reaches only through a peer link", () => {
   return McpServer.McpServer.pipe(
     Effect.flatMap((server) => server.callTool({ name: "t3_environment_list", arguments: {} })),
     Effect.map(({ structuredContent }) =>
-      expect(
-        (
-          structuredContent as { environments: ReadonlyArray<{ environmentId: string }> }
-        ).environments.map((entry) => entry.environmentId),
-      ).toEqual([here, box, windows]),
+      expect(structuredContent).toEqual({
+        currentEnvironmentId: here,
+        environments: [
+          { environmentId: here, label: "this mac", connected: true, current: true },
+          { environmentId: windows, label: "windows", connected: true, current: false },
+          { environmentId: box, label: "box", connected: false, current: false },
+        ],
+      }),
     ),
     Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccess),
     Effect.provideService(McpSchema.McpServerClient, mcpClient),
     Effect.provide(layer),
   );
 });
+
 // Discovery hides these tools. The handler must refuse on its own if that ever changes.
 it.effect.each(["reads_as_caller", "acts_as_caller"] as const)(
   "%s refuses an outside client behind discovery",

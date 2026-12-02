@@ -27,9 +27,7 @@ import {
   WsRpcGroup,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as RpcTest from "effect/rpc/RpcTest";
@@ -994,139 +992,6 @@ it.effect("separates host file URLs from readable attachment URLs", () =>
     }
     expect(handled).toBe(2);
   }),
-);
-
-it.effect("requires operation-specific permissions for Home and ordinary desktop relays", () =>
-  Effect.gen(function* () {
-    const group = WsRpcGroup.omit(
-      ...[...WsRpcGroup.requests.keys()].filter(
-        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof WS_METHODS.fleetInvoke> =>
-          tag !== WS_METHODS.fleetInvoke,
-      ),
-    );
-    let handled = 0;
-    const client = yield* RpcTest.makeClient(group).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          group.toLayerHandler(WS_METHODS.fleetInvoke, () =>
-            Effect.sync(() => {
-              handled++;
-              return {};
-            }),
-          ),
-          RpcAuthorization.layer([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
-        ),
-      ),
-    );
-    const actor = { environmentId: EnvironmentId.make("hub"), threadId: ThreadId.make("home") };
-    yield* client[WS_METHODS.fleetInvoke]({
-      actor,
-      request: { op: "threads.search", input: { query: "fleet" } },
-    });
-    const clone = yield* Effect.exit(
-      client[WS_METHODS.fleetInvoke]({
-        actor,
-        request: { op: "projects.clone", input: { destinationPath: "/srv/repo" } },
-      }),
-    );
-    expect(Exit.isFailure(clone) && Cause.squash(clone.cause)).toMatchObject({
-      requiredPermission: AuthSourceControlWriteScope,
-    });
-    const worktreeLaunch = yield* Effect.exit(
-      client[WS_METHODS.fleetInvoke]({
-        actor,
-        request: {
-          op: "threads.launch",
-          input: {
-            environmentId: EnvironmentId.make("studio"),
-            title: "Worktree",
-            workspaceStrategy: { type: "worktree", baseRef: "origin/main" },
-          },
-        },
-      }),
-    );
-    expect(Exit.isFailure(worktreeLaunch) && Cause.squash(worktreeLaunch.cause)).toMatchObject({
-      requiredPermission: AuthSourceControlWriteScope,
-    });
-    const mcp = {
-      namespace: "session",
-      readOnly: false,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-    } as const;
-    for (const [tool, arguments_, requiredPermission] of [
-      ["t3_project_clone", { destinationPath: "/srv/repo" }, AuthSourceControlWriteScope],
-      ["t3_project_create", { scripts: [] }, AuthSettingsWriteScope],
-      ["t3_project_update", { scripts: [] }, AuthSettingsWriteScope],
-      [
-        "t3_thread_launch",
-        { title: "Worktree", workspaceStrategy: { type: "worktree", baseRef: "origin/main" } },
-        AuthSourceControlWriteScope,
-      ],
-    ] as const) {
-      const refused = yield* Effect.exit(
-        client[WS_METHODS.fleetInvoke]({
-          mcp: { ...mcp, tool, arguments: arguments_ },
-        }),
-      );
-      expect(Exit.isFailure(refused) && Cause.squash(refused.cause)).toMatchObject({
-        requiredPermission,
-      });
-    }
-    expect(handled).toBe(1);
-    const readClient = yield* RpcTest.makeClient(group).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          group.toLayerHandler(WS_METHODS.fleetInvoke, () =>
-            Effect.sync(() => {
-              handled++;
-              return {};
-            }),
-          ),
-          RpcAuthorization.layer([AuthOrchestrationReadScope]),
-        ),
-      ),
-    );
-    const reads = [
-      ["orchestrator_capabilities", {}],
-      ["list_scheduled_tasks", {}],
-      ["t3_project_list", {}],
-      ["t3_project_read", {}],
-      ["t3_thread_search", {}],
-      ["t3_thread_list", {}],
-      ["t3_thread_read", {}],
-      ["t3_thread_wait", {}],
-      ["t3_pending_request", { action: "list" }],
-      ["t3_pending_request", { action: "read" }],
-      ["t3_queue", { action: "list" }],
-      ["t3_queue", { action: "read" }],
-      ["t3_thread_configure", {}],
-      ["t3_thread_transfer", { action: "status" }],
-    ] as const;
-    for (const [tool, arguments_] of reads) {
-      yield* readClient[WS_METHODS.fleetInvoke]({
-        mcp: { ...mcp, tool, arguments: arguments_ },
-      });
-    }
-    for (const [tool, arguments_] of [
-      ["t3_thread_send", {}],
-      ["t3_pending_request", { action: "respond" }],
-      ["t3_queue", { action: "delete" }],
-      ["t3_thread_configure", { modelSelection: {} }],
-      ["t3_thread_transfer", { action: "fork" }],
-      ["unknown_tool", {}],
-    ] as const) {
-      const refused = yield* Effect.exit(
-        readClient[WS_METHODS.fleetInvoke]({
-          mcp: { ...mcp, readOnly: true, tool, arguments: arguments_ },
-        }),
-      );
-      expect(Exit.isFailure(refused) && Cause.squash(refused.cause)).toMatchObject({
-        requiredPermission: AuthOrchestrationOperateScope,
-      });
-    }
-    expect(handled).toBe(1 + reads.length);
-  }).pipe(Effect.scoped),
 );
 
 it.effect("denies manual cleanup before the handler without settings permission", () =>
