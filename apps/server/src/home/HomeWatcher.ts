@@ -16,6 +16,7 @@ import {
   type OrchestrationV2DomainEvent,
   ThreadId,
 } from "@t3tools/contracts";
+import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -97,7 +98,13 @@ const changesWatchedThread = (event: OrchestrationV2DomainEvent) => {
     case "run.updated":
     case "runtime-request.updated":
     case "subagent.updated":
+    // Background work that holds a completed run back can end with only these or a turn item.
+    case "provider-thread.updated":
+    case "thread.pull-request-link-updated":
+    case "thread.pull-request-synced":
       return true;
+    case "turn-item.updated":
+      return turnItemUpdateCanEndBackgroundWork(event.payload);
     default:
       return false;
   }

@@ -21,7 +21,7 @@ const shared = {
 const EnvironmentListTool = Tool.make("t3_environment_list", {
   ...shared,
   description:
-    "List the environments this thread can act in. Other threads see only their own environment. Home also sees every environment linked to this one, and acts there as Home only through a full-access link. To reach a machine not listed, call t3_environment_link with a hint from the user's words.",
+    "List the environments this thread can act in. Other threads see only their own. Home also sees every linked environment, and acts there as Home only through a full-access link. To reach an unlisted machine, call t3_environment_link with a hint from the user's words.",
   success: Schema.Struct({
     currentEnvironmentId: EnvironmentId,
     environments: Schema.Array(

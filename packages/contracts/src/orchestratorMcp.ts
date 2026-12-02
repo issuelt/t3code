@@ -447,6 +447,10 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   creationSource: OrchestrationV2CreationSource,
   status: OrchestratorMcpThreadStatus,
   latestRunId: Schema.NullOr(RunId),
+  /** Absent from linked environments that predate it. */
+  latestRunStartedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  /** The user typed the message that started the latest run. Absent from linked environments that predate it. */
+  latestRunStartedByUser: Schema.optional(Schema.Boolean),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   runtimeMode: RuntimeMode,

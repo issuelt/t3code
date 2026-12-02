@@ -235,7 +235,11 @@ export function listViews(
         failedRunId: item.status === "failed" ? item.latestRunId : null,
         completed:
           item.status === "completed" && item.latestRunId !== null
-            ? { runId: item.latestRunId, startedByUser: false }
+            ? {
+                runId: item.latestRunId,
+                ...(item.latestRunStartedAt == null ? {} : { startedAt: item.latestRunStartedAt }),
+                startedByUser: item.latestRunStartedByUser === true,
+              }
             : null,
         ended: item.settled,
       }),

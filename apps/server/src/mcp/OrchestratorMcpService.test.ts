@@ -5992,7 +5992,11 @@ describe("OrchestratorMcpService thread list", () => {
   const shells = [
     shell("thread:a-snoozed", "project:a", true),
     shell("thread:a-awake", "project:a", false),
-    shell("thread:b-snoozed", "project:b", true, true, true),
+    {
+      ...shell("thread:b-snoozed", "project:b", true, true, true),
+      latestRunStartedAt: DateTime.makeUnsafe("2026-01-01T09:58:00Z"),
+      latestRunStartedByUser: true,
+    },
     {
       ...shell("thread:a-awaiting-command", "project:a", false),
       activityRunStatus: null,
@@ -6088,6 +6092,14 @@ describe("OrchestratorMcpService thread list", () => {
       assert.deepStrictEqual(
         listed.threads.map((thread) => thread.pinned),
         [false, true],
+      );
+      // Home on a linked environment tells a run the user started from one it should hear about.
+      assert.deepStrictEqual(
+        listed.threads.map((thread) => [thread.latestRunStartedAt, thread.latestRunStartedByUser]),
+        [
+          [null, false],
+          ["2026-01-01T09:58:00.000Z", true],
+        ],
       );
       assert.deepStrictEqual(
         listed.threads.map((thread) => [thread.blockedOnThreadWait, thread.pendingBackgroundTasks]),

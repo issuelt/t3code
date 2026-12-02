@@ -66,7 +66,7 @@ it.effect("wakes Home for watched threads here as they change and there as it lo
     const there = yield* Ref.make([item("remote")]);
     const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
     const ticks = yield* Queue.unbounded<void>();
-    // Each look here reads the shells, and each look there reads the list.
+    // Each look here has read the shells, and each look there reads the list.
     const lookedHere = yield* Queue.unbounded<void>();
     const lookedThere = yield* Queue.unbounded<void>();
     const reports = yield* Queue.unbounded<ReadonlyArray<HomeWatchEvent>>();
@@ -88,8 +88,8 @@ it.effect("wakes Home for watched threads here as they change and there as it lo
           Layer.mock(ThreadManagement.ThreadManagementService)({
             streamDomainEvents: Stream.fromQueue(events),
             getShellSnapshot: () =>
-              Queue.offer(lookedHere, undefined).pipe(
-                Effect.andThen(Ref.get(here)),
+              Ref.get(here).pipe(
+                Effect.tap(() => Queue.offer(lookedHere, undefined)),
                 Effect.map((threads) => ({ threads }) as never),
               ),
             getThreadShell: (threadId) => Effect.succeed(shell(threadId)),
@@ -138,6 +138,24 @@ it.effect("wakes Home for watched threads here as they change and there as it lo
       yield* Queue.offer(events, { type: "run.updated" } as OrchestrationV2DomainEvent);
       expect(yield* Queue.take(reports)).toMatchObject([
         { environmentId: hub, environmentLabel: "Desk", threadId: "local", kind: "completed" },
+      ]);
+
+      // Its next run completes while a subagent it started still works, which holds the
+      // completion back. The subagent can end with only a provider thread update.
+      const held = shell("local", {
+        status: "completed",
+        activityRunStatus: null,
+        latestRunId: RunId.make("run-2"),
+        pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" }],
+      });
+      yield* Queue.clear(lookedHere);
+      yield* Ref.set(here, [held]);
+      yield* Queue.offer(events, { type: "run.updated" } as OrchestrationV2DomainEvent);
+      yield* Queue.take(lookedHere);
+      yield* Ref.set(here, [{ ...held, pendingBackgroundTasks: [] }]);
+      yield* Queue.offer(events, { type: "provider-thread.updated" } as OrchestrationV2DomainEvent);
+      expect(yield* Queue.take(reports)).toMatchObject([
+        { threadId: "local", kind: "completed", runId: "run-2" },
       ]);
 
       // A thread there waits on an approval: the next look there finds it.

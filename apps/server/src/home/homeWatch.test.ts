@@ -269,7 +269,7 @@ describe("diffWatchedThreads over a linked environment's thread list", () => {
     expect(run(cut.next, [], home).events).toMatchObject([{ threadId: "a", kind: "ended" }]);
   });
 
-  it("reports what a waiting thread asks, a subagent's approval on its parent, and completions", () => {
+  it("reports what a waiting thread asks, a subagent's approval on its parent, and agent-started completions", () => {
     const home = watching("a", "b");
     const first = run(new Map(), listViews([item("a"), item("b")], new Map()), home);
     expect(first.events).toEqual([]);
@@ -300,12 +300,39 @@ describe("diffWatchedThreads over a linked environment's thread list", () => {
 
     const done = run(
       waiting.next,
-      listViews([item("a", { status: "completed", latestRunId: RunId.make("run-2") })], new Map()),
+      listViews(
+        [
+          item("a", {
+            status: "completed",
+            latestRunId: RunId.make("run-2"),
+            latestRunStartedAt: "2026-10-03T09:58:00.000Z",
+            latestRunStartedByUser: false,
+          }),
+        ],
+        new Map(),
+      ),
       home,
     );
     expect(done.events).toMatchObject([
-      { threadId: "a", kind: "completed", runId: "run-2" },
+      {
+        threadId: "a",
+        kind: "completed",
+        runId: "run-2",
+        runStartedAt: "2026-10-03T09:58:00.000Z",
+      },
       { threadId: "b", kind: "ended" },
     ]);
+
+    const userRun = listViews(
+      [
+        item("a", {
+          status: "completed",
+          latestRunId: RunId.make("run-3"),
+          latestRunStartedByUser: true,
+        }),
+      ],
+      new Map(),
+    );
+    expect(run(done.next, userRun, home).events).toEqual([]);
   });
 });

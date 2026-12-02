@@ -19,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -122,11 +123,14 @@ const make = Effect.gen(function* () {
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
   const following = new Set<string>();
+  // One follower delivers at a time, so two whose requests one run answers cannot both deliver.
+  const delivering = yield* Semaphore.make(1);
 
-  const markAnswered = (id: MessageId) =>
-    sql`UPDATE home_remote_requests SET answered = 1 WHERE request_message_id = ${id}`.pipe(
-      Effect.asVoid,
-    );
+  const markAnswered = (ids: ReadonlyArray<string>) =>
+    ids.length === 0
+      ? Effect.void
+      : sql`UPDATE home_remote_requests SET answered = 1
+          WHERE ${sql.in("request_message_id", ids)}`.pipe(Effect.asVoid);
 
   /** The run's last reply there, cut to a length Home can take in one message. */
   const replyText = Effect.fn("HomeRemoteRequests.replyText")(function* (
@@ -153,15 +157,52 @@ const make = Effect.gen(function* () {
       : reply.text;
   });
 
+  /**
+   * Delivers the reply of the run that answered the request. Home may have steered more requests
+   * into that run or restarted it with one; it answers them all once, for the latest, as a run
+   * here answers its requesters.
+   */
+  const answer = Effect.fn("HomeRemoteRequests.answer")(function* (
+    request: HomeRemoteRequest,
+    waited: OrchestratorMcpThreadWaitResult,
+    text: string | undefined,
+  ) {
+    const runId = waited.runId ?? request.runId;
+    const rows = yield* sql<{
+      readonly request_message_id: string;
+      readonly run_id: string;
+      readonly answered: number;
+    }>`SELECT request_message_id, run_id, answered FROM home_remote_requests
+      WHERE requester_thread_id = ${request.requesterThreadId}
+        AND environment_id = ${request.environmentId} AND thread_id = ${request.threadId}
+        AND (run_id = ${runId} OR request_message_id = ${requestMessageId(request)})
+      ORDER BY rowid`;
+    const owed = rows.filter((row) => row.answered === 0).map((row) => row.request_message_id);
+    const latest = owed.at(-1);
+    // A follower of another request this run answers has delivered its reply.
+    const delivered = rows.some((row) => row.answered === 1 && row.run_id === runId);
+    if (latest !== undefined && !delivered && text !== undefined) {
+      yield* threads.deliverCoordinationResult(
+        {
+          threadId: request.requesterThreadId,
+          requestMessageId: MessageId.make(latest),
+          ...(waited.runId === null ? {} : { sourceRunId: waited.runId }),
+          text,
+        },
+        { environmentId: request.environmentId, threadId: request.threadId },
+      );
+    }
+    yield* markAnswered(owed);
+  });
+
   /** One wait on the request's run there; true once it is answered or cannot be. */
   const followOnce = Effect.fn("HomeRemoteRequests.followOnce")(function* (
     request: HomeRemoteRequest,
   ) {
-    const id = requestMessageId(request);
     const scope = yield* homeCallScope(threads, hereId, request.requesterThreadId);
     // Home's thread is gone, so nothing is left to answer.
     if (scope === undefined) {
-      yield* markAnswered(id);
+      yield* markAnswered([requestMessageId(request)]);
       return true;
     }
     const waited = yield* forwarding.waitForThread(scope, request.environmentId, {
@@ -171,18 +212,7 @@ const make = Effect.gen(function* () {
     });
     if (waited.timedOut || !isTerminal(waited.status)) return false;
     const text = yield* replyText(scope, request, waited);
-    if (text !== undefined) {
-      yield* threads.deliverCoordinationResult(
-        {
-          threadId: request.requesterThreadId,
-          requestMessageId: id,
-          ...(waited.runId === null ? {} : { sourceRunId: waited.runId }),
-          text,
-        },
-        { environmentId: request.environmentId, threadId: request.threadId },
-      );
-    }
-    yield* markAnswered(id);
+    yield* delivering.withPermits(1)(answer(request, waited, text));
     return true;
   });
 
@@ -197,7 +227,7 @@ const make = Effect.gen(function* () {
             environmentId: request.environmentId,
             threadId: request.threadId,
             reason: error.message,
-          }).pipe(Effect.andThen(markAnswered(requestMessageId(request)))),
+          }).pipe(Effect.andThen(markAnswered([requestMessageId(request)]))),
       ),
       Effect.retry(followRetry),
       Effect.ignoreCause({ log: true }),
