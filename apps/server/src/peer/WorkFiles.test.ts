@@ -9,9 +9,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import {
   applyWorkFiles,
   archiveStream,
@@ -23,6 +25,7 @@ import {
 } from "./WorkFiles.ts";
 
 // Real git and tar on real directories: both sides of a transfer run the system tools.
+const layerProcesses = VcsProcess.layer.pipe(Layer.provideMerge(NodeServices.layer));
 
 const tempDir = Effect.acquireRelease(
   Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-work-files-"))),
@@ -118,7 +121,7 @@ it.live(
 
       const selection = yield* selectWorkFiles(root);
       expect(selection.head).toBe(head);
-      expect(selection.files.map((file) => file.path)).toEqual([
+      expect(selection.files).toEqual([
         ".env.local",
         "certs/server.pem",
         "notes/new.md",
@@ -126,9 +129,7 @@ it.live(
         "src/staged.ts",
       ]);
       expect(selection.deletions).toEqual(["config/.env", "src/old.ts"]);
-      expect(selection.totalBytes).toBe(7 + 3 + 3 + 3 + 6);
-      expect(selection.refusal).toBeNull();
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("a folder outside git carries every file but dependencies and build output", () =>
@@ -145,14 +146,9 @@ it.live("a folder outside git carries every file but dependencies and build outp
 
     const selection = yield* selectWorkFiles(root);
     expect(selection.head).toBeNull();
-    expect(selection.files.map((file) => file.path)).toEqual([
-      "deploy/.netrc",
-      "id_rsa",
-      "index.html",
-      "src/main.js",
-    ]);
+    expect(selection.files).toEqual(["deploy/.netrc", "id_rsa", "index.html", "src/main.js"]);
     expect(selection.deletions).toEqual([]);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("refuses a set over either limit with its numbers", () =>
@@ -163,16 +159,18 @@ it.live("refuses a set over either limit with its numbers", () =>
       (write(big, "huge.bin", ""), NodePath.join(big, "huge.bin")),
       WORK_FILES_MAX_BYTES + 1,
     );
-    expect((yield* selectWorkFiles(big)).refusal).toBe(
+    const tooBig = yield* selectWorkFiles(big).pipe(Effect.flip);
+    expect(tooBig.reason).toBe("over_limit");
+    expect(tooBig.message).toBe(
       "The work files are 1 files and 100.0 MiB; the limit is 5,000 files and 100.0 MiB.",
     );
 
     const many = yield* tempDir;
     for (let index = 0; index <= WORK_FILES_MAX_COUNT; index++) write(many, `f/${index}`, "");
-    expect((yield* selectWorkFiles(many)).refusal).toMatch(
+    expect((yield* selectWorkFiles(many).pipe(Effect.flip)).message).toMatch(
       /^The work files are more than 5,000 files and 0\.0 MiB; the limit is 5,000 files/,
     );
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it("keeps archive and deletion paths inside the checkout on every platform", () => {
@@ -250,7 +248,7 @@ it.live.each([
     make(dir);
     const refused = yield* listArchive(NodePath.join(dir, "bad.tgz")).pipe(Effect.flip);
     expect(refused.reason).toBe("invalid_archive");
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 /** A source and a target checkout of the same commit, and the source's archive of `files`. */
@@ -280,11 +278,7 @@ it.live("applies the work to the same commit there, deletions included", () =>
     write(source, "deep/new.ts", "new");
     NodeFS.rmSync(NodePath.join(source, "gone.ts"));
     const selection = yield* selectWorkFiles(source);
-    yield* writeArchive(
-      source,
-      selection.files.map((file) => file.path),
-      archivePath,
-    );
+    yield* writeArchive(source, selection.files, archivePath);
 
     const input = {
       archivePath,
@@ -306,7 +300,7 @@ it.live("applies the work to the same commit there, deletions included", () =>
     const twice = yield* applyWorkFiles({ ...input, deletions: ["a.ts"] }).pipe(Effect.flip);
     expect(twice.reason).toBe("invalid_archive");
     expect(NodeFS.readFileSync(NodePath.join(target, "a.ts"), "utf8")).toBe("changed");
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("refuses a checkout on another commit, naming both", () =>
@@ -331,7 +325,7 @@ it.live("refuses a checkout on another commit, naming both", () =>
     expect(refused.message).toContain(selection.head!);
     expect(refused.message).toContain(git(target, "rev-parse", "HEAD"));
     expect(NodeFS.readFileSync(NodePath.join(target, "a.ts"), "utf8")).toBe("a");
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("never overwrites a file with local changes there, and changes nothing", () =>
@@ -361,11 +355,7 @@ it.live("never overwrites a file with local changes there, and changes nothing",
     write(target, "new.ts", "untracked there");
     write(target, "c.ts", "edited there");
     const selection = yield* selectWorkFiles(source);
-    yield* writeArchive(
-      source,
-      selection.files.map((file) => file.path),
-      archivePath,
-    );
+    yield* writeArchive(source, selection.files, archivePath);
 
     const refused = yield* applyWorkFiles({
       archivePath,
@@ -387,7 +377,7 @@ it.live("never overwrites a file with local changes there, and changes nothing",
     expect(NodeFS.readFileSync(NodePath.join(target, "c.ts"), "utf8")).toBe("edited there");
     expect(NodeFS.existsSync(NodePath.join(target, "d.ts"))).toBe(false);
     expect(NodeFS.readFileSync(NodePath.join(outside, "f.ts"), "utf8")).toBe("f");
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("a write or delete that fails partway puts back every file it changed", () =>
@@ -403,11 +393,7 @@ it.live("a write or delete that fails partway puts back every file it changed", 
     NodeFS.rmSync(NodePath.join(source, "locked/z.ts"));
     const selection = yield* selectWorkFiles(source);
     expect(selection.deletions).toEqual(["gone.ts", "locked/z.ts"]);
-    yield* writeArchive(
-      source,
-      selection.files.map((file) => file.path),
-      archivePath,
-    );
+    yield* writeArchive(source, selection.files, archivePath);
     // The last deletion fails, after the writes and the first deletion ran.
     const locked = NodePath.join(target, "locked");
     NodeFS.chmodSync(locked, 0o500);
@@ -426,7 +412,7 @@ it.live("a write or delete that fails partway puts back every file it changed", 
     expect(NodeFS.readFileSync(NodePath.join(target, "gone.ts"), "utf8")).toBe("gone");
     expect(NodeFS.existsSync(NodePath.join(target, "deep"))).toBe(false);
     expect(git(target, "status", "--porcelain")).toBe("");
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("a rollback that cannot put a file back keeps its backup and names where", () =>
@@ -453,7 +439,7 @@ it.live("a rollback that cannot put a file back keeps its backup and names where
     expect(refused.message).toContain("could not put back ro.ts");
     expect(refused.message).toContain(keptPath);
     expect(NodeFS.readFileSync(NodePath.join(keptPath, "ro.ts"), "utf8")).toBe("original");
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("an apply interrupted while it copies finishes the copy before it ends", () =>
@@ -485,7 +471,7 @@ it.live("an apply interrupted while it copies finishes the copy before it ends",
     for (const path of paths) {
       expect(NodeFS.readFileSync(NodePath.join(target, path), "utf8"), path).toBe("new");
     }
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("refuses deletions from a folder outside git, and applies a secret file's deletion", () =>
@@ -525,7 +511,7 @@ it.live("refuses deletions from a folder outside git, and applies a secret file'
     });
     expect(applied).toEqual({ files: 1, deletions: 1 });
     expect(NodeFS.existsSync(NodePath.join(checkout, "config/.env"))).toBe(false);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("reads non-ASCII and long names from the archive itself", () =>
@@ -537,17 +523,11 @@ it.live("reads non-ASCII and long names from the archive itself", () =>
     write(source, prefixed, "p");
     write(source, long, "l");
     const selection = yield* selectWorkFiles(source);
-    yield* writeArchive(
-      source,
-      selection.files.map((file) => file.path),
-      archivePath,
-    );
-    expect(selection.files.map((file) => file.path.normalize("NFC")).toSorted()).toEqual(
+    yield* writeArchive(source, selection.files, archivePath);
+    expect(selection.files.map((file) => file.normalize("NFC")).toSorted()).toEqual(
       [long, prefixed, "café.md"].toSorted(),
     );
-    expect((yield* listArchive(archivePath)).map((file) => file.path)).toEqual(
-      selection.files.map((file) => file.path),
-    );
+    expect((yield* listArchive(archivePath)).map((file) => file.path)).toEqual(selection.files);
     expect(
       yield* applyWorkFiles({
         archivePath,
@@ -575,7 +555,7 @@ it.live("reads non-ASCII and long names from the archive itself", () =>
       ),
     );
     expect((yield* listArchive(gnu)).map((file) => file.path)).toEqual([gnuName]);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("refuses a global pax header, which GNU tar applies to every entry after it", () =>
@@ -595,7 +575,7 @@ it.live("refuses a global pax header, which GNU tar applies to every entry after
     );
     const refused = yield* listArchive(archive).pipe(Effect.flip);
     expect(refused.reason).toBe("invalid_archive");
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("refuses an archive of header records that would take unbounded work to read", () =>
@@ -616,7 +596,7 @@ it.live("refuses an archive of header records that would take unbounded work to 
     );
     const refused = yield* listArchive(archive).pipe(Effect.flip);
     expect(refused.reason).toBe("invalid_archive");
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("refuses an archive that expands past the size limit before extracting it", () =>
@@ -638,7 +618,7 @@ it.live("refuses an archive that expands past the size limit before extracting i
     expect(refused.reason).toBe("over_limit");
     expect(NodeFS.existsSync(stagingDir)).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(target, "huge.bin"))).toBe(false);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );
 
 it.live("transfers into one checkout apply one at a time", () =>
@@ -669,5 +649,5 @@ it.live("transfers into one checkout apply one at a time", () =>
     });
     // The first to apply wins; every later one sees its file as local work.
     expect(results.filter((result) => result._tag === "Success")).toHaveLength(1);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerProcesses)),
 );

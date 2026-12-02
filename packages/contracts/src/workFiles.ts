@@ -6,11 +6,6 @@ import { ProjectId } from "./baseSchemas.ts";
 export const WorkFilesMode = Schema.Literals(["transfer", "skip"]);
 export type WorkFilesMode = typeof WorkFilesMode.Type;
 
-export class WorkFilesTransferError extends Schema.TaggedError<WorkFilesTransferError>()(
-  "WorkFilesTransferError",
-  { message: Schema.String },
-) {}
-
 /** Asks a linked environment for a one-time upload to its project's checkout. */
 export const WorkFilesReceiveInput = Schema.Struct({
   projectId: ProjectId,

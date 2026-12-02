@@ -13,9 +13,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import * as HostProcess from "@t3tools/shared/HostProcess";
-
-import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 
 export const WORK_FILES_MAX_BYTES = 100 * 1024 * 1024;
 export const WORK_FILES_MAX_COUNT = 5_000;
@@ -64,17 +62,6 @@ const isWorkFilesError = Schema.is(WorkFilesError);
 
 const failed = (message: string) => new WorkFilesError({ reason: "failed", message });
 
-export interface WorkFilesSelection {
-  readonly root: string;
-  /** The commit the files apply to; null outside git, "" in a repository with no commits. */
-  readonly head: string | null;
-  readonly files: ReadonlyArray<{ readonly path: string; readonly size: number }>;
-  readonly deletions: ReadonlyArray<string>;
-  readonly totalBytes: number;
-  /** Why the set cannot go, with the numbers; nothing is sent when set. */
-  readonly refusal: string | null;
-}
-
 const formatMiB = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 
 const fileSystemCall = <A>(what: string, run: () => Promise<A>) =>
@@ -82,69 +69,41 @@ const fileSystemCall = <A>(what: string, run: () => Promise<A>) =>
 
 const lstatOrNull = (path: string) => Effect.promise(() => NodeFSP.lstat(path).catch(() => null));
 
-interface ProcessResult {
-  readonly code: number;
-  readonly stdout: Uint8Array;
-  readonly stderr: string;
-}
+/** A huge monorepo lists tens of MiB of tracked paths; this only stops a runaway listing. */
+const GIT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
-const collect = <E>(stream: Stream.Stream<Uint8Array, E>) =>
-  stream.pipe(
-    Stream.runFold(
-      () => [] as Uint8Array[],
-      (chunks, chunk) => {
-        chunks.push(chunk);
-        return chunks;
-      },
+/** Runs git through the server's shared runner, as thread handoffs do; callers read the exit code. */
+const git = (cwd: string, args: ReadonlyArray<string>) =>
+  VcsProcess.VcsProcess.pipe(
+    Effect.flatMap((processes) =>
+      processes.run({
+        operation: "WorkFiles",
+        command: "git",
+        cwd,
+        args,
+        allowNonZeroExit: true,
+        timeoutMs: 120_000,
+        maxOutputBytes: GIT_MAX_OUTPUT_BYTES,
+        outputMode: "error",
+      }),
     ),
-    Effect.map((chunks) => Buffer.concat(chunks)),
+    Effect.mapError((error) =>
+      failed(
+        error._tag === "VcsProcessSpawnError"
+          ? "Could not run git. Is it installed and on PATH?"
+          : `git ${args[0]} failed.`,
+      ),
+    ),
   );
 
-/** Runs a command to completion; git and tar never prompt, so stdin is closed or the given stream. */
-const runProcess = Effect.fn("WorkFiles.runProcess")(function* (
-  command: string,
-  args: ReadonlyArray<string>,
-  options: { readonly cwd: string; readonly stdin?: Uint8Array },
-) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const platform = yield* HostProcess.Platform;
-  return yield* Effect.scoped(
-    Effect.gen(function* () {
-      const child = yield* spawner.spawn(
-        ChildProcess.make(command, args, {
-          cwd: options.cwd,
-          env: { ...unsetInheritedRepositoryEnv(process.env, platform), LC_ALL: "C" },
-          extendEnv: true,
-          stdin: options.stdin === undefined ? "ignore" : Stream.make(options.stdin),
-        }),
-      );
-      const [stdout, stderr] = yield* Effect.all([collect(child.stdout), collect(child.stderr)], {
-        concurrency: "unbounded",
-      });
-      const code = yield* child.exitCode;
-      return {
-        code: Number(code),
-        stdout,
-        stderr: stderr.toString("utf8"),
-      } satisfies ProcessResult;
-    }),
-  ).pipe(Effect.mapError(() => failed(`Could not run ${command}. Is it installed and on PATH?`)));
-});
-
-const nulSeparated = (bytes: Uint8Array) =>
-  Buffer.from(bytes)
-    .toString("utf8")
-    .split("\0")
-    .filter((entry) => entry.length > 0);
-
-const git = (cwd: string, args: ReadonlyArray<string>) => runProcess("git", args, { cwd });
+const nulSeparated = (output: string) => output.split("\0").filter((entry) => entry.length > 0);
 
 /** The commit checked out at `cwd`, "" before the first commit, or null outside git. */
 export const gitHead = Effect.fn("WorkFiles.gitHead")(function* (cwd: string) {
   const inside = yield* git(cwd, ["rev-parse", "--is-inside-work-tree"]);
-  if (inside.code !== 0) return null;
+  if (inside.exitCode !== 0) return null;
   const head = yield* git(cwd, ["rev-parse", "--verify", "-q", "HEAD"]);
-  return head.code === 0 ? Buffer.from(head.stdout).toString("utf8").trim() : "";
+  return head.exitCode === 0 ? head.stdout.trim() : "";
 });
 
 /** Paths under `cwd`, relative to it, that differ from HEAD: modified, staged, deleted, or untracked and not ignored. */
@@ -153,7 +112,7 @@ const gitChangedPaths = Effect.fn("WorkFiles.gitChangedPaths")(function* (cwd: s
     git(cwd, ["ls-files", "-m", "-d", "-o", "--exclude-standard", "-z"]),
     git(cwd, ["diff", "--cached", "--name-only", "--relative", "--no-renames", "-z"]),
   ]);
-  if (worktree.code !== 0 || staged.code !== 0) {
+  if (worktree.exitCode !== 0 || staged.exitCode !== 0) {
     return yield* failed("Could not read git status.");
   }
   return new Set([...nulSeparated(worktree.stdout), ...nulSeparated(staged.stdout)]);
@@ -161,7 +120,7 @@ const gitChangedPaths = Effect.fn("WorkFiles.gitChangedPaths")(function* (cwd: s
 
 const gitTrackedPaths = Effect.fn("WorkFiles.gitTrackedPaths")(function* (cwd: string) {
   const tracked = yield* git(cwd, ["ls-files", "-z"]);
-  if (tracked.code !== 0) return yield* failed("Could not list tracked files.");
+  if (tracked.exitCode !== 0) return yield* failed("Could not list tracked files.");
   return new Set(nulSeparated(tracked.stdout));
 });
 
@@ -188,11 +147,15 @@ const walk = Effect.fn("WorkFiles.walk")(function* (root: string) {
   return found;
 });
 
-/** The files a thread's work consists of at `root`, checked against the limits. */
+/**
+ * The files a thread's work consists of at `root`, the deletions to apply with them, and
+ * `head`: the commit they apply to, null outside git and "" before the first commit.
+ * Fails with `over_limit`, naming the numbers, when the set is past either limit.
+ */
 export const selectWorkFiles = Effect.fn("WorkFiles.select")(function* (root: string) {
   const head = yield* gitHead(root);
   const candidates = head === null ? yield* walk(root) : [...(yield* gitChangedPaths(root))];
-  const files: Array<{ path: string; size: number }> = [];
+  const files: string[] = [];
   const deletions: string[] = [];
   const inodes = new Map<string, string>();
   let totalBytes = 0;
@@ -216,30 +179,26 @@ export const selectWorkFiles = Effect.fn("WorkFiles.select")(function* (root: st
       }
       inodes.set(inode, path);
     }
-    files.push({ path, size: stat.size });
+    files.push(path);
     totalBytes += stat.size;
   }
   const overCount = files.length > WORK_FILES_MAX_COUNT;
-  const refusal =
-    overCount || totalBytes > WORK_FILES_MAX_BYTES
-      ? `The work files are ${overCount && head === null ? `more than ${WORK_FILES_MAX_COUNT.toLocaleString("en-US")}` : files.length.toLocaleString("en-US")} files and ${formatMiB(totalBytes)}; the limit is ${WORK_FILES_MAX_COUNT.toLocaleString("en-US")} files and ${formatMiB(WORK_FILES_MAX_BYTES)}.`
-      : null;
-  return {
-    root,
-    head,
-    files,
-    deletions,
-    totalBytes,
-    refusal,
-  } satisfies WorkFilesSelection;
+  if (overCount || totalBytes > WORK_FILES_MAX_BYTES) {
+    return yield* new WorkFilesError({
+      reason: "over_limit",
+      message: `The work files are ${overCount && head === null ? `more than ${WORK_FILES_MAX_COUNT.toLocaleString("en-US")}` : files.length.toLocaleString("en-US")} files and ${formatMiB(totalBytes)}; the limit is ${WORK_FILES_MAX_COUNT.toLocaleString("en-US")} files and ${formatMiB(WORK_FILES_MAX_BYTES)}.`,
+    });
+  }
+  return { head, files, deletions };
 });
 
+const tarMissing = () => failed("Could not run tar. Is it installed and on PATH?");
+
 /** bsdtar (macOS, Windows) writes macOS metadata unless told not to; GNU tar has no such flag. */
-const tarKind = (cwd: string) =>
-  runProcess("tar", ["--version"], { cwd }).pipe(
-    Effect.map((result) =>
-      Buffer.from(result.stdout).toString("utf8").includes("bsdtar") ? "bsd" : "gnu",
-    ),
+const tarKind = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"], cwd: string) =>
+  spawner.string(ChildProcess.make("tar", ["--version"], { cwd, stdin: "ignore" })).pipe(
+    Effect.map((version) => (version.includes("bsdtar") ? "bsd" : "gnu")),
+    Effect.mapError(tarMissing),
   );
 
 /**
@@ -250,7 +209,7 @@ export const archiveStream = (root: string, files: ReadonlyArray<string>) =>
   Stream.unwrap(
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const kind = yield* tarKind(root);
+      const kind = yield* tarKind(spawner, root);
       const child = yield* spawner.spawn(
         ChildProcess.make(
           "tar",
@@ -785,10 +744,18 @@ const applyLocked = Effect.fn("WorkFiles.applyLocked")(function* (
       message: `The work files are ${formatMiB(needed)}, more than the free disk space there.`,
     });
   }
-  const extracted = yield* runProcess("tar", ["-xzf", input.archivePath, "-C", staged], {
-    cwd: staged,
-  });
-  if (extracted.code !== 0) return yield* invalid("The archive could not be extracted.");
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const extracted = yield* spawner
+    .exitCode(
+      ChildProcess.make("tar", ["-xzf", input.archivePath, "-C", staged], {
+        cwd: staged,
+        env: { LC_ALL: "C" },
+        extendEnv: true,
+        stdin: "ignore",
+      }),
+    )
+    .pipe(Effect.mapError(tarMissing));
+  if (extracted !== 0) return yield* invalid("The archive could not be extracted.");
   yield* verifyStaging(staged, listed);
   const local =
     head === null
