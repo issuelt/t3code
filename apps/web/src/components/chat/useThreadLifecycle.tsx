@@ -722,7 +722,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       );
     };
   const isActiveHomeThread =
-    activeThreadId !== null && serverConfig?.settings.home.threadId === activeThreadId;
+    activeThreadId !== null && serverConfig?.settings?.home?.threadId === activeThreadId;
   const shortcuts = {
     "thread.settle": ({ event }) => {
       if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return false;
