@@ -9,7 +9,7 @@ import {
   UserRoundIcon,
   type LucideIcon,
 } from "lucide-react";
-import { msg } from "gt-react";
+import { msg, type Msg } from "gt-react";
 
 import type { SidebarThreadStatus, SidebarV2TopStatusKind } from "../Sidebar.logic";
 
@@ -18,50 +18,50 @@ import type { SidebarThreadStatus, SidebarV2TopStatusKind } from "../Sidebar.log
 // (and repaints every vsync on high-refresh displays).
 export const SIDEBAR_TOP_STATUS: Record<
   SidebarV2TopStatusKind,
-  { readonly label: string; readonly Icon: LucideIcon; readonly className: string }
+  { readonly label: string | Msg; readonly Icon: LucideIcon; readonly className: string }
 > = {
   working: {
-    label: msg("Working", { $context: "thread status" }),
+    label: msg({ context: "thread status" })`Working`,
     Icon: CircleDashedIcon,
     className: "text-info-foreground",
   },
   waiting: {
-    label: msg("Waiting", { $context: "thread status" }),
+    label: msg({ context: "thread status" })`Waiting`,
     Icon: CircleDotDashedIcon,
     className: "text-muted-foreground",
   },
   approval: {
-    label: msg("Approval", { $context: "thread status: needs approval" }),
+    label: msg({ context: "thread status: needs approval" })`Approval`,
     Icon: ShieldQuestionIcon,
     className: "text-warning-foreground",
   },
   input: {
-    label: msg("Input", { $context: "thread status: needs user input" }),
+    label: msg({ context: "thread status: needs user input" })`Input`,
     Icon: MessageCircleQuestionIcon,
     className: "text-indigo-600 dark:text-indigo-300",
   },
   request: {
-    label: msg("Request", { $context: "thread status: guest request" }),
+    label: msg({ context: "thread status: guest request" })`Request`,
     Icon: UserRoundIcon,
     className: "text-guest-foreground",
   },
   limited: {
-    label: msg("Limited", { $context: "thread status: usage limited" }),
+    label: msg({ context: "thread status: usage limited" })`Limited`,
     Icon: CircleAlertIcon,
     className: "text-warning-foreground",
   },
   failed: {
-    label: msg("Failed", { $context: "thread status" }),
+    label: msg({ context: "thread status" })`Failed`,
     Icon: CircleAlertIcon,
     className: "text-error-foreground",
   },
   woke: {
-    label: msg("Woke", { $context: "thread status: woke from snooze" }),
+    label: msg({ context: "thread status: woke from snooze" })`Woke`,
     Icon: AlarmClockIcon,
     className: "text-warning-foreground",
   },
   done: {
-    label: msg("Done", { $context: "thread status" }),
+    label: msg({ context: "thread status" })`Done`,
     Icon: CircleCheckIcon,
     className: "text-success-foreground",
   },

@@ -55,11 +55,11 @@ export function HomeSettings() {
   const homeThreadId = usePrimarySettings((settings) => settings.home.threadId);
   return (
     <SettingsPageContainer>
-      <SettingsSection title={gt("Home", { $context: "Home settings section" })}>
+      <SettingsSection title={gt({ context: "Home settings section" })`Home`}>
         {environmentId === null || homeWorkspaceRoot === null ? (
           <SettingsRow
             {...searchableSetting("home")}
-            description={gt("Update this server to run Home.")}
+            description={gt`Update this server to run Home.`}
           />
         ) : homeThreadId === null ? (
           <HomeOffRows environmentId={environmentId} />
@@ -126,7 +126,7 @@ function HomeOffRows({ environmentId }: { environmentId: EnvironmentId }) {
     setPending(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
-        reportHomeFailure(gt("Could not turn on Home"), squashAtomCommandFailure(result));
+        reportHomeFailure(gt`Could not turn on Home`, squashAtomCommandFailure(result));
       }
       return;
     }
@@ -207,7 +207,7 @@ function HomeOnRows(props: {
     setPending(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
-        reportHomeFailure(gt("Could not start a fresh Home"), squashAtomCommandFailure(result));
+        reportHomeFailure(gt`Could not start a fresh Home`, squashAtomCommandFailure(result));
       }
       return;
     }
@@ -219,7 +219,7 @@ function HomeOnRows(props: {
     const result = await disable({ environmentId, input: {} });
     setPending(false);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      reportHomeFailure(gt("Could not turn off Home"), squashAtomCommandFailure(result));
+      reportHomeFailure(gt`Could not turn off Home`, squashAtomCommandFailure(result));
     }
   };
 
@@ -230,7 +230,7 @@ function HomeOnRows(props: {
       `${homeWorkspaceRoot.replace(/[\\/]+$/, "")}${separator}AGENTS.md`,
     );
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      reportHomeFailure(gt("Could not open instructions"), squashAtomCommandFailure(result));
+      reportHomeFailure(gt`Could not open instructions`, squashAtomCommandFailure(result));
     }
   };
 
@@ -251,13 +251,13 @@ function HomeOnRows(props: {
       />
       {modelLabel === null ? null : (
         <SettingsRow
-          title={gt("Model")}
+          title={gt`Model`}
           control={<span className="text-sm text-muted-foreground">{modelLabel}</span>}
         />
       )}
       <SettingsRow
-        title={gt("Start fresh")}
-        description={gt("New Home thread. The current one stays as a normal thread.")}
+        title={gt`Start fresh`}
+        description={gt`New Home thread. The current one stays as a normal thread.`}
         control={
           <Button
             size="sm"
@@ -270,8 +270,8 @@ function HomeOnRows(props: {
         }
       />
       <SettingsRow
-        title={gt("Instructions")}
-        description={gt("AGENTS.md in the Home folder.")}
+        title={gt`Instructions`}
+        description={gt`AGENTS.md in the Home folder.`}
         control={
           <Button size="sm" variant="outline" onClick={() => void editInstructions()}>
             <T>Edit</T>
@@ -279,8 +279,8 @@ function HomeOnRows(props: {
         }
       />
       <SettingsRow
-        title={gt("Turn off")}
-        description={gt("Home stops. Its threads stay.")}
+        title={gt`Turn off`}
+        description={gt`Home stops. Its threads stay.`}
         control={
           <Button
             size="sm"

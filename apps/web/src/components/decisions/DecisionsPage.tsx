@@ -69,7 +69,7 @@ function Decision({
     return (
       <PendingApprovalCard
         thread={decision.thread}
-        label={gt("Approval from {title}", { title: decision.title })}
+        label={gt`Approval from ${{ title: decision.title }}`}
         heading={heading}
         approval={decision.approval}
         actions={openThread}
@@ -79,7 +79,7 @@ function Decision({
     return (
       <DecisionQuestionCard
         thread={decision.thread}
-        label={gt("Question from {title}", { title: decision.title })}
+        label={gt`Question from ${{ title: decision.title }}`}
         heading={heading}
         userInput={decision.userInput}
         actions={openThread}
@@ -87,7 +87,7 @@ function Decision({
     );
   return (
     <RequestCard
-      label={gt("Request from {title}", { title: decision.title })}
+      label={gt`Request from ${{ title: decision.title }}`}
       heading={heading}
       error={null}
       actions={openThread}
@@ -107,7 +107,7 @@ export function DecisionsPage() {
   const showEnvironment =
     new Set(decisions.map((decision) => decision.thread.environmentId)).size > 1;
   return (
-    <AppRouteModal label={gt("Decisions")}>
+    <AppRouteModal label={gt`Decisions`}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex min-h-12 shrink-0 items-center gap-1 border-b ps-5 pe-2">
           <h1 className="min-w-0 flex-1 truncate text-sm font-medium">

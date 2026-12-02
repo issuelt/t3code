@@ -161,10 +161,10 @@ export function SettingsUsageWidgetRouteScreen() {
         else widgets[target] = { ...(widgets[target] ?? latest.defaults), ...patch };
         return { subscriptionWidgets: { ...latest, widgets } };
       },
-    }).catch(() => Alert.alert(gt("Could not save widget settings"), gt("Please try again.")));
+    }).catch(() => Alert.alert(gt`Could not save widget settings`, gt`Please try again.`));
   };
   return (
-    <SettingsScreen title={gt("Usage widget")}>
+    <SettingsScreen title={gt`Usage widget`}>
       <UsageWidgetPreview
         snapshot={preview}
         target={
@@ -188,15 +188,15 @@ export function SettingsUsageWidgetRouteScreen() {
             apply immediately.
           </T>
         </Text>
-        <SettingsSection title={gt("Widget")}>
+        <SettingsSection title={gt`Widget`}>
           <WidgetMenu
-            label={gt("Configure")}
+            label={gt`Configure`}
             value={target}
             options={[
-              { id: "defaults", title: gt("Default settings") },
+              { id: "defaults", title: gt`Default settings` },
               ...widgetIds.map((id, index) => ({
                 id: String(id),
-                title: gt("Home screen widget {number}", { number: index + 1 }),
+                title: gt`Home screen widget ${{ number: index + 1 }}`,
               })),
             ]}
             disabled={!ready}
@@ -205,7 +205,7 @@ export function SettingsUsageWidgetRouteScreen() {
           {!isDefault ? (
             <SettingsSwitchRow
               icon="arrow.clockwise"
-              label={gt("Use default settings")}
+              label={gt`Use default settings`}
               value={!preferences.widgets[target]}
               disabled={disabled}
               onValueChange={(enabled) => save(enabled ? null : configuration)}
@@ -213,19 +213,19 @@ export function SettingsUsageWidgetRouteScreen() {
           ) : null}
           <SettingsActionRow
             icon="plus"
-            label={gt("Add to home screen")}
+            label={gt`Add to home screen`}
             disabled={!native || !ready}
             onPress={() => {
               if (!native?.pinWidget())
                 Alert.alert(
-                  gt("Add the widget from your launcher"),
-                  gt("Open your home screen's widget gallery and choose Subscription usage."),
+                  gt`Add the widget from your launcher`,
+                  gt`Open your home screen's widget gallery and choose Subscription usage.`,
                 );
             }}
           />
           <SettingsActionRow
             icon="chart.bar.xaxis"
-            label={gt("Open usage limits")}
+            label={gt`Open usage limits`}
             onPress={() => navigation.navigate("SettingsUsage")}
           />
         </SettingsSection>
@@ -234,7 +234,7 @@ export function SettingsUsageWidgetRouteScreen() {
             <T>This widget was removed. Choose Default settings or another home screen widget.</T>
           </Text>
         ) : null}
-        <SettingsSection title={gt("Providers")}>
+        <SettingsSection title={gt`Providers`}>
           {(
             [
               { id: "codex", label: "Codex" },
@@ -257,11 +257,11 @@ export function SettingsUsageWidgetRouteScreen() {
             />
           ))}
         </SettingsSection>
-        <SettingsSection title={gt("Accounts")}>
+        <SettingsSection title={gt`Accounts`}>
           <SettingsSwitchRow
             icon="person.2"
-            label={gt("All accounts")}
-            subtitle={gt("Include new accounts automatically.")}
+            label={gt`All accounts`}
+            subtitle={gt`Include new accounts automatically.`}
             disabled={disabled}
             value={configuration.accountIds === null}
             onValueChange={(enabled) => save({ accountIds: enabled ? null : availableAccounts })}
@@ -302,11 +302,11 @@ export function SettingsUsageWidgetRouteScreen() {
             </Text>
           ) : null}
         </SettingsSection>
-        <SettingsSection title={gt("Environments")}>
+        <SettingsSection title={gt`Environments`}>
           <SettingsSwitchRow
             icon="server.rack"
-            label={gt("All environments")}
-            subtitle={gt("Include new environments automatically.")}
+            label={gt`All environments`}
+            subtitle={gt`Include new environments automatically.`}
             disabled={disabled}
             value={configuration.environmentIds === null}
             onValueChange={(enabled) =>
@@ -334,39 +334,39 @@ export function SettingsUsageWidgetRouteScreen() {
             />
           ))}
         </SettingsSection>
-        <SettingsSection title={gt("Quotas")}>
+        <SettingsSection title={gt`Quotas`}>
           <WidgetMenu
-            label={gt("Account view")}
+            label={gt`Account view`}
             value={configuration.grouping}
             options={[
-              { id: "accounts", title: gt("Separate accounts") },
-              { id: "pooled", title: gt("Combined by provider") },
+              { id: "accounts", title: gt`Separate accounts` },
+              { id: "pooled", title: gt`Combined by provider` },
             ]}
             disabled={disabled}
             onChange={(grouping) => save({ grouping })}
           />
           <WidgetMenu
-            label={gt("Codex quotas")}
+            label={gt`Codex quotas`}
             value={configuration.codexPeriod}
             options={periods}
             disabled={disabled}
             onChange={(codexPeriod) => save({ codexPeriod })}
           />
           <WidgetMenu
-            label={gt("Claude quotas")}
+            label={gt`Claude quotas`}
             value={configuration.claudePeriod}
             options={periods}
             disabled={disabled}
             onChange={(claudePeriod) => save({ claudePeriod })}
           />
           <WidgetMenu
-            label={gt("Quotas per account")}
+            label={gt`Quotas per account`}
             value={String(configuration.windowsPerAccount)}
             options={[
-              { id: "0", title: gt("All · scroll to see more") },
-              { id: "1", title: gt("1") },
-              { id: "2", title: gt("2") },
-              { id: "3", title: gt("3") },
+              { id: "0", title: gt`All · scroll to see more` },
+              { id: "1", title: gt`1` },
+              { id: "2", title: gt`2` },
+              { id: "3", title: gt`3` },
             ]}
             disabled={disabled}
             onChange={(value) =>
@@ -376,60 +376,60 @@ export function SettingsUsageWidgetRouteScreen() {
             }
           />
           <WidgetMenu
-            label={gt("Sort accounts")}
+            label={gt`Sort accounts`}
             value={configuration.sort}
             options={[
-              { id: "provider", title: gt("Provider") },
-              { id: "name", title: gt("Name") },
-              { id: "remaining", title: gt("Lowest remaining") },
-              { id: "reset", title: gt("Next reset") },
+              { id: "provider", title: gt`Provider` },
+              { id: "name", title: gt`Name` },
+              { id: "remaining", title: gt`Lowest remaining` },
+              { id: "reset", title: gt`Next reset` },
             ]}
             disabled={disabled}
             onChange={(sort) => save({ sort })}
           />
         </SettingsSection>
-        <SettingsSection title={gt("Appearance")}>
+        <SettingsSection title={gt`Appearance`}>
           <WidgetMenu
-            label={gt("Density")}
+            label={gt`Density`}
             value={configuration.density}
             options={[
-              { id: "comfortable", title: gt("Comfortable") },
-              { id: "compact", title: gt("Compact") },
+              { id: "comfortable", title: gt`Comfortable` },
+              { id: "compact", title: gt`Compact` },
             ]}
             disabled={disabled}
             onChange={(density) => save({ density })}
           />
           <WidgetMenu
-            label={gt("Percentage")}
+            label={gt`Percentage`}
             value={configuration.percentage}
             options={[
-              { id: "remaining", title: gt("Remaining") },
-              { id: "used", title: gt("Used") },
+              { id: "remaining", title: gt`Remaining` },
+              { id: "used", title: gt`Used` },
             ]}
             disabled={disabled}
             onChange={(percentage) => save({ percentage })}
           />
           <WidgetMenu
-            label={gt("Theme")}
+            label={gt`Theme`}
             value={configuration.theme}
             options={[
-              { id: "system", title: gt("System") },
-              { id: "light", title: gt("Light") },
-              { id: "dark", title: gt("Dark") },
+              { id: "system", title: gt`System` },
+              { id: "light", title: gt`Light` },
+              { id: "dark", title: gt`Dark` },
             ]}
             disabled={disabled}
             onChange={(theme) => save({ theme })}
           />
           <SettingsSwitchRow
             icon="chart.bar.xaxis"
-            label={gt("Progress bars")}
+            label={gt`Progress bars`}
             disabled={disabled}
             value={configuration.showBars}
             onValueChange={(showBars) => save({ showBars })}
           />
           <WidgetMenu
-            label={gt("Environment names")}
-            subtitle={gt("Auto hides names with one connected environment.")}
+            label={gt`Environment names`}
+            subtitle={gt`Auto hides names with one connected environment.`}
             disabled={disabled}
             value={
               configuration.showEnvironment === "auto"
@@ -439,9 +439,9 @@ export function SettingsUsageWidgetRouteScreen() {
                   : "hide"
             }
             options={[
-              { id: "auto", title: gt("Auto") },
-              { id: "show", title: gt("Always show") },
-              { id: "hide", title: gt("Always hide") },
+              { id: "auto", title: gt`Auto` },
+              { id: "show", title: gt`Always show` },
+              { id: "hide", title: gt`Always hide` },
             ]}
             onChange={(value) =>
               save({ showEnvironment: value === "auto" ? "auto" : value === "show" })
@@ -449,22 +449,22 @@ export function SettingsUsageWidgetRouteScreen() {
           />
           <SettingsSwitchRow
             icon="clock"
-            label={gt("Last updated")}
+            label={gt`Last updated`}
             disabled={disabled}
             value={configuration.showUpdatedAt}
             onValueChange={(showUpdatedAt) => save({ showUpdatedAt })}
           />
         </SettingsSection>
-        <SettingsSection title={gt("Reset display")}>
+        <SettingsSection title={gt`Reset display`}>
           <SettingsSwitchRow
             icon="clock"
-            label={gt("Show reset details")}
+            label={gt`Show reset details`}
             disabled={disabled}
             value={configuration.showResetTimes}
             onValueChange={(showResetTimes) => save({ showResetTimes })}
           />
           <WidgetMenu
-            label={gt("Default display")}
+            label={gt`Default display`}
             value={configuration.resetDisplay}
             options={resetDisplays}
             disabled={disabled || !configuration.showResetTimes}
@@ -476,7 +476,7 @@ export function SettingsUsageWidgetRouteScreen() {
               label={quota.label}
               subtitle={quota.account}
               value={configuration.quotaResetDisplays[quota.id] ?? "default"}
-              options={[{ id: "default", title: gt("Use default") }, ...resetDisplays]}
+              options={[{ id: "default", title: gt`Use default` }, ...resetDisplays]}
               disabled={disabled || !configuration.showResetTimes}
               onChange={(value) => {
                 const quotaResetDisplays = { ...configuration.quotaResetDisplays };
@@ -490,7 +490,7 @@ export function SettingsUsageWidgetRouteScreen() {
         <SettingsSection>
           <SettingsActionRow
             icon="arrow.clockwise"
-            label={isDefault ? gt("Reset default settings") : gt("Reset to default settings")}
+            label={isDefault ? gt`Reset default settings` : gt`Reset to default settings`}
             disabled={disabled}
             onPress={() => save(null)}
           />

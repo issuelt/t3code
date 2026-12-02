@@ -266,7 +266,7 @@ export function ProviderLoginDialog({
                 size="icon-xs"
                 variant="ghost"
                 className="size-6 shrink-0"
-                aria-label={gt("Copy verification URL")}
+                aria-label={gt`Copy verification URL`}
                 onClick={() => copyToClipboard(state.url ?? "", undefined)}
               >
                 <CopyIcon className="size-3" />
@@ -287,7 +287,7 @@ export function ProviderLoginDialog({
                 size="icon-xs"
                 variant="ghost"
                 className="size-6 shrink-0"
-                aria-label={gt("Copy device code")}
+                aria-label={gt`Copy device code`}
                 onClick={() => copyToClipboard(state.code ?? "", undefined)}
               >
                 <CopyIcon className="size-3" />
@@ -304,7 +304,7 @@ export function ProviderLoginDialog({
 
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={() => closeAndCancel(false)}>
-            {succeeded ? gt("Close") : gt("Cancel")}
+            {succeeded ? gt`Close` : gt`Cancel`}
           </Button>
         </DialogFooter>
       </DialogPopup>

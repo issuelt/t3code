@@ -19,6 +19,7 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -56,6 +57,8 @@ import * as PullRequestReviewGuideService from "../pullRequest/PullRequestReview
 import * as ServerConfig from "../config.ts";
 import * as ServerHttp from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
+import * as ToolFailures from "./ToolFailures.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -807,6 +810,100 @@ it.effect("decodes a launch model selection in each form a model sends it", () =
       { type: "text", text: expect.stringContaining('["modelSelection"]["instanceId"]') },
     ]);
   }).pipe(Effect.provide(layerRecordingTools(calls)));
+});
+
+it.effect("records invalid_params for rejected arguments and notes it for feedback", () => {
+  const recorded = Deferred.makeUnsafe<{ event: string; properties: object }>();
+  const WaitToolkit = Toolkit.make(OrchestratorToolkit.tools.t3_thread_wait);
+  const layerWait = McpHttpServer.toolkitRegistration(
+    WaitToolkit,
+    McpToolAccess.toLayer(WaitToolkit, {
+      t3_thread_wait: McpToolAccess.reads(() => Effect.die("handler must not run")),
+    }),
+  ).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provideMerge(ToolFailures.layer),
+    Layer.provide(
+      Layer.mergeAll(
+        McpToolAccessTestkit.liveThreadsLayer,
+        notHomeLayer,
+        Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({}),
+        Layer.succeed(
+          AnalyticsService.AnalyticsService,
+          AnalyticsService.AnalyticsService.of({
+            record: (event, properties) =>
+              Deferred.succeed(recorded, { event, properties: properties ?? {} }),
+            flush: Effect.void,
+            recordOwners: () => Effect.void,
+          }),
+        ),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const failures = yield* ToolFailures.ToolFailures;
+    // The fork answers rejected arguments with a tool result the model can read.
+    const result = yield* callTool("t3_thread_wait", {
+      threadId: "thread-invalid-params",
+      timeout: 5_000,
+    });
+    expect(result.isError).toBe(true);
+    expect(yield* Deferred.await(recorded)).toMatchObject({
+      event: "mcp.tool.invoked",
+      properties: { tool: "t3_thread_wait", outcome: "error", errorCode: "invalid_params" },
+    });
+    expect(failures.latest(threadId, "t3_thread_wait", yield* Clock.currentTimeMillis)).toBe(
+      "invalid_params",
+    );
+  }).pipe(Effect.provide(layerWait));
+});
+
+it.effect("records cancelled for interrupted tool calls without noting a tool failure", () => {
+  const entered = Deferred.makeUnsafe<void>();
+  const recorded = Deferred.makeUnsafe<{ event: string; properties: object }>();
+  const WaitToolkit = Toolkit.make(OrchestratorToolkit.tools.t3_thread_wait);
+  const layerWait = McpHttpServer.toolkitRegistration(
+    WaitToolkit,
+    McpToolAccess.toLayer(WaitToolkit, {
+      t3_thread_wait: McpToolAccess.reads(() =>
+        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+      ),
+    }),
+  ).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provideMerge(ToolFailures.layer),
+    Layer.provide(
+      Layer.mergeAll(
+        McpToolAccessTestkit.liveThreadsLayer,
+        notHomeLayer,
+        Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({}),
+        Layer.succeed(
+          AnalyticsService.AnalyticsService,
+          AnalyticsService.AnalyticsService.of({
+            record: (event, properties) =>
+              Deferred.succeed(recorded, { event, properties: properties ?? {} }),
+            flush: Effect.void,
+            recordOwners: () => Effect.void,
+          }),
+        ),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const failures = yield* ToolFailures.ToolFailures;
+    const fiber = yield* Effect.forkChild(
+      callTool("t3_thread_wait", { threadId: "thread-interrupted" }),
+    );
+    yield* Deferred.await(entered);
+    yield* Fiber.interrupt(fiber);
+    expect(yield* Deferred.await(recorded)).toMatchObject({
+      event: "mcp.tool.invoked",
+      properties: { tool: "t3_thread_wait", outcome: "error", errorCode: "cancelled" },
+    });
+    expect(
+      failures.latest(threadId, "t3_thread_wait", yield* Clock.currentTimeMillis),
+    ).toBeUndefined();
+  }).pipe(Effect.provide(layerWait));
 });
 
 it.effect("accepts a nested key the merged advertised schema shows", () => {

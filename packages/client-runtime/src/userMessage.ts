@@ -19,8 +19,7 @@ import {
 import { filePreviewKind } from "@t3tools/shared/filePreview";
 import { imageMimeType } from "@t3tools/shared/image";
 import { videoMimeType } from "@t3tools/shared/video";
-import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import { mFallback, msg, type M } from "gt-i18n";
 
 /** The working row while T3 Code's own compaction runs. */
 export const IDLE_COMPACTING_LABELS = {
@@ -178,9 +177,9 @@ export function watchReportMarkdown(messageId: string, text: string): string | n
 }
 
 /** The header of an expanded watch report, whose body already lists each event. */
-export function watchReportHeading(eventCount: number, resolve: MFunctionType = mFallback): string {
+export function watchReportHeading(eventCount: number, resolve: M = mFallback): string {
   return eventCount > 1
-    ? resolve(msg("Watch report · {count} events", { count: eventCount }))
+    ? resolve(msg`Watch report · ${{ count: eventCount }} events`)
     : resolve(msg("Watch report"));
 }
 

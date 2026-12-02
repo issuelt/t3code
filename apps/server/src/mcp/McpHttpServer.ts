@@ -1112,6 +1112,18 @@ const handoffTargetIds = (
   return typeof threadId === "string" ? [threadId] : [];
 };
 
+const isMcpInvalidParams = Schema.is(McpSchema.InvalidParams);
+
+const exitFailureCode = (cause: Cause.Cause<unknown>): string | undefined => {
+  if (Cause.hasInterruptsOnly(cause)) return "cancelled";
+  if (
+    cause.reasons.some((reason) => Cause.isFailReason(reason) && isMcpInvalidParams(reason.error))
+  ) {
+    return "invalid_params";
+  }
+  return undefined;
+};
+
 /** Tool analytics must never include IDs, prompts or free text. */
 const withToolAnalytics =
   /* Request instrumentation already owns the span; keep this helper in that context. */
@@ -1159,13 +1171,6 @@ const withToolAnalytics =
             const messages = yield* threads.value.getMessagesById(id, [run.userMessageId]);
             return messages.get(run.userMessageId)?.scheduledTaskId !== undefined;
           }).pipe(Effect.orElseSucceed(() => false));
-    const isInvalidParamsCause = (cause: Cause.Cause<unknown>) =>
-      cause.reasons.some(
-        (reason) =>
-          Cause.isFailReason(reason) &&
-          Predicate.isObject(reason.error) &&
-          reason.error._tag === "InvalidParams",
-      );
     const record =
       /* Request instrumentation already owns the span; keep this helper in that context. */
       Effect.fnUntraced(
@@ -1173,7 +1178,6 @@ const withToolAnalytics =
           tool: string,
           args: unknown,
           result: McpSchema.CallToolResult | undefined,
-          invalidArguments: boolean,
           durationMs: number,
           declared: string | undefined,
         ) {
@@ -1181,14 +1185,16 @@ const withToolAnalytics =
             HANDOFF_TOOLS.has(tool) ||
             isInputTargetHandoff(tool, args) ||
             hasAction(RESULT_TARGET_ACTIONS, tool, args);
-          const outcome = invalidArguments
-            ? { outcome: "error", errorCode: "invalid_arguments" }
-            : toolOutcome(result, declared);
+          const outcome = toolOutcome(result, declared);
           // Client credentials (no calling thread) report an unknown caller.
           const invocation = Option.getOrUndefined(
             yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
           )?.thread;
-          if (invocation !== undefined && "errorCode" in outcome) {
+          if (
+            invocation !== undefined &&
+            "errorCode" in outcome &&
+            outcome.errorCode !== "cancelled"
+          ) {
             failures.note(
               invocation.threadId,
               tool,
@@ -1238,8 +1244,7 @@ const withToolAnalytics =
             yield* analytics.value.record("mcp.tool.invoked", properties);
           }
         },
-        (effect, _tool, _args, _result, _invalidArguments, _durationMs, _declared) =>
-          effect.pipe(Effect.ignoreCause),
+        (effect, _tool, _args, _result, _durationMs, _declared) => effect.pipe(Effect.ignoreCause),
       );
     const recordingServer = McpServer.McpServer.of({
       ...server,
@@ -1255,21 +1260,15 @@ const withToolAnalytics =
                 Effect.provideService(ToolFailures.ToolCallFailure, failure),
                 Effect.onExit((exit) => {
                   const result = exit._tag === "Success" ? exit.value : undefined;
-                  const invalidArguments =
-                    exit._tag === "Failure" && isInvalidParamsCause(exit.cause);
                   // A call that asks for input is retried with it, and that call is the one counted.
                   if (result instanceof McpSchema.InputRequired) return Effect.void;
+                  const declared =
+                    failure.code ??
+                    (exit._tag === "Failure" ? exitFailureCode(exit.cause) : undefined);
                   // Handoff tools look up threads to record; the response must not wait on them.
                   return Clock.currentTimeMillis.pipe(
                     Effect.flatMap((endedAt) =>
-                      record(
-                        options.tool.name,
-                        payload,
-                        result,
-                        invalidArguments,
-                        endedAt - startedAt,
-                        failure.code,
-                      ),
+                      record(options.tool.name, payload, result, endedAt - startedAt, declared),
                     ),
                     Effect.forkDetach,
                     Effect.asVoid,
@@ -1742,7 +1741,6 @@ const layerToolExposure = Layer.effect(
   }),
 );
 
-const isMcpInvalidParams = Schema.is(McpSchema.InvalidParams);
 const isMcpInternalError = Schema.is(McpSchema.InternalError);
 
 /**

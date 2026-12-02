@@ -38,7 +38,7 @@ function connectionStatusLabel(
   resolve: MessageResolver,
 ): string | null {
   if (!environment.isEnabled && environment.connectionState !== "unsupported") {
-    return resolve(msg("Off", { $context: "environment is switched off" }));
+    return resolve(msg({ context: "environment is switched off" })`Off`);
   }
   return environmentStatusText(
     {
@@ -110,22 +110,18 @@ export function ConnectionEnvironmentRow(props: {
     }
     const error = Cause.squash(result.cause);
     Dialog.alert(
-      gt("Could not update environment"),
+      gt`Could not update environment`,
       error instanceof Error
         ? (errorDisplayMessage(error, resolveMessage) ?? error.message)
-        : gt("The environment could not be updated."),
+        : gt`The environment could not be updated.`,
     );
   };
 
   const toggleLabel = props.opensDetails
-    ? gt("Manage {environment}", { environment: props.environment.environmentLabel })
+    ? gt`Manage ${{ environment: props.environment.environmentLabel }}`
     : props.expanded
-      ? gt("Collapse details for {environment}", {
-          environment: props.environment.environmentLabel,
-        })
-      : gt("Expand details for {environment}", {
-          environment: props.environment.environmentLabel,
-        });
+      ? gt`Collapse details for ${{ environment: props.environment.environmentLabel }}`
+      : gt`Expand details for ${{ environment: props.environment.environmentLabel }}`;
 
   return (
     <View className="bg-grouped-card">
@@ -164,7 +160,7 @@ export function ConnectionEnvironmentRow(props: {
               <Text className="text-xs text-danger-foreground">{diagnosis.headline}</Text>
               {connectionState.attempt > 0 ? (
                 <Text className="text-xs text-foreground-muted">
-                  {gt("Retrying · attempt {attempt}", { attempt: connectionState.attempt })}
+                  {gt`Retrying · attempt ${{ attempt: connectionState.attempt }}`}
                 </Text>
               ) : null}
             </>
@@ -198,9 +194,7 @@ export function ConnectionEnvironmentRow(props: {
         </Pressable>
 
         <ThemedSwitch
-          accessibilityLabel={gt("Enable {environment}", {
-            environment: props.environment.environmentLabel,
-          })}
+          accessibilityLabel={gt`Enable ${{ environment: props.environment.environmentLabel }}`}
           style={{ alignSelf: "center" }}
           disabled={unsupported && !canRetry}
           onValueChange={(next) => props.onSetEnabled(props.environment.environmentId, next)}
@@ -231,7 +225,7 @@ export function ConnectionEnvironmentRow(props: {
       {canPairAgain ? (
         <SettingsActionRow
           icon="qrcode.viewfinder"
-          label={gt("Pair again")}
+          label={gt`Pair again`}
           onPress={() => props.onPairAgain?.(props.environment.environmentId)}
         />
       ) : null}
@@ -248,17 +242,15 @@ export function ConnectionEnvironmentRow(props: {
           ) : null}
           {props.environment.isRelayManaged ? (
             <Text className="text-sm text-foreground-muted">
-              {gt("Managed by {product}. Tunnel details update automatically.", {
-                product: "T3 Connect",
-              })}
+              {gt`Managed by ${{ product: "T3 Connect" }}. Tunnel details update automatically.`}
             </Text>
           ) : (
             <>
               <ConnectionFormField
-                label={gt("Label", { $context: "noun, environment name field" })}
+                label={gt({ context: "noun, environment name field" })`Label`}
                 autoCapitalize="words"
                 autoCorrect={false}
-                placeholder={gt("My MacBook")}
+                placeholder={gt`My MacBook`}
                 value={label}
                 onChangeText={setLabel}
               />
@@ -280,7 +272,7 @@ export function ConnectionEnvironmentRow(props: {
               {props.environment.isRelayManaged ? null : (
                 <View className="flex-1">
                   <Button
-                    label={gt("Save")}
+                    label={gt`Save`}
                     tone="primary"
                     fullWidth
                     onPress={() => {
@@ -290,14 +282,14 @@ export function ConnectionEnvironmentRow(props: {
                 </View>
               )}
               <IconButton
-                accessibilityLabel={gt("Reconnect environment")}
+                accessibilityLabel={gt`Reconnect environment`}
                 icon="arrow.clockwise"
                 variant="tonal"
                 disabled={!enabled}
                 onPress={() => props.onReconnect(props.environment.environmentId)}
               />
               <IconButton
-                accessibilityLabel={gt("Remove environment")}
+                accessibilityLabel={gt`Remove environment`}
                 icon="trash"
                 variant="danger"
                 onPress={() => props.onRemove(props.environment.environmentId)}
@@ -324,7 +316,7 @@ export function ConnectionEnvironmentRow(props: {
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={gt("Reconnect environment")}
+                accessibilityLabel={gt`Reconnect environment`}
                 accessibilityState={{ disabled: !enabled }}
                 className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-input-border bg-input active:opacity-70 disabled:opacity-40"
                 disabled={!enabled}
@@ -340,7 +332,7 @@ export function ConnectionEnvironmentRow(props: {
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={gt("Remove environment")}
+                accessibilityLabel={gt`Remove environment`}
                 className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-danger-border bg-danger active:opacity-70"
                 onPress={() => props.onRemove(props.environment.environmentId)}
               >
