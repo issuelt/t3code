@@ -46,16 +46,23 @@ describe("runs a released reader is reading", () => {
 
   const running = { runId: "b", status: "running" };
   const completed = { runId: "b", status: "completed" };
+  const next = { runId: "c", status: "running" };
 
   it("keeps a run open when it ends under the reader", () => {
     expect(nextExpandedRuns(new Set<string>(), running, completed, "b")).toEqual(new Set(["b"]));
+    // The next run can start before the client sees this one end.
+    expect(nextExpandedRuns(new Set<string>(), running, next, "b")).toEqual(new Set(["b"]));
     const none = new Set<string>();
     expect(nextExpandedRuns(none, running, completed, null)).toBe(none);
+    expect(nextExpandedRuns(none, running, next, null)).toBe(none);
   });
 
   it("opens the reader's run's steer segments with it", () => {
     const folds = () => ["b", "b:steer:s1", "a:steer:s0"];
     expect(nextExpandedRuns(new Set<string>(), running, completed, "b", folds)).toEqual(
+      new Set(["b", "b:steer:s1"]),
+    );
+    expect(nextExpandedRuns(new Set<string>(), running, next, "b", folds)).toEqual(
       new Set(["b", "b:steer:s1"]),
     );
     expect(
@@ -75,10 +82,9 @@ describe("runs a released reader is reading", () => {
     ).toEqual(new Set(["b"]));
   });
 
-  it("closes the previous run when a newer one starts, unless the reader is still in it", () => {
-    const open = new Set(["b"]);
-    const next = { runId: "c", status: "running" };
-    expect(nextExpandedRuns(open, completed, next, null)).toEqual(new Set());
+  it("closes the previous run and its steer segments when a newer one starts, unless the reader is still in it", () => {
+    const open = new Set(["b", "b:steer:s1", "a:steer:s0"]);
+    expect(nextExpandedRuns(open, completed, next, null)).toEqual(new Set(["a:steer:s0"]));
     expect(nextExpandedRuns(open, completed, next, "b")).toBe(open);
   });
 });

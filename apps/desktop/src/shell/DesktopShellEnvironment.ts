@@ -88,8 +88,8 @@ export class DesktopShellEnvironmentCommandTimeoutError extends Schema.TaggedErr
 export class DesktopShellEnvironment extends Context.Service<
   DesktopShellEnvironment,
   {
-    // Yields true only when a cached environment was applied; on a miss the backend hydrates
-    // PATH itself until desktop discovery arrives over fd4.
+    // True once a matching cache or a discovery probe has put a login-shell PATH in process.env;
+    // false makes the backend hydrate PATH itself until desktop discovery arrives over fd4.
     readonly installIntoProcess: Effect.Effect<boolean>;
     readonly awaitDiscovery: Effect.Effect<boolean>;
     /** Whether the user's own login shell, not a fallback, gave the PATH a new terminal gets. */
@@ -793,13 +793,16 @@ export const make = Effect.gen(function* () {
     ),
     Effect.onExit(() => Deferred.succeed(settledDiscovery, undefined)),
   );
-  const installIntoProcess = yield* Effect.cached(
+  const applyCache = yield* Effect.cached(
     Effect.gen(function* () {
       const cache = yield* fileSystem
         .readFileString(cachePath)
-        .pipe(Effect.flatMap(decodeCache), Effect.option);
-      const hit = Option.isSome(cache) && cache.value.key === key;
-      if (hit) {
+        .pipe(
+          Effect.flatMap(decodeCache),
+          Effect.option,
+          Effect.map(Option.filter((entry) => entry.key === key)),
+        );
+      if (Option.isSome(cache)) {
         const cached = Object.fromEntries(
           CACHED_ENV_NAMES.flatMap((name) => {
             const value = cache.value.environment[name];
@@ -826,8 +829,20 @@ export const make = Effect.gen(function* () {
         );
       }
       yield* Effect.forkIn(refresh, scope);
-      return hit;
+      return Option.isSome(cache);
     }).pipe(Effect.withSpan("desktop.shellEnvironment.installIntoProcess")),
+  );
+  // A discovered snapshot means a probe, possibly a retry, applied a login-shell PATH, so later
+  // backend starts can skip their own blocking login-shell probes.
+  const installIntoProcess = applyCache.pipe(
+    Effect.flatMap((cacheApplied) =>
+      cacheApplied
+        ? Effect.succeed(true)
+        : Effect.map(
+            Ref.get(latest),
+            Option.exists((snapshot) => snapshot.discovered),
+          ),
+    ),
   );
   const updates = Stream.unwrap(
     Effect.gen(function* () {

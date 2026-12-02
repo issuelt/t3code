@@ -673,7 +673,8 @@ const CHECKPOINT_IDLE_MS = 100;
 // If checkpoints fall behind constant writes, the writer checkpoints itself, delaying writes only.
 const WRITER_BACKSTOP_FRAMES = 10_000;
 
-const checkpointWorkerSource = `
+// Exported so tests can run it on their own thread, where fake timers drive the idle catch-up.
+export const checkpointWorkerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
 const { DatabaseSync } = require("node:sqlite");
 let db;
@@ -691,15 +692,17 @@ const check = (force) => {
   }
   const before = frames.get();
   let state = before;
-  if (state.log - state.checkpointed >= workerData.frames || (force && state.log > state.checkpointed)) {
+  const ran = state.log - state.checkpointed >= workerData.frames || (force && state.log > state.checkpointed);
+  if (ran) {
     passive.get();
     state = frames.get();
   }
   // The WAL restarts only once every frame is checkpointed, so after a checkpoint leaves frames
-  // behind, catch up when writes pause. Before any checkpoint, wait for the frame threshold.
-  // A reader pinning the WAL stops progress; the next write retries instead of a timer loop.
+  // behind, even all of them for a reader that pinned the WAL first, catch up when writes pause.
+  // Before any checkpoint, wait for the frame threshold. A reader still pinning the WAL stops
+  // progress; the next write retries instead of a timer loop.
   const progressed = !force || state.checkpointed > before.checkpointed;
-  if (state.checkpointed > 0 && state.log > state.checkpointed && progressed) {
+  if ((ran || state.checkpointed > 0) && state.log > state.checkpointed && progressed) {
     idle = setTimeout(() => run(true), workerData.idleMs);
   }
   parentPort.postMessage({ type: "checked", log: state.log, checkpointed: state.checkpointed });

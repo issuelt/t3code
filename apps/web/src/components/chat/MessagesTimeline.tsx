@@ -569,6 +569,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
 
   // The latest run whose rows a released reader can see: folding it would pull them away.
+  // Measured while following too, so a release that no scroll has measured yet already has it.
   const [readerSeenRunId, setReaderSeenRunId] = useState<RunId | null>(null);
   const preferredToolCallVisibility = useClientSettings((settings) => settings.toolCallVisibility);
   const screenReaderAnnouncements = useClientSettings(
@@ -1008,11 +1009,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const handleScroll = () => {
     const state = listRef.current?.getState?.();
     if (restoringThreadPosition || !state || state.data !== rows) return;
-    const seenRunId = liveFollowEnabled
-      ? null
-      : resolveRunInView(rows, state, latestRun?.runId, (row) =>
-          row.kind === "message" ? row.message.runId : undefined,
-        );
+    const seenRunId = resolveRunInView(rows, state, latestRun?.runId, (row) =>
+      row.kind === "message" ? row.message.runId : undefined,
+    );
     setReaderSeenRunId((current) => (current === seenRunId ? current : seenRunId));
     const isAtEnd = rememberPosition(liveFollowEnabled && !anchoredEndSpace);
     if (isAtEnd !== undefined && !citationPositioning) {

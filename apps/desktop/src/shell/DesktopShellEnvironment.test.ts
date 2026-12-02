@@ -279,14 +279,14 @@ describe("DesktopShellEnvironment", () => {
       expectedPath: undefined,
     },
   ])(
-    "does not wait for discovery when the cache is missing: %j",
+    "reports unprepared on a cache miss without waiting, then prepared after discovery: %j",
     ({ platform, env: initial, expectedPath }) =>
       Effect.gen(function* () {
         const started = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
         const env: NodeJS.ProcessEnv = { SHELL: "/test-shell", ...initial };
         let probePath: string | undefined;
-        yield* runShellEnvironment({
+        const preparedAfterDiscovery = yield* runShellEnvironment({
           env,
           platform,
           handler: () => "",
@@ -312,9 +312,14 @@ describe("DesktopShellEnvironment", () => {
                 "nothing was installed yet, so the server must hydrate PATH itself",
               );
               yield* Deferred.succeed(release, undefined);
-              return yield* service.awaitDiscovery;
+              assert.isTrue(yield* service.awaitDiscovery);
+              return yield* service.installIntoProcess;
             }),
         });
+        assert.isTrue(
+          preparedAfterDiscovery,
+          "a backend started after discovery must not repeat the login-shell probe",
+        );
       }),
   );
 
@@ -418,37 +423,40 @@ describe("DesktopShellEnvironment", () => {
     "not json",
     '{"version":2,"key":"old","environment":{"PATH":"/bad/bin"}}',
     '{"version":1,"key":"other-shell","environment":{"PATH":"/bad/bin"}}',
-  ])("ignores an unusable cache and still starts before discovery: %s", (contents) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const stateDir = yield* fs.makeTempDirectoryScoped();
-      yield* fs.writeFileString(`${stateDir}/shell-environment-cache.json`, contents);
-      const started = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
-      const env: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
-      yield* runShellEnvironment({
-        env,
-        stateDir,
-        platform: "darwin",
-        handler: () => "",
-        processSpawner: ChildProcessSpawner.make(() =>
-          Deferred.succeed(started, undefined).pipe(
-            Effect.andThen(Deferred.await(release)),
-            Effect.as(makeProcess(envOutput({ PATH: "/fresh/bin" }))),
+  ])(
+    "ignores an unusable cache, reports unprepared and still starts before discovery: %s",
+    (contents) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.makeTempDirectoryScoped();
+        yield* fs.writeFileString(`${stateDir}/shell-environment-cache.json`, contents);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const env: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+        yield* runShellEnvironment({
+          env,
+          stateDir,
+          platform: "darwin",
+          handler: () => "",
+          processSpawner: ChildProcessSpawner.make(() =>
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as(makeProcess(envOutput({ PATH: "/fresh/bin" }))),
+            ),
           ),
-        ),
-        use: (service) =>
-          Effect.gen(function* () {
-            const startup = yield* service.installIntoProcess.pipe(Effect.forkChild);
-            yield* Deferred.await(started);
-            assert.isDefined(startup.pollUnsafe());
-            assert.equal(env.PATH, "/usr/bin");
-            yield* Deferred.succeed(release, undefined);
-            return yield* service.awaitDiscovery;
-          }),
-      });
-      assert.equal(env.PATH, "/fresh/bin:/usr/bin");
-    }).pipe(Effect.provide(NodeServices.layer)),
+          use: (service) =>
+            Effect.gen(function* () {
+              const startup = yield* service.installIntoProcess.pipe(Effect.forkChild);
+              yield* Deferred.await(started);
+              assert.isDefined(startup.pollUnsafe());
+              assert.isFalse(yield* Fiber.join(startup));
+              assert.equal(env.PATH, "/usr/bin");
+              yield* Deferred.succeed(release, undefined);
+              return yield* service.awaitDiscovery;
+            }),
+        });
+        assert.equal(env.PATH, "/fresh/bin:/usr/bin");
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
@@ -933,6 +941,7 @@ describe("DesktopShellEnvironment", () => {
         use: (service) =>
           Effect.gen(function* () {
             assert.isFalse(yield* service.awaitDiscovery);
+            assert.isFalse(yield* service.installIntoProcess);
             const published = yield* service.updates.pipe(
               Stream.drop(1),
               Stream.runHead,
@@ -960,6 +969,8 @@ describe("DesktopShellEnvironment", () => {
               Option.isSome(snapshot) ? snapshot.value.environment.PATH : undefined,
               "/fresh/bin:/usr/bin",
             );
+            // A backend restarted now inherits that PATH, so it must not probe the shell again.
+            assert.isTrue(yield* service.installIntoProcess);
             return true;
           }),
       });
