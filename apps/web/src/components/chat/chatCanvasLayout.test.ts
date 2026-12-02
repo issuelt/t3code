@@ -283,6 +283,7 @@ describe("chat canvas layout", () => {
       const density = (result: ReturnType<typeof layout>) => {
         const card = resolveThreadDetailsCardLayout({
           container,
+          width: 280,
           lane: { padding: 48, minChatWidth: 640 },
           frame: result.frame,
           overlapsDetailsCard: result.overlapsDetailsCard,
@@ -301,6 +302,7 @@ describe("chat canvas layout", () => {
       expect(
         resolveThreadDetailsCardLayout({
           container,
+          width: 280,
           lane: { padding: 20, minChatWidth: 640 },
           ...compact,
         })!.height,
@@ -402,6 +404,7 @@ describe("workspace card beside chat", () => {
       const container = { width, height: 900 };
       const card = resolveThreadDetailsCardLayout({
         container,
+        width: 280,
         lane: { padding: 48, minChatWidth: 640 },
         frame: null,
       })!;
@@ -416,6 +419,7 @@ describe("workspace card beside chat", () => {
       resolveThreadDetailsCardLayout({
         container: { width, height: 900 },
         narrowestWidth,
+        width: 280,
         lane: { padding: 48, minChatWidth: 640 },
         frame: null,
       });

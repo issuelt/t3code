@@ -1443,7 +1443,6 @@ it.layer(
     });
 
     it.each([
-      ["grok", "warning"],
       ["cursor", "error"],
       ["muse", "error"],
       ["fx", "warning"],
@@ -4607,7 +4606,8 @@ it.layer(
           decodeServerSettings(
             deepMerge(encodedDefaultServerSettings, {
               providerInstances: {
-                ...disabledDefaultSlots("codex", "claudeAgent", "cursor", "grok", "opencode"),
+                ...disabledDefaultSlots("codex", "claudeAgent", "cursor", "opencode"),
+                grok_work: { driver: "grok", enabled: true, config: { binaryPath: "/opt/grok" } },
                 ghost_main: {
                   driver: "ghostDriver",
                   displayName: "A fork-only driver we don't ship",
@@ -4673,6 +4673,22 @@ it.layer(
           assert.strictEqual(ghost?.availability, "unavailable");
           assert.strictEqual(Object.hasOwn(ghost ?? {}, "setup"), false);
           assert.match(ghost?.unavailableReason ?? "", /ghostDriver/);
+          assert.isFalse(providers.some((provider) => provider.instanceId === "grok"));
+          assert.include(
+            providers.find((provider) => provider.instanceId === "grok_work"),
+            {
+              driver: ProviderDriverKind.make("grok"),
+              enabled: false,
+              availability: "unavailable",
+            },
+          );
+          assert.include(
+            providers.find((provider) => provider.instanceId === "cursor"),
+            {
+              driver: ProviderDriverKind.make("cursor"),
+              displayName: "Grok Build",
+            },
+          );
         }).pipe(Effect.provide(runtimeServices));
       }),
     );
