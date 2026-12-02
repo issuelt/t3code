@@ -40,6 +40,9 @@ const followRetry = Schedule.exponential(Duration.seconds(2)).pipe(
   ),
 );
 
+/** Long enough for a healthy relay round trip; a stalled link has the completion reported. */
+const CONTINUATION_CHECK_TIMEOUT = Duration.seconds(10);
+
 /** The reply's text is cut here, as a read there cuts it; Home reads the thread for the rest. */
 const REPLY_MAX_CHARS = 20_000;
 
@@ -103,7 +106,10 @@ export class HomeRemoteRequests extends Context.Service<
   {
     /** Records a request Home just sent there and follows its run until it answers. */
     readonly track: (request: HomeRemoteRequest) => Effect.Effect<void, OrchestratorMcpFailure>;
-    /** Whether that run there answers one of Home's requests, so its completion is not news. */
+    /**
+     * Whether that run there answers one of Home's requests, so its completion is not news. A
+     * restart's continuation of such a run answers in its place.
+     */
     readonly answers: (
       environmentId: EnvironmentId,
       threadId: ThreadId,
@@ -241,6 +247,12 @@ const make = Effect.gen(function* () {
     text: string | undefined,
   ) {
     const runId = waited.runId ?? request.runId;
+    // A restart there cut the run and continued it as a new one, which answers its requests now.
+    if (runId !== request.runId) {
+      yield* sql`UPDATE home_remote_requests SET run_id = ${runId}
+        WHERE environment_id = ${request.environmentId} AND thread_id = ${request.threadId}
+          AND run_id = ${request.runId}`;
+    }
     const rows = yield* sql<{
       readonly request_message_id: string;
       readonly run_id: string;
@@ -340,13 +352,37 @@ const make = Effect.gen(function* () {
       yield* followOne(request);
     }),
 
-    answers: Effect.fn("HomeRemoteRequests.answers")((environmentId, threadId, runId) =>
-      sql<{ readonly found: number }>`SELECT 1 AS found FROM home_remote_requests
-        WHERE environment_id = ${environmentId} AND thread_id = ${threadId} AND run_id = ${runId}
-        LIMIT 1`.pipe(
-        Effect.map((rows) => rows.length > 0),
-        Effect.orElseSucceed(() => false),
-      ),
+    answers: Effect.fn("HomeRemoteRequests.answers")(
+      function* (environmentId, threadId, runId) {
+        const rows = yield* sql<{
+          readonly requester_thread_id: string;
+          readonly run_id: string;
+        }>`SELECT requester_thread_id, run_id FROM home_remote_requests
+          WHERE environment_id = ${environmentId} AND thread_id = ${threadId}
+            AND (run_id = ${runId} OR answered = 0)`;
+        if (rows.some((row) => row.run_id === runId)) return true;
+        // A restart there may have continued a run still owed an answer as this one before its
+        // follower heard, as while the link was down. A wait there follows that chain.
+        const owed = new Map(rows.map((row) => [row.run_id, row.requester_thread_id]));
+        const continued = yield* Effect.findFirst(owed, ([owedRunId, requesterThreadId]) =>
+          Effect.gen(function* () {
+            const scope = yield* homeCallScope(threads, hereId, ThreadId.make(requesterThreadId));
+            if (scope === undefined) return false;
+            const waited = yield* forwarding.waitForThread(scope, environmentId, {
+              threadId,
+              runId: RunId.make(owedRunId),
+              timeoutMs: 1,
+            });
+            return waited.runId === runId;
+          }).pipe(Effect.orElseSucceed(() => false)),
+        );
+        return Option.isSome(continued);
+      },
+      (effect) =>
+        effect.pipe(
+          Effect.timeout(CONTINUATION_CHECK_TIMEOUT),
+          Effect.orElseSucceed(() => false),
+        ),
     ),
 
     start: Effect.fn("HomeRemoteRequests.start")(function* () {

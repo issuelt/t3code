@@ -103,8 +103,10 @@ approval. An environment that does not answer keeps the state last seen.
 `HomeService.report` drops unwatched events and routine coordination
 completions, unless the thread has an explicit watch: here the run is checked,
 and there a completion is routine when it is the run a followed request
-started. It ends watches on settle or archive and sends one message into Home's
-thread with `mode: "auto"`, which steers an active turn or queues behind it.
+started or a restart there continued it as. A restart gives the run a new id, so
+until the follower hears of it the hub asks there. It ends watches on settle or
+archive and sends one message into Home's thread with `mode: "auto"`, which
+steers an active turn or queues behind it.
 
 Two traps in the watch diff. A settled or archived thread leaves the list the
 hub reads, so a watched thread missing from it counts as ended; a list that

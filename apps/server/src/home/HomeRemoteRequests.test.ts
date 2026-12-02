@@ -89,11 +89,11 @@ const sendToHome = (position: number, run: RunId, message: string) => ({
 });
 
 /**
- * One server's follower: what it hears there, and what it delivers into Home's thread. Without
- * scripted waits, each wait there is handed to the test to answer.
+ * One server's follower: what it hears there, and what it delivers into Home's thread. A wait
+ * scripted as `held`, or every wait without a script, is handed to the test to answer.
  */
 const follower = (there: {
-  readonly waits?: ReadonlyArray<OrchestratorMcpThreadWaitResult | "never">;
+  readonly waits?: ReadonlyArray<OrchestratorMcpThreadWaitResult | "never" | "held">;
   readonly reply:
     | OrchestratorMcpThreadReadResult
     | ((input: OrchestratorMcpThreadReadInput) => OrchestratorMcpThreadReadResult);
@@ -106,6 +106,10 @@ const follower = (there: {
     const held = yield* Queue.unbounded<Deferred.Deferred<OrchestratorMcpThreadWaitResult>>();
     const registered: Array<unknown> = [];
     const waits = yield* Ref.make(there.waits ?? []);
+    const hold = Deferred.make<OrchestratorMcpThreadWaitResult>().pipe(
+      Effect.tap((wait) => Queue.offer(held, wait)),
+      Effect.flatMap(Deferred.await),
+    );
     const layer = HomeRemoteRequests.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -126,15 +130,14 @@ const follower = (there: {
           Layer.mock(PeerForwarding.PeerForwarding)({
             waitForThread: () =>
               there.waits === undefined
-                ? Deferred.make<OrchestratorMcpThreadWaitResult>().pipe(
-                    Effect.tap((wait) => Queue.offer(held, wait)),
-                    Effect.flatMap(Deferred.await),
-                  )
+                ? hold
                 : Ref.modify(waits, ([next, ...rest]) => [next, rest] as const).pipe(
                     Effect.flatMap((next) =>
-                      next === "never"
-                        ? Effect.never
-                        : Effect.succeed(next ?? waited({ status: "running", timedOut: true })),
+                      next === "held"
+                        ? hold
+                        : next === "never"
+                          ? Effect.never
+                          : Effect.succeed(next ?? waited({ status: "running", timedOut: true })),
                     ),
                   ),
             readThread: (_scope, _environmentId, input) =>
@@ -183,6 +186,52 @@ it.effect("delivers the reply of the run Home's request started there, once it e
         // Its completion is the answer Home already gets, not separate news.
         expect(yield* requests.answers(studio, worker, runId)).toBe(true);
         expect(yield* requests.answers(studio, worker, RunId.make("run-2"))).toBe(false);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  ),
+);
+
+it.effect("counts a restart's continuation of a requested run there as its answer", () =>
+  withDatabase(
+    Effect.gen(function* () {
+      const continuation = RunId.make("run-1-continued");
+      const { layer, deliveries, held } = yield* follower({
+        // Asked there, the requests' run went on as the continuation.
+        waits: ["held", "held", waited({ runId: continuation }), waited({ runId: continuation })],
+        reply: page([
+          { position: 0, type: "user_message", runId, text: "Which dependency is pinned?" },
+          { position: 1, type: "user_message", runId: continuation, text: "Continue." },
+          {
+            position: 2,
+            type: "assistant_message",
+            runId: continuation,
+            text: "Pinned to version 3.",
+          },
+        ]),
+      });
+      yield* Effect.gen(function* () {
+        const requests = yield* HomeRemoteRequests.HomeRemoteRequests;
+        yield* requests.track(request);
+        const following = yield* Queue.take(held);
+        // Home steered a second request into that run before a restart cut it.
+        yield* requests.track({ ...request, messageId: MessageId.make("message-2") });
+        yield* Queue.take(held);
+        // The followers' waits are still out, as while the link was down, when the watch there
+        // sees the continuation complete.
+        expect(yield* requests.answers(studio, worker, continuation)).toBe(true);
+        expect(yield* requests.answers(studio, worker, RunId.make("run-2"))).toBe(false);
+
+        // The continuation answers both requests once, for the latest.
+        yield* Deferred.succeed(following, waited({ runId: continuation }));
+        expect(yield* Queue.take(deliveries)).toMatchObject({
+          input: {
+            requestMessageId: "home-request:studio:message-2",
+            sourceRunId: continuation,
+            text: "Pinned to version 3.",
+          },
+        });
+        // Once its follower heard, the continuation answers without asking there.
+        expect(yield* requests.answers(studio, worker, continuation)).toBe(true);
       }).pipe(Effect.provide(layer), Effect.scoped);
     }),
   ),
