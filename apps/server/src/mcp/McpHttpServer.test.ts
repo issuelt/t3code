@@ -826,6 +826,7 @@ it.effect("records invalid_params for rejected arguments and notes it for feedba
     Layer.provide(
       Layer.mergeAll(
         McpToolAccessTestkit.liveThreadsLayer,
+        notHomeLayer,
         Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({}),
         Layer.succeed(
           AnalyticsService.AnalyticsService,
@@ -872,6 +873,7 @@ it.effect("records cancelled for interrupted tool calls without noting a tool fa
     Layer.provide(
       Layer.mergeAll(
         McpToolAccessTestkit.liveThreadsLayer,
+        notHomeLayer,
         Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({}),
         Layer.succeed(
           AnalyticsService.AnalyticsService,
