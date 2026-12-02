@@ -56,7 +56,8 @@
     {
       "number": 42658,
       "takenSha": "2c16acd2fc8c1d0b3047ad5adaa1e49fb568cb50",
-      "reason": "Mobile launch with many environments does less work"
+      "reason": "Mobile launch with many environments does less work",
+      "closedUpstream": true
     },
     {
       "number": 43811,
@@ -80,8 +81,10 @@
     },
     {
       "number": 44742,
-      "takenSha": "4b16012003196fa024aa21a44d6771dd5a63764b",
-      "reason": "Delegated task results and background wakes no longer un-settle a thread"
+      "takenSha": "462b6289c55dc0570da2a409f23d6d1efe1db3ba",
+      "reason": "Delegated task results and background wakes no longer un-settle a thread",
+      "note": "462b6289c5 only merges upstream main into the PR; the fork resolved the same merge itself.",
+      "closedUpstream": true
     },
     {
       "number": 44833,
@@ -91,12 +94,14 @@
     {
       "number": 44850,
       "takenSha": "80094f2d715e73724a8aabaa476f1e9b3abac263",
-      "reason": "Routes that keep dropping sessions cool down; DPoP ath hashes are cached"
+      "reason": "Routes that keep dropping sessions cool down; DPoP ath hashes are cached",
+      "note": "The fork also fixes its two open review findings: silent sockets count as route losses, and removing an environment forgets cached ath hashes."
     },
     {
       "number": 45024,
-      "takenSha": "809b9b417b4565b5dbdc14584fd61381eaefc332",
-      "reason": "Connection moves back to LAN right after a T3 Connect connect"
+      "takenSha": "f432f5b91baebbc7f9de17c31ae1530599a194ed",
+      "reason": "Connection moves back to LAN right after a T3 Connect connect",
+      "closedUpstream": true
     }
   ]
 }

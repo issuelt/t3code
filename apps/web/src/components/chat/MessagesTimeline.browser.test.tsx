@@ -63,7 +63,7 @@ import { collectThreadFindRanges } from "./threadFindHighlights";
 import { toastManager } from "../ui/toast";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import type { CitedHistory } from "./citationProcedure";
-import type { TimelineNavigation } from "./timelineViewport";
+import type { TimelineNavigation, TimelineViewport } from "./timelineViewport";
 import { rememberTimelinePosition } from "./timelineScrollAnchoring";
 import { useTimelineFollow } from "./useTimelineFollow";
 import {
@@ -2047,11 +2047,12 @@ function usageLimitEntries(resetAt: string) {
 }
 
 describe("MessagesTimeline follow", () => {
-  it("stays released when the turn's end folds the rows being read", async () => {
+  // The timeline driven by the real follow hook, as ChatView drives it.
+  function followHarness() {
     const listRef = createRef<LegendListRef | null>();
     const routeThreadKey = `environment-local:thread-${Math.random().toString(36).slice(2)}`;
-    const runId = RunId.make("live-run");
     const follow = { current: null as ReturnType<typeof useTimelineFollow> | null };
+    const viewport = { current: null as TimelineViewport | null };
     function Harness(props: {
       entries: ReadonlyArray<Entry>;
       latestRun: TimelineProps["latestRun"];
@@ -2086,10 +2087,19 @@ describe("MessagesTimeline follow", () => {
           timelineEntries={props.entries as Entry[]}
           liveFollowEnabled={state.timelineLiveFollowEnabled}
           onIsAtEndChange={state.onIsAtEndChangeStable}
-          onViewportAttach={state.attachTimelineViewport}
+          onViewportAttach={(attached) => {
+            viewport.current = attached;
+            return state.attachTimelineViewport(attached);
+          }}
         />
       );
     }
+    return { listRef, follow, viewport, Harness };
+  }
+
+  it("stays released when the turn's end folds the rows being read", async () => {
+    const { listRef, follow, Harness } = followHarness();
+    const runId = RunId.make("live-run");
     const history = Array.from({ length: 10 }, (_, index) => [
       message(`Question ${index}`, {}, `q-${index}`),
       message(
@@ -2212,6 +2222,56 @@ describe("MessagesTimeline follow", () => {
     );
     await expectNoteInPlace("the note being read once the next run starts");
     expect(follow.current?.timelineLiveFollowEnabled).toBe(false);
+  });
+
+  it("keeps the run being read open when it ends before any scroll after the release", async () => {
+    const { listRef, follow, viewport, Harness } = followHarness();
+    const runId = RunId.make("live-run");
+    const notes = Array.from({ length: 8 }, (_, index) => [
+      message(
+        `Note ${index}. ${"Mid-turn note text. ".repeat(60)}`,
+        { role: "assistant", runId },
+        `note-${index}`,
+      ),
+      work(`tool-${index}`, { label: `Read file${index}.ts`, tone: "tool", itemType: "file_read" }),
+    ]).flat();
+    const running = [message("Run the long turn", { runId }, "prompt"), ...notes];
+    const latestRunning = {
+      runId,
+      status: "running" as const,
+      startedAt: CREATED_AT,
+      completedAt: null,
+    };
+    const container = document.createElement("div");
+    container.style.cssText = "height: 700px; width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(
+      <Harness entries={running} latestRun={latestRunning} isWorking />,
+      { container },
+    );
+    const scrollNode = () => listRef.current!.getScrollableNode()!;
+    await vi.waitFor(() =>
+      expect(
+        scrollNode().scrollHeight - scrollNode().clientHeight - scrollNode().scrollTop,
+      ).toBeLessThan(2),
+    );
+
+    // A command (a page key, a resizing embed) releases follow before anything scrolls.
+    viewport.current!.navigate({ releasesFollow: true });
+    await vi.waitFor(() => expect(follow.current?.timelineLiveFollowEnabled).toBe(false));
+    await screen.rerender(
+      <Harness
+        entries={[...running, message("Final answer.", { role: "assistant", runId }, "final")]}
+        latestRun={{
+          ...latestRunning,
+          status: "completed",
+          completedAt: CREATED_AT,
+          turnEnded: true,
+        }}
+        isWorking={false}
+      />,
+    );
+    await vi.waitFor(() => expect(container.textContent).toContain("Final answer."));
+    expect(container.textContent, "the note being read after the turn ends").toContain("Note 7.");
   });
 });
 

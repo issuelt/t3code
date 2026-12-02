@@ -33,6 +33,7 @@ import * as PayloadSigner from "../auth/PayloadSigner.ts";
 import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import type * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import {
   applyWorkFiles,
@@ -41,7 +42,6 @@ import {
   selectWorkFiles,
   WORK_FILES_MAX_ARCHIVE_BYTES,
   WorkFilesError,
-  type WorkFilesSelection,
 } from "./WorkFiles.ts";
 
 export const WORK_FILES_RECEIVE_ROUTE_PREFIX = "/api/work-files/receive";
@@ -103,8 +103,6 @@ const transferFailure = (message: string) =>
 export class WorkFilesTransfer extends Context.Service<
   WorkFilesTransfer,
   {
-    /** The files `cwd` would carry, with any limit it breaks. */
-    readonly select: (cwd: string) => Effect.Effect<WorkFilesSelection, WorkFilesError>;
     /**
      * Sends the work files at `cwd` to `projectId` in `environmentId`. `receive`
      * asks that environment for the upload, through the caller's own route there.
@@ -174,23 +172,19 @@ const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const random = yield* SecureRandom.SecureRandom;
   const signer = yield* PayloadSigner.make("work-files-receive-signing-key");
-  const processes = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>();
+  const processes = yield* Effect.context<
+    VcsProcess.VcsProcess | ChildProcessSpawner.ChildProcessSpawner
+  >();
   const pending = new Map<string, PendingReceive>();
   const receiveDir = NodePath.join(config.stateDir, "work-files");
-
-  const select: WorkFilesTransfer["Service"]["select"] = (cwd) =>
-    selectWorkFiles(cwd).pipe(Effect.provideContext(processes));
 
   const send: WorkFilesTransfer["Service"]["send"] = Effect.fn("WorkFilesTransfer.send")(
     function* (input) {
       // A retry whose launch already ran there needs nothing from this checkout, which may
       // have grown past the limits since, so the target is asked before this refusal stands.
-      const selection = yield* select(input.cwd).pipe(
+      const selection = yield* selectWorkFiles(input.cwd).pipe(
+        Effect.provideContext(processes),
         Effect.mapError((error) => transferFailure(error.message)),
-        Effect.filterOrFail(
-          (selected) => selected.refusal === null,
-          (selected) => transferFailure(selected.refusal ?? "The work files cannot be sent."),
-        ),
         Effect.catch((refusal) =>
           input.clientRequestId === undefined
             ? Effect.fail(refusal)
@@ -222,10 +216,7 @@ const make = Effect.gen(function* () {
       const resolved = yield* links
         .resolve(input.environmentId)
         .pipe(Effect.mapError((error) => transferFailure(error.message)));
-      const body = archiveStream(
-        selection.root,
-        selection.files.map((file) => file.path),
-      ).pipe(Stream.provideContext(processes));
+      const body = archiveStream(input.cwd, selection.files).pipe(Stream.provideContext(processes));
       const response = yield* httpClient
         .execute(
           HttpClientRequest.post(`${resolved.url}${ticket.relativeUrl}`).pipe(
@@ -377,7 +368,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return WorkFilesTransfer.of({ select, send, issueReceive, receive });
+  return WorkFilesTransfer.of({ send, issueReceive, receive });
 });
 
 export const layer = Layer.effect(WorkFilesTransfer, make);

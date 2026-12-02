@@ -108,6 +108,15 @@ describe("intl-polyfills", () => {
       expect(new Intl.PluralRules(new Intl.Locale("ru")).select(2)).toBe("few");
       expect(new Intl.PluralRules(new Intl.Locale("en")).select(2)).toBe("other");
       expect(new Intl.PluralRules()).not.toBe(new Intl.PluralRules());
+
+      // The polyfill reads the list by index; JSON would read its toJSON instead.
+      const english = new Intl.PluralRules(["en"]);
+      const englishCardinal = new Intl.PluralRules(["en"], { type: "cardinal" });
+      const russian = Object.assign(["ru"], { toJSON: () => ["en"] });
+      expect(new Intl.PluralRules(russian)).not.toBe(english);
+      expect(new Intl.PluralRules(russian).select(2)).toBe("few");
+      expect(new Intl.PluralRules(russian, { type: "cardinal" })).not.toBe(englishCardinal);
+      expect(new Intl.PluralRules(russian, { type: "cardinal" }).select(2)).toBe("few");
     });
 
     it("builds a subclass as the subclass", () => {

@@ -60,9 +60,9 @@ export function resolveRunInView<Row, RunId>(
 
 /**
  * Open runs after the latest run changes: an interrupted run, or one the reader is in when it
- * ends, opens its fold; a newer run closes the previous run's unless the reader is still in it.
- * `foldKeys` lists the shown folds; work after a steer folds under `${runId}:steer:${steerId}`,
- * so the reader's run opens those segments too.
+ * ends (even when the next run starts before the end arrives), opens its fold; a newer run closes
+ * the previous run's unless the reader is still in it. Post-steer folds, which `foldKeys` lists
+ * as `${runId}:steer:${steerId}`, open and close with their run.
  */
 export function nextExpandedRuns<RunId extends string>(
   expanded: ReadonlySet<RunId>,
@@ -72,22 +72,32 @@ export function nextExpandedRuns<RunId extends string>(
   foldKeys: () => Iterable<RunId> = () => [],
 ): ReadonlySet<RunId> {
   if (!previous || !latest) return expanded;
+  const steerKeys = (runId: RunId) =>
+    [...foldKeys()].filter((key) => key.startsWith(`${runId}:steer:`));
+  const open = (keys: ReadonlyArray<RunId>) => {
+    const added = keys.filter((key) => !expanded.has(key));
+    return added.length > 0 ? new Set([...expanded, ...added]) : expanded;
+  };
   if (latest.runId === previous.runId) {
     if (previous.status !== "running") return expanded;
-    const opening =
+    return open(
       readerRunId === latest.runId
-        ? [
-            latest.runId,
-            ...[...foldKeys()].filter((key) => key.startsWith(`${latest.runId}:steer:`)),
-          ]
+        ? [latest.runId, ...steerKeys(latest.runId)]
         : latest.status === "interrupted"
           ? [latest.runId]
-          : [];
-    const added = opening.filter((key) => !expanded.has(key));
-    return added.length > 0 ? new Set([...expanded, ...added]) : expanded;
+          : [],
+    );
   }
-  if (readerRunId === previous.runId || !expanded.has(previous.runId)) return expanded;
+  if (readerRunId === previous.runId) {
+    return previous.status === "running"
+      ? open([previous.runId, ...steerKeys(previous.runId)])
+      : expanded;
+  }
+  const closing = [...expanded].filter(
+    (key) => key === previous.runId || key.startsWith(`${previous.runId}:steer:`),
+  );
+  if (closing.length === 0) return expanded;
   const next = new Set(expanded);
-  next.delete(previous.runId);
+  for (const key of closing) next.delete(key);
   return next;
 }

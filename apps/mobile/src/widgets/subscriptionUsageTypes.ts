@@ -1,5 +1,6 @@
 import type { SubscriptionWidgetConfiguration } from "./subscriptionWidgetPreferences";
 
+// Both snapshot modules import this payload type, so importing either of them here forms a cycle.
 export interface AndroidSubscriptionUsageSnapshot {
   configuration: Pick<
     SubscriptionWidgetConfiguration,
@@ -23,5 +24,3 @@ export interface AndroidSubscriptionUsageSnapshot {
   }>;
   emptyMessage: string;
 }
-
-export type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
