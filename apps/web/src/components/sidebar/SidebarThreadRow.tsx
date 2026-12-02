@@ -875,10 +875,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       ? {
           label:
             connectionStatus === "connecting"
-              ? gt("Connecting")
+              ? gt`Connecting`
               : connectionStatus === "reconnecting"
-                ? gt("Reconnecting")
-                : gt("Offline"),
+                ? gt`Reconnecting`
+                : gt`Offline`,
           Icon: UnplugIcon,
           className: "text-muted-foreground",
         }
@@ -888,9 +888,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ...SIDEBAR_TOP_STATUS[topStatusKind],
             label:
               status === "preparing"
-                ? gt("Setting up")
+                ? gt`Setting up`
                 : status === "working" && thread.goal?.status === "active"
-                  ? gt("Goal", { $context: "thread status: working on a goal" })
+                  ? gt({ context: "thread status: working on a goal" })`Goal`
                   : messages(SIDEBAR_TOP_STATUS[topStatusKind].label),
           };
   const isWokeStatus = topStatusKind === "woke";

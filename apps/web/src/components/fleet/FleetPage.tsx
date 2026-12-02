@@ -1,5 +1,5 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import type { FleetChief, FleetJobGroup } from "@t3tools/client-runtime/state/fleetBoard";
 import {
   isOpenOrPendingPullRequest,
@@ -131,6 +131,7 @@ function FleetChiefRow({
   onOpen: (chief: FleetChief) => void;
 }) {
   const { shell, environmentConnected } = chief;
+  const messages = useMessages();
   const localLastVisitedAt = useUiStateStore(
     (state) =>
       state.threadLastVisitedAtById[scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id))],
@@ -164,7 +165,7 @@ function FleetChiefRow({
             )}
             {status ? (
               <span className={cn("font-medium", status.className)} role="status">
-                {status.label}
+                {messages(status.label)}
               </span>
             ) : null}
           </>
@@ -205,7 +206,7 @@ export function FleetPage() {
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
         <WorkspacePageHeader electron={isElectron} className="relative bg-background">
-          <WorkspaceBreadcrumb ariaLabel={gt("Fleet breadcrumb")}>
+          <WorkspaceBreadcrumb ariaLabel={gt`Fleet breadcrumb`}>
             <WorkspaceBreadcrumbItem current>
               <h1 className="truncate">
                 <T>Fleet</T>
@@ -235,7 +236,7 @@ export function FleetPage() {
                   <section key={group.job ?? ""} className="space-y-0.5">
                     <ListGroupHeader
                       icon={group.job === null ? InboxIcon : BriefcaseIcon}
-                      label={group.job ?? gt("No job")}
+                      label={group.job ?? gt`No job`}
                       count={group.chiefs.length}
                     />
                     {group.chiefs.map((chief) => {

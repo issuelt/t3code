@@ -703,27 +703,20 @@ export function AddEnvironmentDialog({
           <DialogTitle>
             {routeTarget
               ? pairingAgain
-                ? gt("Pair {environment} again", { environment: routeTarget.label })
-                : gt("Add a route to {environment}", { environment: routeTarget.label })
+                ? gt`Pair ${{ environment: routeTarget.label }} again`
+                : gt`Add a route to ${{ environment: routeTarget.label }}`
               : prefill
                 ? gt`Connect to ${{ environment: prefill.label }}`
                 : gt`Add Environment`}
           </DialogTitle>
           <DialogDescription>
             {pairingAgain
-              ? gt(
-                  "This machine no longer accepts this device's pairing. Enter a new pairing code from it to replace the old one.",
-                )
+              ? gt`This machine no longer accepts this device's pairing. Enter a new pairing code from it to replace the old one.`
               : routeTarget
-                ? gt(
-                    "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.",
-                  )
+                ? gt`Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.`
                 : prefill
-                  ? gt(
-                      "Create a pairing code on {environment}, in its Settings → Sharing & access or with `t3 auth pairing create`, and enter it here.",
-                      { environment: prefill.label },
-                    )
-                  : gt("Pair another environment to this client.")}
+                  ? gt`Create a pairing code on ${{ environment: prefill.label }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`
+                  : gt`Pair another environment to this client.`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>

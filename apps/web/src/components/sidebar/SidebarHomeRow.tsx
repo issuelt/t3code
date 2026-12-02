@@ -126,7 +126,7 @@ const SidebarHomeRow = memo(function SidebarHomeRow(props: {
       style={{ transform: CSS.Translate.toString(transform), transition }}
       dragListeners={listeners}
       isDragging={isDragging}
-      label={topStatusLabel ? gt("{label}, {status}", { label, status: topStatusLabel }) : label}
+      label={topStatusLabel ? gt`${{ label }}, ${{ status: topStatusLabel }}` : label}
       isActive={isActive}
       testId="sidebar-home-row"
       icon={<HouseIcon aria-hidden className="size-4 shrink-0" />}

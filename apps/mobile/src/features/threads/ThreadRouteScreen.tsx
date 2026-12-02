@@ -1288,15 +1288,15 @@ function ThreadRouteContent(
   };
   const homeHeaderMenu = isActiveHomeThread
     ? {
-        title: gt("Home actions"),
+        title: gt`Home actions`,
         icon: "ellipsis.circle" as const,
         separateBackground: false,
         items: [
           {
             id: "home-start-fresh",
-            title: gt("Start fresh"),
+            title: gt`Start fresh`,
             icon: "arrow.clockwise" as const,
-            subtitle: gt("New Home thread; current stays in history"),
+            subtitle: gt`New Home thread; current stays in history`,
             disabled: !canOperateThread,
             onPress: () => void handleStartFreshHome(),
           },

@@ -45,7 +45,7 @@ export function HomeShortcuts(props: {
               key={key}
               accessibilityRole="button"
               accessibilityLabel={
-                connectionState === "connected" ? label : gt("{label}, Offline", { label })
+                connectionState === "connected" ? label : gt`${{ label }}, Offline`
               }
               accessibilityState={{ selected }}
               className={cn(

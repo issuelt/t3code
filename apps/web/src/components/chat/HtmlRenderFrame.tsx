@@ -105,7 +105,7 @@ export function HtmlRenderFrame(props: {
               <SharedTooltipTrigger
                 render={
                   <Button
-                    aria-label={gt("Open beside chat")}
+                    aria-label={gt`Open beside chat`}
                     size="icon-xs"
                     variant="glass"
                     onClick={() => {

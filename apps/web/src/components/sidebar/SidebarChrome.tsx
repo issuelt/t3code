@@ -308,11 +308,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             />
           ) : null}
           {hasFleetChiefs ? (
-            <SidebarUtilityItem
-              icon={<ShipIcon />}
-              label={gt("Fleet")}
-              onClick={handleFleetClick}
-            />
+            <SidebarUtilityItem icon={<ShipIcon />} label={gt`Fleet`} onClick={handleFleetClick} />
           ) : null}
           {issuesSupported ? (
             <SidebarUtilityItem

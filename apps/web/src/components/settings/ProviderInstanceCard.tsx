@@ -1474,12 +1474,12 @@ export function ProviderInstanceCard({
       </SettingsSection>
 
       {canLogin && environmentId !== undefined ? (
-        <SettingsSection title={gt("Account", { $context: "provider sign-in settings section" })}>
+        <SettingsSection title={gt({ context: "provider sign-in settings section" })`Account`}>
           <SettingsRow
-            title={isAuthenticated ? gt("Re-authenticate") : gt("Log in")}
+            title={isAuthenticated ? gt`Re-authenticate` : gt`Log in`}
             control={
               <Button disabled={readOnly || !canManageLogin} onClick={() => setIsLoginOpen(true)}>
-                {isAuthenticated ? gt("Re-authenticate") : gt("Log in")}
+                {isAuthenticated ? gt`Re-authenticate` : gt`Log in`}
               </Button>
             }
           />

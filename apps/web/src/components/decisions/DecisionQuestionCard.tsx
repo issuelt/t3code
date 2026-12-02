@@ -60,7 +60,7 @@ export function DecisionQuestionCard({
           ...target,
           input: { threadId: thread.threadId, requestId: userInput.requestId, answers },
         }),
-      gt("Failed to send the answer."),
+      gt`Failed to send the answer.`,
     );
   };
   const dismissQuestion = () =>
@@ -70,7 +70,7 @@ export function DecisionQuestionCard({
           ...target,
           input: { threadId: thread.threadId, requestId: userInput.requestId },
         }),
-      gt("Failed to dismiss the question."),
+      gt`Failed to dismiss the question.`,
     );
   return (
     <RequestCard
@@ -86,7 +86,7 @@ export function DecisionQuestionCard({
             <InlineButton
               tone="muted"
               disabled={disabled}
-              title={gt("Dismiss question without answering")}
+              title={gt`Dismiss question without answering`}
               onClick={dismissQuestion}
             >
               <T>Dismiss</T>
@@ -136,9 +136,9 @@ export function DecisionQuestionCard({
                 className="mt-1.5"
                 size="sm"
                 rows={2}
-                aria-label={gt("Answer to {header}", { header: question.header })}
+                aria-label={gt`Answer to ${{ header: question.header }}`}
                 placeholder={
-                  question.options.length > 0 ? gt("Or write an answer") : gt("Write an answer")
+                  question.options.length > 0 ? gt`Or write an answer` : gt`Write an answer`
                 }
                 value={draft?.customAnswer ?? ""}
                 onChange={(event) => {

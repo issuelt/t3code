@@ -165,9 +165,7 @@ export function commandPaletteEntityItems(input: {
       project,
       title: project.title,
       detail: input.resolve(
-        msg("New thread · {environment}", {
-          environment: input.environmentLabel(project.environmentId),
-        }),
+        msg`New thread · ${{ environment: input.environmentLabel(project.environmentId) }}`,
       ),
       searchTerms: [project.workspaceRoot, "new thread", "project"],
       run: () => input.openDraft(project),

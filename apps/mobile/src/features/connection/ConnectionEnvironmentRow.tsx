@@ -225,7 +225,7 @@ export function ConnectionEnvironmentRow(props: {
       {canPairAgain ? (
         <SettingsActionRow
           icon="qrcode.viewfinder"
-          label={gt("Pair again")}
+          label={gt`Pair again`}
           onPress={() => props.onPairAgain?.(props.environment.environmentId)}
         />
       ) : null}

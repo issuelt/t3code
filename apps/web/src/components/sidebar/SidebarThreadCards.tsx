@@ -124,7 +124,7 @@ function PullRequestChecksCard({
   );
   return (
     <section
-      aria-label={gt("Checks for #{number}", { number: link.number })}
+      aria-label={gt`Checks for #${{ number: link.number }}`}
       data-testid="sidebar-thread-checks-card"
       className="rounded-md border border-sidebar-border/70 px-2 py-1"
     >
@@ -180,7 +180,7 @@ function ChecksCardHeader({
           variant="ghost-muted"
           size="icon-micro"
           aria-expanded={showAll}
-          aria-label={showAll ? gt("Show fewer checks") : gt("Show all checks")}
+          aria-label={showAll ? gt`Show fewer checks` : gt`Show all checks`}
           onClick={onToggle}
         >
           {showAll ? <ChevronUpIcon aria-hidden /> : <ChevronDownIcon aria-hidden />}
@@ -193,7 +193,7 @@ function ChecksCardHeader({
               variant="ghost-muted"
               size="icon-micro"
               className="group/watch"
-              aria-label={gt("Stop watching #{number}", { number })}
+              aria-label={gt`Stop watching #${{ number }}`}
               onClick={onStopWatching}
             />
           }

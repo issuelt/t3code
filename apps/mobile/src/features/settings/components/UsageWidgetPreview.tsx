@@ -50,11 +50,11 @@ export function UsageWidgetPreview(props: {
     <View className="w-full self-center px-5 pb-3 pt-2" style={{ maxWidth: 720 }}>
       <View className="flex-row items-center justify-between gap-3">
         <Text numberOfLines={1} className="min-w-0 flex-1 text-sm text-foreground-muted">
-          {gt("Preview · {target}", { target: props.target })}
+          {gt`Preview · ${{ target: props.target }}`}
         </Text>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={expanded ? gt("Hide preview") : gt("Show preview")}
+          accessibilityLabel={expanded ? gt`Hide preview` : gt`Show preview`}
           accessibilityState={{ expanded }}
           onPress={() => {
             setCurrentTime(Date.now());
@@ -63,7 +63,7 @@ export function UsageWidgetPreview(props: {
           className="min-h-11 justify-center rounded-full px-3"
         >
           <Text className="text-sm font-t3-medium text-primary-text">
-            {expanded ? gt("Hide") : gt("Show")}
+            {expanded ? gt`Hide` : gt`Show`}
           </Text>
         </Pressable>
       </View>
@@ -74,7 +74,7 @@ export function UsageWidgetPreview(props: {
         >
           <ScrollView
             key={props.target}
-            accessibilityLabel={gt("Widget preview")}
+            accessibilityLabel={gt`Widget preview`}
             nestedScrollEnabled
             contentContainerStyle={{ padding: compact ? 12 : 16, gap: compact ? 6 : 10 }}
           >

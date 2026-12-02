@@ -686,7 +686,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
           createdAt,
           runId: item.runId,
           label: (input.resolve ?? m)(
-            msg("Agent", { $context: "sender of a message from another agent" }),
+            msg({ context: "sender of a message from another agent" })`Agent`,
           ),
           detail: item.text,
           attachments: item.attachments.map((attachment) => {

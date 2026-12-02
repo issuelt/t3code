@@ -149,7 +149,7 @@ export function ThreadHandoffRow(props: {
   if (isHomeRollContextHandoffId(item.contextHandoffId)) {
     return (
       <ThreadContextDivider
-        label={gt("New session")}
+        label={gt`New session`}
         icon="arrow.clockwise"
         iconColor={props.iconColor}
       />

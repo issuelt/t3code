@@ -366,7 +366,7 @@ function DiscardAgentMessageButton({
   return (
     <InlineButton
       tone="destructive"
-      aria-label={gt("Discard queued agent message")}
+      aria-label={gt`Discard queued agent message`}
       disabled={busy}
       onClick={async (event) => {
         event.stopPropagation();
@@ -379,8 +379,8 @@ function DiscardAgentMessageButton({
         if (AsyncResult.isFailure(result)) {
           toastManager.add({
             type: "error",
-            title: gt("Could not discard the message"),
-            description: gt("It is still queued and will reach the agent. Try again."),
+            title: gt`Could not discard the message`,
+            description: gt`It is still queued and will reach the agent. Try again.`,
           });
         }
       }}
@@ -458,8 +458,8 @@ function AgentMessageWorkRow({
       tabIndex={0}
       aria-label={
         reportLines === null
-          ? gt("Message from {title}", { title })
-          : gt("Watch report: {events}", { events: reportLines.join(", ") })
+          ? gt`Message from ${{ title }}`
+          : gt`Watch report: ${{ events: reportLines.join(", ") }}`
       }
       aria-expanded={expanded}
       onClick={toggle}

@@ -324,7 +324,7 @@ function UsageScreen(props: {
                     <SettingsSection>
                       <SettingsRow
                         icon="square.grid.2x2"
-                        label={gt("Configure usage widget")}
+                        label={gt`Configure usage widget`}
                         target="SettingsUsageWidget"
                       />
                     </SettingsSection>

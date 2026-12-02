@@ -1825,7 +1825,7 @@ function DiscardAgentMessageButton(props: {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt("Discard queued agent message")}
+      accessibilityLabel={gt`Discard queued agent message`}
       disabled={busy}
       hitSlop={6}
       className="self-start px-3.5 pb-2.5 active:opacity-70 disabled:opacity-40"
