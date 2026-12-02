@@ -116,7 +116,7 @@ import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
-import { HomeLayer } from "./home/HomeLayer.ts";
+import { HomeLayer, startHome } from "./home/HomeLayer.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
 import * as PreviewManager from "./preview/Manager.ts";
@@ -977,6 +977,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
   ),
+  // Home's watches and the answers to its requests in linked environments, including after a restart.
+  Layer.effectDiscard(startHome),
   // Runs moves that waited for a turn to end, and settles any a restart cut short.
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
@@ -985,15 +987,6 @@ const layerMakeRoutes = Layer.mergeAll(
   .pipe(
     Layer.provide(
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
-    ),
-    Layer.provide(
-      McpHttpServer.layerDesktopRelay(
-        Layer.mergeAll(
-          McpHttpServer.layerOrchestratorToolkit,
-          McpHttpServer.layerProjectRegistration,
-          McpHttpServer.layerThreadToolkit,
-        ),
-      ).pipe(Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry)),
     ),
     // delegate_task to a linked environment, from /mcp and the follower above.
     Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
@@ -1022,6 +1015,8 @@ const layerMakeRoutes = Layer.mergeAll(
       ),
     ),
     Layer.provide(PreviewBrowser.layer),
+    // Home reaches other environments through the links below.
+    Layer.provide(HomeLayer),
     // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
     Layer.provide(
       Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
@@ -1038,7 +1033,6 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
     Layer.provide(layerServerSettings),
     Layer.provide(PreviewAutomationBroker.layer),
-    Layer.provide(HomeLayer),
     Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
     Layer.provide(ProviderMaintenanceRunner.layer),
     Layer.provide(layerCommandReadiness),

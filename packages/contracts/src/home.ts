@@ -1,15 +1,13 @@
 /**
- * Home: one agent thread per desktop install, run by its local server (the
- * hub). Calls targeting another environment go through the desktop renderer's
- * live connection and land on that environment's `fleet.invoke`. See
- * docs/internals/home.md.
+ * Home: one agent thread per server (the hub) that acts with the user's reach.
+ * Calls targeting another environment go over that environment's peer link,
+ * which answers Home's full-access link as Home. See docs/internals/home.md.
  */
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
   EnvironmentId,
-  MessageId,
   NonNegativeInt,
   ProjectId,
   RuntimeRequestId,
@@ -25,7 +23,6 @@ import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpProviderCapability,
-  OrchestratorMcpFailure,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadListInput,
@@ -40,6 +37,7 @@ import {
 import {
   type OrchestrationV2ConversationMessage,
   OrchestrationV2DispatchCommandResult,
+  OrchestrationV2LinkOrigin,
   OrchestrationV2RunStatus,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   HomeJob,
@@ -179,10 +177,14 @@ export class HomeUnavailableError extends Schema.TaggedError<HomeUnavailableErro
 
 // Fleet operations: what Home can do in any environment.
 
-/** The Home thread that asked, recorded as the sender of messages it causes. */
+/**
+ * The Home thread that asked, recorded as the sender of messages it causes. Home on a linked
+ * environment arrives with the title its link sends, so what it sends here can name it.
+ */
 export const FleetActor = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
+  title: Schema.optional(Schema.String),
 });
 export type FleetActor = typeof FleetActor.Type;
 
@@ -230,6 +232,8 @@ export const FleetThreadLaunchInput = Schema.Struct({
         "First task prompt, delivered after workspace preparation. Omit message and attachments to create an idle thread.",
     }),
   ),
+  /** The link a Home on a linked environment launched it through, as every linked launch carries. */
+  linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
 });
 export type FleetThreadLaunchInput = typeof FleetThreadLaunchInput.Type;
 
@@ -375,7 +379,7 @@ export type FleetThreadSearchResult = typeof FleetThreadSearchResult.Type;
 const operation = <const Op extends string, S extends Schema.Top>(op: Op, input: S) =>
   Schema.Struct({ op: Schema.Literal(op), input });
 
-/** One operation Home asks an environment to run, with the user's reach. */
+/** One operation Home runs in its own environment, or one Home on a linked environment runs here. */
 export const FleetRequest = Schema.Union([
   operation(
     "capabilities",
@@ -394,19 +398,6 @@ export const FleetRequest = Schema.Union([
   operation("threads.wait", OrchestratorMcpThreadWaitInput),
   operation("threads.launch", FleetThreadLaunchInput),
   operation("threads.send", OrchestratorMcpThreadSendInput),
-  operation(
-    "threads.deliver-result",
-    Schema.Struct({
-      threadId: ThreadId,
-      requestMessageId: MessageId,
-      sourceRunId: Schema.optional(RunId),
-      text: Schema.String,
-    }),
-  ),
-  operation(
-    "threads.coordination",
-    Schema.Struct({ threadId: ThreadId, runId: Schema.optional(RunId) }),
-  ),
   operation("threads.interrupt", OrchestratorMcpThreadInterruptInput),
   operation("threads.organize", FleetThreadOrganizeInput),
   operation("threads.rename", FleetThreadRenameInput),
@@ -417,8 +408,8 @@ export const FleetRequest = Schema.Union([
 export type FleetRequest = typeof FleetRequest.Type;
 export type FleetOperation = FleetRequest["op"];
 
-/** The result schema of each operation. Results cross the wire untyped and are decoded with these. */
-export const FleetResults = {
+/** The result schema of each operation. */
+const FleetResults = {
   capabilities: FleetCapabilitiesResult,
   "projects.list": FleetProjectListResult,
   "projects.create": FleetProjectCreateResult,
@@ -430,8 +421,6 @@ export const FleetResults = {
   "threads.wait": OrchestratorMcpThreadWaitResult,
   "threads.launch": FleetThreadLaunchResult,
   "threads.send": OrchestratorMcpThreadSendResult,
-  "threads.deliver-result": Schema.Struct({ delivered: Schema.Boolean }),
-  "threads.coordination": Schema.Struct({ coordination: Schema.Boolean }),
   "threads.interrupt": OrchestratorMcpThreadInterruptResult,
   "threads.organize": OrchestrationV2DispatchCommandResult,
   "threads.rename": ThreadMetadataMcpUpdateResult,
@@ -442,82 +431,6 @@ export const FleetResults = {
 export type FleetResult<Op extends FleetOperation> = (typeof FleetResults)[Op]["Type"];
 export type FleetInput<Op extends FleetOperation> = Extract<FleetRequest, { op: Op }>["input"];
 
-/** Runs one fleet operation on the environment that receives it. */
+/** One fleet operation, run in process by the environment it targets. */
 export const HomeFleetInvokeInput = Schema.Struct({ actor: FleetActor, request: FleetRequest });
 export type HomeFleetInvokeInput = typeof HomeFleetInvokeInput.Type;
-
-/** A desktop connection runs an ordinary MCP call with per-request caller limits. */
-export const DesktopMcpInvokeInput = Schema.Struct({
-  mcp: Schema.Struct({
-    tool: TrimmedNonEmptyString,
-    arguments: Schema.Record(Schema.String, Schema.Unknown),
-    namespace: TrimmedNonEmptyString,
-    readOnly: Schema.Boolean,
-    runtimeMode: RuntimeMode,
-    interactionMode: ProviderInteractionMode,
-  }),
-});
-export type DesktopMcpInvokeInput = typeof DesktopMcpInvokeInput.Type;
-
-export const FleetInvokeInput = Schema.Union([HomeFleetInvokeInput, DesktopMcpInvokeInput]);
-export type FleetInvokeInput = typeof FleetInvokeInput.Type;
-
-// Hub <-> desktop renderer relay.
-
-export const FleetEnvironment = Schema.Struct({
-  environmentId: EnvironmentId,
-  label: Schema.String,
-  connected: Schema.Boolean,
-});
-export type FleetEnvironment = typeof FleetEnvironment.Type;
-
-/** A desktop renderer offering to relay Home's calls to its connections. */
-export const FleetHostRegistration = Schema.Struct({
-  clientId: TrimmedNonEmptyString,
-  mcpRelay: Schema.optional(Schema.Boolean),
-  environments: Schema.Array(FleetEnvironment),
-});
-export type FleetHostRegistration = typeof FleetHostRegistration.Type;
-
-export const FleetHostRequest = Schema.Struct({
-  requestId: TrimmedNonEmptyString,
-  environmentId: EnvironmentId,
-  invoke: FleetInvokeInput,
-});
-export type FleetHostRequest = typeof FleetHostRequest.Type;
-
-export const FleetHostResponse = Schema.Union([
-  Schema.Struct({ requestId: TrimmedNonEmptyString, result: Schema.Unknown }),
-  Schema.Struct({ requestId: TrimmedNonEmptyString, failure: OrchestratorMcpFailure }),
-]);
-export type FleetHostResponse = typeof FleetHostResponse.Type;
-
-export const HomeWatchEventKind = Schema.Literals([
-  "completed",
-  "failed",
-  "question",
-  "approval",
-  // The thread was settled or archived; its watch ends without waking Home.
-  "ended",
-]);
-export type HomeWatchEventKind = typeof HomeWatchEventKind.Type;
-
-export const HomeWatchEvent = Schema.Struct({
-  environmentId: EnvironmentId,
-  environmentLabel: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
-  threadId: ThreadId,
-  title: Schema.String.check(Schema.isMaxLength(300)),
-  kind: HomeWatchEventKind,
-  runId: Schema.optional(RunId),
-  /**
-   * When the completed run started, not when it was queued. Home skips the completion if the
-   * thread messaged Home since then, because a send made while the run waited in the queue
-   * belongs to the run before it.
-   */
-  runStartedAt: Schema.optional(IsoDateTime),
-  detail: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-});
-export type HomeWatchEvent = typeof HomeWatchEvent.Type;
-
-export const HomeWatchReport = Schema.Struct({ events: Schema.Array(HomeWatchEvent) });
-export type HomeWatchReport = typeof HomeWatchReport.Type;

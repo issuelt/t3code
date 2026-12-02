@@ -1,0 +1,336 @@
+/**
+ * Wakes Home when a thread it watches completes, fails, asks a question or needs an approval,
+ * here and on linked environments. This server's threads are read again when they change. A
+ * linked environment cannot tell this one, so while Home watches anything there its thread
+ * list is read on every `LinkedLookTicks` tick, every 15 seconds.
+ */
+import {
+  type EnvironmentId,
+  FleetRequestsListResult,
+  type HomeSettings,
+  type HomeWatch,
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadListInput,
+  OrchestratorMcpThreadListResult,
+  type OrchestratorMcpThreadListItem,
+  type OrchestrationV2DomainEvent,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import { Tool } from "effect/ai";
+
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as HomeRemoteRequests from "./HomeRemoteRequests.ts";
+import * as HomeService from "./HomeService.ts";
+import {
+  diffWatchedThreads,
+  type HomeWatchEvent,
+  homeWatchKey,
+  type ListedRequests,
+  listViews,
+  shellViews,
+  type WatchedThreadState,
+  type WatchedThreadView,
+} from "./homeWatch.ts";
+
+/** Pages read per linked environment and look; threads past them go unwatched there. */
+const MAX_PAGES = 10;
+
+/** When linked environments' threads are read again; tests drive it by hand. */
+export const LinkedLookTicks = Context.Reference<Stream.Stream<void>>(
+  "t3/home/HomeWatcher/LinkedLookTicks",
+  { defaultValue: () => Stream.tick(Duration.seconds(15)) },
+);
+
+/** How long changes gather before Home is woken with all of them; tests gather none. */
+export const GatherDelay = Context.Reference<Duration.Duration>("t3/home/HomeWatcher/GatherDelay", {
+  defaultValue: () => Duration.millis(1_500),
+});
+
+export class HomeWatcher extends Context.Service<
+  HomeWatcher,
+  {
+    /** Watches until the scope closes. Does nothing while Home is off. */
+    readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+  }
+>()("t3/home/HomeWatcher") {}
+
+// Their toolkits route Home's calls through this module's services, so they are described here.
+const RemoteThreadListTool = Tool.make("t3_thread_list", {
+  parameters: OrchestratorMcpThreadListInput,
+  success: OrchestratorMcpThreadListResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+});
+const RemotePendingRequestTool = Tool.make("t3_pending_request", {
+  parameters: Schema.Struct({ action: Schema.Literal("list"), threadId: ThreadId }),
+  success: FleetRequestsListResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+});
+
+/** Events that can change what a thread shows Home. */
+const changesWatchedThread = (event: OrchestrationV2DomainEvent) => {
+  switch (event.type) {
+    case "thread.created":
+    case "thread.archived":
+    case "thread.unarchived":
+    case "thread.deleted":
+    case "thread.settled":
+    case "thread.unsettled":
+    case "thread.metadata-updated":
+    case "run.created":
+    case "run.updated":
+    case "runtime-request.updated":
+    case "subagent.updated":
+      return true;
+    default:
+      return false;
+  }
+};
+
+const sameWatches = (left: ReadonlyArray<HomeWatch>, right: ReadonlyArray<HomeWatch>) =>
+  left.length === right.length &&
+  left.every(
+    (watch, index) =>
+      watch.environmentId === right[index]!.environmentId &&
+      watch.threadId === right[index]!.threadId &&
+      watch.reason === right[index]!.reason,
+  );
+
+const watchesIn = (home: HomeSettings, environmentId: EnvironmentId) =>
+  home.watchAll || home.watches.some((watch) => watch.environmentId === environmentId);
+
+interface Watching {
+  readonly home: HomeSettings;
+  readonly homeThreadId: ThreadId;
+  /** Watches Home had when it was first seen on: those only set a baseline. */
+  readonly known: ReadonlySet<string>;
+}
+
+const make = Effect.gen(function* () {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const settings = yield* ServerSettings.ServerSettingsService;
+  const home = yield* HomeService.HomeService;
+  const forwarding = yield* PeerForwarding.PeerForwarding;
+  const links = yield* PeerLinks.PeerLinks;
+  const environment = yield* ServerEnvironment.ServerEnvironment;
+  const hereId = (yield* environment.getDescriptor).environmentId;
+  const linkedLookTicks = yield* LinkedLookTicks;
+  const gatherDelay = yield* GatherDelay;
+
+  // What each environment's watched threads showed last, and what each waiting thread there
+  // listed until it changes. Both are forgotten when Home is turned off.
+  const previous = new Map<EnvironmentId, ReadonlyMap<ThreadId, WatchedThreadState>>();
+  const listedRequests = new Map<string, { readonly updatedAt: string } & ListedRequests>();
+  let known: ReadonlySet<string> | undefined;
+
+  /** Home and its watches, or None while Home is off. */
+  const watching = Effect.gen(function* () {
+    const current = yield* settings.getSettings.pipe(
+      Effect.map((value) => value.home),
+      Effect.orElseSucceed(() => null),
+    );
+    if (current === null || current.threadId === null) {
+      previous.clear();
+      listedRequests.clear();
+      known = undefined;
+      return Option.none<Watching>();
+    }
+    known ??= new Set(
+      current.watches.map((watch) => homeWatchKey(watch.environmentId, watch.threadId)),
+    );
+    return Option.some<Watching>({ home: current, homeThreadId: current.threadId, known });
+  });
+
+  const diff = (
+    environmentId: EnvironmentId,
+    label: string | undefined,
+    looked: { readonly views: ReadonlyArray<WatchedThreadView>; readonly complete: boolean },
+    current: Watching,
+  ) => {
+    const { next, events } = diffWatchedThreads({
+      environmentId,
+      label,
+      previous: previous.get(environmentId) ?? new Map(),
+      ...looked,
+      home: current.home,
+      knownWatchKeys: current.known,
+    });
+    previous.set(environmentId, next);
+    return events;
+  };
+
+  const lookHere = Effect.fn("HomeWatcher.lookHere")(function* (current: Watching) {
+    if (!watchesIn(current.home, hereId)) {
+      previous.delete(hereId);
+      return [];
+    }
+    // A watched thread a settle or archive took out of this list has ended.
+    const snapshot = yield* threads.getShellSnapshot({ location: "active", unsettledOnly: true });
+    const { label } = yield* environment.getDescriptor;
+    return diff(hereId, label, { views: shellViews(snapshot.threads), complete: true }, current);
+  });
+
+  const listThere = Effect.fn("HomeWatcher.listThere")(function* (
+    scope: McpInvocationContext.McpThreadInvocationScope,
+    environmentId: EnvironmentId,
+  ) {
+    const items: Array<OrchestratorMcpThreadListItem> = [];
+    let cursor: number | null = 0;
+    for (let page = 0; cursor !== null && page < MAX_PAGES; page += 1) {
+      const listed: OrchestratorMcpThreadListResult = yield* forwarding.call(
+        scope,
+        RemoteThreadListTool,
+        environmentId,
+        { allProjects: true, settled: false, includeSubagents: true, limit: 100, cursor },
+      );
+      items.push(...listed.threads);
+      cursor = listed.nextCursor;
+    }
+    const requests = new Map<ThreadId, ListedRequests>();
+    const used = new Set<string>();
+    for (const item of items) {
+      if (item.status !== "waiting") continue;
+      const key = homeWatchKey(environmentId, item.threadId);
+      used.add(key);
+      const cached = listedRequests.get(key);
+      if (cached?.updatedAt === item.updatedAt) {
+        requests.set(item.threadId, cached);
+        continue;
+      }
+      const listed = yield* forwarding.call(scope, RemotePendingRequestTool, environmentId, {
+        action: "list",
+        threadId: item.threadId,
+      });
+      const entry = {
+        updatedAt: item.updatedAt,
+        questions: listed.requestIds,
+        approvals: listed.approvalRequestIds ?? [],
+      };
+      listedRequests.set(key, entry);
+      requests.set(item.threadId, entry);
+    }
+    const prefix = homeWatchKey(environmentId, "");
+    for (const key of listedRequests.keys()) {
+      if (key.startsWith(prefix) && !used.has(key)) listedRequests.delete(key);
+    }
+    return { views: listViews(items, requests), complete: cursor === null };
+  });
+
+  const lookThere = Effect.fn("HomeWatcher.lookThere")(function* (current: Watching) {
+    const named = (yield* links.enabled)
+      ? yield* links.names.pipe(Effect.orElseSucceed(() => []))
+      : [];
+    const watched = named.filter(
+      (link) => link.environmentId !== hereId && watchesIn(current.home, link.environmentId),
+    );
+    for (const environmentId of previous.keys()) {
+      if (environmentId !== hereId && !watched.some((link) => link.environmentId === environmentId))
+        previous.delete(environmentId);
+    }
+    if (watched.length === 0) return [];
+    const scope = yield* HomeRemoteRequests.homeCallScope(threads, hereId, current.homeThreadId);
+    if (scope === undefined) return [];
+    const events: Array<HomeWatchEvent> = [];
+    for (const link of watched) {
+      // An environment that does not answer proves nothing about its threads: they keep the
+      // state last seen until it answers again.
+      const looked = yield* listThere(scope, link.environmentId).pipe(
+        Effect.tapError((cause) =>
+          Effect.logDebug("Home could not read a linked environment's threads", {
+            environmentId: link.environmentId,
+            cause,
+          }),
+        ),
+        Effect.option,
+      );
+      if (Option.isSome(looked))
+        events.push(...diff(link.environmentId, link.label, looked.value, current));
+    }
+    return events;
+  });
+
+  const report = (events: ReadonlyArray<HomeWatchEvent>) =>
+    home.report({ events }).pipe(
+      Effect.retry({ schedule: Schedule.spaced(Duration.seconds(5)), times: 11 }),
+      Effect.tapError((cause) => Effect.logWarning("Home could not be woken", { cause })),
+      Effect.ignore,
+    );
+
+  return HomeWatcher.of({
+    start: Effect.fn("HomeWatcher.start")(function* () {
+      const wake = yield* Queue.sliding<void>(1);
+      let lookHereNext = true;
+      let lookThereNext = true;
+      const ask = (here: boolean, there: boolean) =>
+        Effect.suspend(() => {
+          lookHereNext ||= here;
+          lookThereNext ||= there;
+          return Queue.offer(wake, undefined);
+        }).pipe(Effect.asVoid);
+      yield* threads.streamDomainEvents.pipe(
+        Stream.filter(changesWatchedThread),
+        Stream.runForEach(() => ask(true, false)),
+        Effect.ignoreCause({ log: true }),
+        Effect.forkScoped,
+      );
+      // A new watch, a fresh start or Home turned on looks again everywhere.
+      yield* settings.streamChanges.pipe(
+        Stream.map((current) => current.home),
+        Stream.changesWith(
+          (left, right) =>
+            left.threadId === right.threadId &&
+            left.watchAll === right.watchAll &&
+            sameWatches(left.watches, right.watches),
+        ),
+        Stream.runForEach(() => ask(true, true)),
+        Effect.ignoreCause({ log: true }),
+        Effect.forkScoped,
+      );
+      yield* linkedLookTicks.pipe(
+        Stream.runForEach(() => ask(false, true)),
+        Effect.ignoreCause({ log: true }),
+        Effect.forkScoped,
+      );
+      yield* ask(true, false);
+      yield* Effect.gen(function* () {
+        yield* Queue.take(wake);
+        // Changes keep arriving while a run moves; they wait a moment and go together.
+        if (Duration.isGreaterThan(gatherDelay, Duration.zero)) yield* Effect.sleep(gatherDelay);
+        yield* Queue.clear(wake);
+        const here = lookHereNext;
+        const there = lookThereNext;
+        lookHereNext = false;
+        lookThereNext = false;
+        const current = yield* watching;
+        if (Option.isNone(current)) return;
+        const events = [
+          ...(here ? yield* lookHere(current.value) : []),
+          ...(there ? yield* lookThere(current.value) : []),
+        ];
+        if (events.length > 0) yield* report(events);
+      }).pipe(
+        Effect.catchCause((cause) => Effect.logWarning("Home's watch missed a look", { cause })),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+    }),
+  });
+});
+
+export const layer = Layer.effect(HomeWatcher, make);

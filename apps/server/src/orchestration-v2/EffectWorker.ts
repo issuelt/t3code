@@ -1,4 +1,4 @@
-import { CommandId, OrchestratorMcpFailure, type RunId } from "@t3tools/contracts";
+import { CommandId, type RunId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -19,7 +19,6 @@ import {
   orchestrationEffectClaimsTotal,
   orchestrationEffectQueueWait,
 } from "../observability/Metrics.ts";
-import * as FleetBroker from "../home/FleetBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
@@ -111,7 +110,6 @@ export const layerExecutor: Layer.Layer<
   | ProjectionStore.ProjectionStoreV2
   | ProjectionMaintenance.ProjectionMaintenanceV2
   | ServerSettings.ServerSettingsService
-  | FleetBroker.FleetBroker
   | ServerEnvironment.ServerEnvironmentIdentity
 > = Layer.effect(
   OrchestrationEffectExecutorV2,
@@ -129,7 +127,6 @@ export const layerExecutor: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
-    const broker = yield* FleetBroker.FleetBroker;
     const environmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
       .getEnvironmentId;
     const startRun = (
@@ -190,14 +187,9 @@ export const layerExecutor: Layer.Layer<
               if (restart === "continued") return;
               if (restart === "pending")
                 return yield* new CoordinationResultDeferred({ sourceRunId: request.sourceRunId });
-              if (request.requester.environmentId === environmentId) {
-                yield* threads.deliverCoordinationResult(input, actor);
-              } else {
-                yield* broker.invoke(request.requester.environmentId, {
-                  actor,
-                  request: { op: "threads.deliver-result", input },
-                });
-              }
+              // A requester on another environment follows its request's run from its own side.
+              if (request.requester.environmentId !== environmentId) return;
+              yield* threads.deliverCoordinationResult(input, actor);
             }).pipe(
               Effect.mapError(
                 (cause) =>
@@ -850,7 +842,6 @@ export class OrchestrationEffectWorkerError extends Schema.TaggedError<Orchestra
 ) {}
 
 const isOrchestrationEffectWorkerError = Schema.is(OrchestrationEffectWorkerError);
-const isMcpFailure = Schema.is(OrchestratorMcpFailure);
 
 // Only the claiming worker settles its row, and a running row blocks every later effect on its
 // thread until the server restarts. onError masks interruption, so retries must restore it.
@@ -1069,18 +1060,16 @@ export const layerWithOptions = (
             error,
           });
           const failure = Cause.findErrorOption(exit.cause);
-          const unavailableResult =
+          const deferredResult =
             effect.request.type === "coordination.result" &&
             Option.isSome(failure) &&
-            ((isMcpFailure(failure.value.cause) &&
-              failure.value.cause.code === "environment_unavailable") ||
-              isCoordinationResultDeferred(failure.value.cause));
+            isCoordinationResultDeferred(failure.value.cause);
           const updated = nonRetryable
             ? yield* outbox
                 .succeed({ effectId: effect.id, workerId })
                 .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
             : effect.attemptCount >= maxAttempts &&
-                !unavailableResult &&
+                !deferredResult &&
                 (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause))
               ? yield* outbox
                   .fail({ effectId: effect.id, workerId, error })

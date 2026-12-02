@@ -1,5 +1,4 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import * as FleetBroker from "../../home/FleetBroker.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
@@ -603,7 +602,6 @@ export function layerWithRegistry<Error>(
         )
       : Layer.empty;
   const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
-    Layer.provide(FleetBroker.layer),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
         getEnvironmentId: Effect.succeed(EnvironmentId.make("replay")),

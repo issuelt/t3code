@@ -2,8 +2,6 @@ import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   RunId,
-  type HomeWatchEvent,
-  OrchestratorMcpFailure,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -13,19 +11,16 @@ import {
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as TestClock from "effect/testing/TestClock";
-import * as Fiber from "effect/Fiber";
-import * as Deferred from "effect/Deferred";
 import * as Layer from "effect/Layer";
 
-import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as HomeWorkspace from "./HomeWorkspace.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as HomeRemoteRequests from "./HomeRemoteRequests.ts";
 import * as HomeService from "./HomeService.ts";
-import * as FleetBroker from "./FleetBroker.ts";
+import type { HomeWatchEvent } from "./homeWatch.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 
 const environmentId = EnvironmentId.make("hub");
@@ -33,7 +28,10 @@ const homeProjectId = ProjectId.make("home-project");
 const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" };
 
 const makeHome = (
-  options: { readonly invoke?: FleetBroker.FleetBroker["Service"]["invoke"] } = {},
+  options: {
+    /** Runs in linked environments whose replies Home follows for its requests. */
+    readonly answering?: ReadonlyArray<RunId>;
+  } = {},
 ) => {
   // Sends to fail before one succeeds, to model a Home that cannot be woken yet.
   const sendFailures = { remaining: 0 };
@@ -43,8 +41,11 @@ const makeHome = (
   // Threads with a running turn, to model a Home that is busy when it is replaced.
   const running = new Set<string>();
   // Messages in Home's thread, by the thread that sent each one.
-  const homeMessages: Array<{ readonly senderThreadId?: ThreadId; readonly createdAt: string }> =
-    [];
+  const homeMessages: Array<{
+    readonly senderThreadId?: ThreadId;
+    readonly linkedSender?: { environmentId: EnvironmentId; threadId: ThreadId; title: string };
+    readonly createdAt: string;
+  }> = [];
   const recordsFailure = { failing: false };
   const shell = (threadId: ThreadId) =>
     ({
@@ -60,20 +61,13 @@ const makeHome = (
     Layer.provideMerge(
       Layer.mergeAll(
         NodeCrypto.layer,
-        Layer.mock(FleetBroker.FleetBroker)({
-          invoke:
-            options.invoke ??
-            (() =>
-              Effect.fail(
-                new OrchestratorMcpFailure({ code: "environment_unavailable", message: "Offline" }),
-              )),
+        Layer.mock(HomeRemoteRequests.HomeRemoteRequests)({
+          answers: (_environmentId, _threadId, runId) =>
+            Effect.succeed(options.answering?.includes(runId) === true),
         }),
         Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(environmentId),
         }),
-        Layer.succeed(ServerConfig.ServerConfig, {
-          mode: "desktop",
-        } as ServerConfig.ServerConfig["Service"]),
         ServerSettings.layerTest(),
         Layer.mock(HomeWorkspace.HomeWorkspace)({
           root: "/home",
@@ -354,45 +348,24 @@ it.effect(
   },
 );
 
-it.effect("a stalled environment does not hold Home's lock while a report classifies it", () => {
-  const asked = Deferred.makeUnsafe<void>();
-  const { layer, sent } = makeHome({
-    invoke: () => Deferred.succeed(asked, undefined).pipe(Effect.andThen(Effect.never)),
-  });
+it.effect("reports a linked environment's completion unless it answers Home's request", () => {
+  const { layer, sent } = makeHome({ answering: [RunId.make("answer")] });
   return Effect.gen(function* () {
     const home = yield* HomeService.HomeService;
     const enabled = yield* home.enable({ modelSelection });
     yield* home.updateWatches(enabled.threadId, (settings) => ({ ...settings, watchAll: true }));
-    const report = yield* home
-      .report({
-        events: [
-          { ...event("stalled", "completed"), environmentId: EnvironmentId.make("stalled") },
-        ],
-      })
-      .pipe(Effect.forkChild);
-    yield* Deferred.await(asked);
-    yield* home.disable;
-    yield* TestClock.adjust("10 seconds");
-    yield* Fiber.join(report);
-    expect(sent).toHaveLength(0);
-  }).pipe(Effect.provide(layer));
-});
-
-it.effect("delivers healthy blockers and unresolved remote completions in the same report", () => {
-  const { layer, sent } = makeHome();
-  return Effect.gen(function* () {
-    const home = yield* HomeService.HomeService;
-    const enabled = yield* home.enable({ modelSelection });
-    yield* home.updateWatches(enabled.threadId, (settings) => ({ ...settings, watchAll: true }));
+    const studio = EnvironmentId.make("studio");
     yield* home.report({
       events: [
-        { ...event("offline", "completed"), environmentId: EnvironmentId.make("offline") },
+        { ...event("job", "completed"), environmentId: studio, runId: RunId.make("job") },
+        { ...event("answer", "completed"), environmentId: studio, runId: RunId.make("answer") },
         event("blocker", "question"),
         event("approval", "approval"),
       ],
     });
     expect(sent).toHaveLength(1);
-    for (const id of ["offline", "blocker", "approval"])
+    expect(sent[0]?.text).not.toContain("Thread answer");
+    for (const id of ["job", "blocker", "approval"])
       expect(sent[0]?.text).toContain(`Thread ${id}`);
   }).pipe(Effect.provide(layer));
 });
@@ -411,6 +384,29 @@ it.effect("skips a completion when the thread already messaged Home during that 
       events: [{ ...event("reported", "completed"), runStartedAt: "2026-11-07T10:00:00.000Z" }],
     });
     expect(sent).toHaveLength(0);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("skips a linked thread's completion when it messaged Home over its link", () => {
+  const { layer, sent, homeMessages } = makeHome();
+  return Effect.gen(function* () {
+    const home = yield* HomeService.HomeService;
+    const enabled = yield* home.enable({ modelSelection });
+    yield* home.updateWatches(enabled.threadId, (settings) => ({ ...settings, watchAll: true }));
+    const studio = EnvironmentId.make("studio");
+    homeMessages.push({
+      linkedSender: { environmentId: studio, threadId: ThreadId.make("reported"), title: "Fix" },
+      createdAt: "2026-11-07T10:05:00.000Z",
+    });
+    const finished = {
+      ...event("reported", "completed"),
+      runStartedAt: "2026-11-07T10:00:00.000Z",
+    };
+    // The same thread id here sent nothing, so its completion is still news.
+    yield* home.report({ events: [{ ...finished, environmentId: studio }, finished] });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text.match(/Thread reported/g)).toHaveLength(1);
+    expect(sent[0]?.text).toContain(`environmentId ${environmentId}`);
   }).pipe(Effect.provide(layer));
 });
 

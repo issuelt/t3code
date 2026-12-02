@@ -735,7 +735,7 @@ it("still relays the final answer when tool work followed the send to the reques
 });
 
 it.effect(
-  "registers fleet requests with their caller and scopes retry keys to concurrent callers",
+  "records a request from Home here, labels one from a linked Home, and scopes retry keys",
   () => {
     const { layer, sent } = setup();
     return Effect.gen(function* () {
@@ -744,17 +744,25 @@ it.effect(
         op: "threads.send",
         input: { threadId, message: "Which dependency is pinned?", clientRequestId: "question" },
       } as const;
-      yield* fleet.execute({ actor, request });
-      yield* fleet.execute({ actor, request });
+      const here = { ...actor, environmentId: EnvironmentId.make("studio") };
+      yield* fleet.execute({ actor: here, request });
+      yield* fleet.execute({ actor: here, request });
+      // Home on a linked environment follows its request's run from there.
       const other = { environmentId: EnvironmentId.make("remote"), threadId: actor.threadId };
-      yield* fleet.execute({ actor: other, request });
+      yield* fleet.execute({ actor: { ...other, title: "Home on the desk" }, request });
       expect(sent[0]).toMatchObject({
-        coordination: { kind: "request", requester: actor },
+        senderThreadId: here.threadId,
+        coordination: { kind: "request", requester: here },
         mode: "queue",
       });
       expect(sent[1]?.commandId).toBe(sent[0]?.commandId);
       expect(sent[2]?.commandId).not.toBe(sent[0]?.commandId);
-      expect(sent[2]?.coordination).toEqual({ kind: "request", requester: other });
+      expect(sent[2]).toMatchObject({
+        linkedSender: { ...other, title: "Home on the desk" },
+        mode: "queue",
+      });
+      expect(sent[2]?.coordination).toBeUndefined();
+      expect(sent[2]?.senderThreadId).toBeUndefined();
       // A report to Home is delivered at once and expects no returned answer.
       yield* fleet.execute({
         actor: other,

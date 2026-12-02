@@ -1073,7 +1073,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: "Home",
     to: "/settings/home",
     searchTerms: ["agent all projects machines fleet questions approvals instructions agents.md"],
-    desktopOnly: true,
     localEnvironmentOnly: true,
   },
   {

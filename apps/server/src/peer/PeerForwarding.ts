@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  isHomeThreadId,
   OrchestratorMcpFailure,
   type OrchestratorMcpEnvironmentLinksResult,
   OrchestratorMcpThreadInterruptInput,
@@ -26,7 +27,7 @@ import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { readCaller, unavailable } from "../mcp/threadAccess.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import * as FleetBroker from "../home/FleetBroker.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 
@@ -115,10 +116,10 @@ export const readNewestOrRetry = Effect.fn("PeerForwarding.readNewestOrRetry")(f
 
 const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
-  const desktop = yield* Effect.serviceOption(FleetBroker.FleetBroker);
   const links = yield* PeerLinks.PeerLinks;
   const crypto = yield* Digest.Digest;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const settings = yield* ServerSettings.ServerSettingsService;
 
   /**
    * The caller's own limits and thread, which travel with every forwarded call: the peer sees only the
@@ -176,6 +177,20 @@ const make = Effect.gen(function* () {
     params: unknown,
   ) {
     const { caller, limits } = yield* forwardingCaller(scope);
+    // A linked environment answers a full-access link from a Home thread as Home, so only the
+    // current Home may send as one; a thread a fresh start replaced has lost that reach.
+    if (caller !== undefined && isHomeThreadId(caller.id)) {
+      const home = yield* settings.getSettings.pipe(
+        Effect.map((current) => current.home.threadId),
+        Effect.mapError(unavailable),
+      );
+      if (home !== caller.id) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "This thread is no longer Home, so it cannot act in another environment.",
+        });
+      }
+    }
     const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
       params,
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
@@ -190,30 +205,6 @@ const make = Effect.gen(function* () {
     }
     if (typeof args.clientRequestId === "string") {
       args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
-    }
-    // A stored peer link retains its own grant, expiry, and revocation behavior.
-    if (
-      Option.isNone(yield* links.get(environmentId).pipe(Effect.mapError(unavailable))) &&
-      Option.isSome(desktop)
-    ) {
-      const reach = yield* desktop.value.reach;
-      if (
-        reach.mcpRelay &&
-        reach.environments.some((entry) => entry.environmentId === environmentId)
-      ) {
-        const result = yield* desktop.value.invoke(environmentId, {
-          mcp: {
-            tool: toolName,
-            arguments: args,
-            namespace: `${scope.environmentId}:${scope.requestNamespace}`,
-            readOnly: scope.client?.access === "read-only",
-            ...limits,
-          },
-        });
-        return yield* Schema.decodeUnknownEffect(success as Schema.Decoder<A>)(result).pipe(
-          Effect.mapError(unavailable),
-        );
-      }
     }
     // So a message sent there names the thread that sent it, even to a client that cannot reach here.
     const sender =
@@ -315,39 +306,23 @@ const make = Effect.gen(function* () {
    * empty list reads as a dead end and agents go looking elsewhere.
    */
   const NOT_LISTED =
-    "Not listed: no peer link or desktop connection is available. For a new connection, call t3_environment_link with a hint from the user's words.";
+    "Not listed: not linked yet. Call t3_environment_link with a hint from the user's words.";
 
   const listLinks: PeerForwarding["Service"]["links"] = Effect.fn("PeerForwarding.listLinks")(
     function* (scope) {
       yield* forwardingCaller(scope);
       yield* requireEnabled;
       const listed = yield* links.list.pipe(Effect.mapError(linkStorageFailure));
-      const reach = Option.isSome(desktop) ? yield* desktop.value.reach : undefined;
-      const peerIds = new Set(listed.map((entry) => entry.environmentId));
-      const connected = (reach?.mcpRelay ? reach.environments : [])
-        .filter((entry) => !peerIds.has(entry.environmentId))
-        .map((entry) => ({
-          environmentId: entry.environmentId,
-          label: entry.label,
-          status: entry.connected ? ("reachable" as const) : ("unreachable" as const),
-          access: null,
-          expiresAt: null,
-          source: "desktop" as const,
-          lastError: null,
-        }));
       return {
         environmentId: scope.environmentId,
-        links: [
-          ...connected,
-          ...listed.map((link) => ({
-            environmentId: link.environmentId,
-            label: link.label,
-            status: link.status,
-            access: link.access,
-            expiresAt: DateTime.formatIso(link.expiresAt),
-            lastError: link.lastError,
-          })),
-        ],
+        links: listed.map((link) => ({
+          environmentId: link.environmentId,
+          label: link.label,
+          status: link.status,
+          access: link.access,
+          expiresAt: DateTime.formatIso(link.expiresAt),
+          lastError: link.lastError,
+        })),
         notListed: NOT_LISTED,
       };
     },

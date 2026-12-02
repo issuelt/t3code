@@ -221,9 +221,6 @@ import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
-import * as FleetBroker from "./home/FleetBroker.ts";
-import * as DesktopMcpRelay from "./mcp/DesktopMcpRelay.ts";
-import * as FleetService from "./home/FleetService.ts";
 import * as HomeService from "./home/HomeService.ts";
 import * as HomeWorkspace from "./home/HomeWorkspace.ts";
 import * as DeviceService from "./device/DeviceService.ts";
@@ -1520,9 +1517,6 @@ export const layerWsRpc = (
       const threadSearch = yield* ThreadSearch.ThreadSearch;
       const home = yield* HomeService.HomeService;
       const homeWorkspace = yield* HomeWorkspace.HomeWorkspace;
-      const fleet = yield* FleetService.FleetService;
-      const desktopMcp = yield* DesktopMcpRelay.DesktopMcpRelay;
-      const fleetBroker = yield* FleetBroker.FleetBroker;
 
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
@@ -2045,7 +2039,7 @@ export const layerWsRpc = (
             onSome: (root) => ({ scratchWorkspaceRoot: root }),
           }),
           newProjectsRoot: managedFolders.namedProjectsRoot,
-          ...(home.available ? { homeWorkspaceRoot: homeWorkspace.root } : {}),
+          homeWorkspaceRoot: homeWorkspace.root,
           ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
           serverTime: DateTime.formatIso(yield* DateTime.now),
         };
@@ -3664,11 +3658,6 @@ export const layerWsRpc = (
         [WS_METHODS.homeEnable]: (input) => home.enable(input),
         [WS_METHODS.homeDisable]: (_input) => home.disable,
         [WS_METHODS.homeStartFresh]: (input) => home.startFresh(input),
-        [WS_METHODS.fleetInvoke]: (input) =>
-          "mcp" in input ? desktopMcp.invoke(input, currentSession) : fleet.execute(input),
-        [WS_METHODS.fleetConnect]: (input) => Stream.unwrap(fleetBroker.connect(input)),
-        [WS_METHODS.fleetRespond]: (input) => fleetBroker.respond(input),
-        [WS_METHODS.fleetReportWatchEvents]: (input) => home.report(input),
         [WS_METHODS.deviceEasAccount]: (input) => deviceService.easAccount(input),
         [WS_METHODS.deviceSimlockIdentity]: (input) => deviceService.simlockIdentity(input),
         [WS_METHODS.deviceList]: (input) =>
@@ -4014,11 +4003,8 @@ export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
     const homeLayer = Layer.mergeAll(
-      Layer.succeed(DesktopMcpRelay.DesktopMcpRelay, yield* DesktopMcpRelay.DesktopMcpRelay),
       Layer.succeed(HomeWorkspace.HomeWorkspace, yield* HomeWorkspace.HomeWorkspace),
       Layer.succeed(HomeService.HomeService, yield* HomeService.HomeService),
-      Layer.succeed(FleetService.FleetService, yield* FleetService.FleetService),
-      Layer.succeed(FleetBroker.FleetBroker, yield* FleetBroker.FleetBroker),
     );
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;

@@ -6,7 +6,7 @@ import {
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 
-import { liveShellEnvironmentIdsAtom } from "./home";
+import { liveShellEnvironmentIdsAtom } from "./shell";
 import { environmentThreadShells } from "./threads";
 
 function sameBoard(left: ReadonlyArray<FleetJobGroup>, right: ReadonlyArray<FleetJobGroup>) {

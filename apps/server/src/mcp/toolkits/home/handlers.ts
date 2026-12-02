@@ -3,7 +3,6 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
-import * as FleetBroker from "../../../home/FleetBroker.ts";
 import * as HomeService from "../../../home/HomeService.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -23,43 +22,18 @@ export const layer = McpToolAccess.toLayer(HomeToolkit, {
         connected: true,
         current: true,
       };
-      if (!(yield* callerIsHome())) {
-        return {
-          currentEnvironmentId: scope.environmentId,
-          relayConnected: false,
-          environments: [current],
-        };
-      }
-      const reach = yield* (yield* FleetBroker.FleetBroker).reach;
-      const desktop = reach.environments.filter(
-        (candidate) => candidate.environmentId !== scope.environmentId,
-      );
-      // Home's thread tools also reach these through their peer links.
       const peerLinks = yield* Effect.serviceOption(PeerLinks.PeerLinks);
-      // With linked environments off, every peer call is refused, so none is listed.
+      // With linked environments off, every call there is refused, so none is listed.
       const linked =
-        Option.isNone(peerLinks) || !(yield* peerLinks.value.enabled)
+        !(yield* callerIsHome()) || Option.isNone(peerLinks) || !(yield* peerLinks.value.enabled)
           ? []
           : yield* peerLinks.value.list.pipe(Effect.orElseSucceed(() => []));
       return {
         currentEnvironmentId: scope.environmentId,
-        relayConnected: reach.hostConnected,
         environments: [
           current,
-          ...desktop.map((candidate) => {
-            const link = linked.find((entry) => entry.environmentId === candidate.environmentId);
-            return {
-              ...candidate,
-              connected: candidate.connected || link?.status === "reachable",
-              current: false,
-            };
-          }),
           ...linked
-            .filter(
-              (link) =>
-                link.environmentId !== scope.environmentId &&
-                !desktop.some((candidate) => candidate.environmentId === link.environmentId),
-            )
+            .filter((link) => link.environmentId !== scope.environmentId)
             .map((link) => ({
               environmentId: link.environmentId,
               label: link.label,

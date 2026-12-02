@@ -1,7 +1,8 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { isHomeThreadId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import * as HomeRemoteRequests from "../../../home/HomeRemoteRequests.ts";
 import { callerIsHome, routeHome } from "../../homeRouting.ts";
 import { OrchestratorToolkit } from "./tools.ts";
 
@@ -21,15 +22,7 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      const local = yield* service.capabilities(scope, input);
-      if (input.environmentId === undefined || input.environmentId === scope.environmentId) {
-        return local;
-      }
-      const remote = yield* routeHome(input.environmentId, "capabilities", input);
-      return Option.match(remote, {
-        onNone: () => local,
-        onSome: ({ providers }) => ({ ...local, providers }),
-      });
+      return yield* service.capabilities(scope, input);
     }),
   ),
   delegate_task: McpToolAccess.actsAsCaller((input) =>
@@ -178,7 +171,7 @@ const handlers = {
   ),
   t3_thread_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
-      const routed = yield* routeHome(input.environmentId, "threads.list", input);
+      const routed = yield* routeHome("threads.list", input);
       if (Option.isSome(routed)) return routed.value;
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -188,14 +181,12 @@ const handlers = {
   t3_thread_read: McpToolAccess.reads((rawInput) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
-      // "This thread" exists only here, so resolve it before Home routes the read.
-      const local =
-        rawInput.environmentId === undefined || rawInput.environmentId === scope.environmentId;
+      // "This thread" is named here, since Home's read goes by id.
       const input =
-        rawInput.threadId === undefined && local && scope.thread !== undefined
+        rawInput.threadId === undefined && scope.thread !== undefined
           ? { ...rawInput, threadId: scope.thread.threadId }
           : rawInput;
-      const routed = yield* routeHome(input.environmentId, "threads.read", input);
+      const routed = yield* routeHome("threads.read", input);
       if (Option.isSome(routed)) return routed.value;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       return yield* service.readThread(scope, input);
@@ -208,7 +199,7 @@ const handlers = {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const threadId = input.threadId ?? scope.thread?.threadId;
         if (input.action === "rename" && input.title !== undefined && threadId !== undefined) {
-          const routed = yield* routeHome(input.environmentId, "threads.rename", {
+          const routed = yield* routeHome("threads.rename", {
             threadId,
             title: input.title,
             ...(input.clientRequestId === undefined
@@ -216,14 +207,6 @@ const handlers = {
               : { clientRequestId: input.clientRequestId }),
           });
           if (Option.isSome(routed)) return routed.value;
-        } else if (
-          input.environmentId !== undefined &&
-          input.environmentId !== scope.environmentId
-        ) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "Only renaming a named thread works in another environment.",
-          });
         }
         const service = yield* ThreadMetadataMcpService.ThreadMetadataMcpService;
         return yield* service.update(scope, input);
@@ -234,17 +217,31 @@ const handlers = {
       (input) => [input.threadId],
       (input) =>
         Effect.gen(function* () {
-          const routed = yield* routeHome(input.environmentId, "threads.send", input);
+          const routed = yield* routeHome("threads.send", input);
           if (Option.isSome(routed)) return routed.value;
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           return yield* service.sendToThread(scope, input);
         }),
     ),
-    // There the thread's parent is here, so only this side can make a follow-up a task.
     (input, environmentId, sent) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
+        // Home's request there answers back here: the other side cannot reach this one.
+        if (scope.thread !== undefined && (yield* callerIsHome())) {
+          if (input.replyToMessageId === undefined && !isHomeThreadId(input.threadId)) {
+            const requests = yield* HomeRemoteRequests.HomeRemoteRequests;
+            yield* requests.track({
+              requesterThreadId: scope.thread.threadId,
+              environmentId,
+              threadId: sent.threadId,
+              messageId: sent.messageId,
+              runId: sent.runId,
+            });
+          }
+          return sent;
+        }
+        // There the thread's parent is here, so only this side can make a follow-up a task.
         const remote = yield* RemoteDelegation.RemoteDelegation;
         return yield* remote.followUp(scope, environmentId, input, sent);
       }),
@@ -252,26 +249,6 @@ const handlers = {
   t3_thread_wait: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
-      if (
-        input.environmentId !== undefined &&
-        input.environmentId !== scope.environmentId &&
-        (yield* callerIsHome())
-      ) {
-        let remaining = Math.min(60 * 60_000, Math.max(1, input.timeoutMs ?? 10 * 60_000));
-        let runId = input.runId;
-        while (true) {
-          const timeoutMs = Math.min(remaining, 50_000);
-          const routed = yield* routeHome(input.environmentId, "threads.wait", {
-            ...input,
-            runId,
-            timeoutMs,
-          });
-          if (Option.isNone(routed)) break;
-          remaining -= timeoutMs;
-          if (!routed.value.timedOut || remaining <= 0) return routed.value;
-          runId = routed.value.runId ?? undefined;
-        }
-      }
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       return yield* service.waitForThread(scope, input);
     }),
@@ -347,7 +324,7 @@ const handlers = {
     (input) => [input.threadId],
     (input) =>
       Effect.gen(function* () {
-        const routed = yield* routeHome(input.environmentId, "threads.interrupt", input);
+        const routed = yield* routeHome("threads.interrupt", input);
         if (Option.isSome(routed)) return routed.value;
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;

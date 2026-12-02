@@ -21,10 +21,9 @@ const shared = {
 const EnvironmentListTool = Tool.make("t3_environment_list", {
   ...shared,
   description:
-    "List the environments this thread can act in. Other threads see only their own environment. Home sees every environment the user's desktop app is connected to; relayConnected is false when no desktop window is open to relay calls to them.",
+    "List the environments this thread can act in. Other threads see only their own environment. Home also sees every environment linked to this one, and acts there as Home only through a full-access link. To reach a machine not listed, call t3_environment_link with a hint from the user's words.",
   success: Schema.Struct({
     currentEnvironmentId: EnvironmentId,
-    relayConnected: Schema.Boolean,
     environments: Schema.Array(
       Schema.Struct({
         environmentId: EnvironmentId,

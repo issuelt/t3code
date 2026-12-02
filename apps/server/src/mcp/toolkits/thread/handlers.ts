@@ -1,6 +1,5 @@
 import {
   type CommandId,
-  type EnvironmentId,
   type RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
@@ -119,14 +118,10 @@ const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A,
 
 /** Home's thread when it names none in its own environment; another environment needs one. */
 const defaultThreadId = Effect.fn("mcp.defaultThreadId")(function* (input: {
-  readonly environmentId?: EnvironmentId | undefined;
   readonly threadId?: ThreadId | undefined;
 }) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
-  if (input.threadId !== undefined) return input.threadId;
-  return input.environmentId === undefined || input.environmentId === scope.environmentId
-    ? scope.thread?.threadId
-    : undefined;
+  return input.threadId ?? scope.thread?.threadId;
 });
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
@@ -163,9 +158,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       };
     }),
   ),
-  t3_thread_search: McpToolAccess.reads(({ environmentId, ...input }) =>
+  t3_thread_search: McpToolAccess.reads(({ environmentId: _here, ...input }) =>
     Effect.gen(function* () {
-      const routed = yield* routeHome(environmentId, "threads.search", input);
+      const routed = yield* routeHome("threads.search", input);
       if (Option.isSome(routed)) return routed.value;
       const { caller, scope } = yield* readCaller();
       // Like the other project tools, an omitted project means the caller's own; a client
@@ -283,10 +278,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const threadId = yield* defaultThreadId(input);
         if (input.action === "list") {
-          const routed = yield* routeHome(input.environmentId, "requests.list", {
-            environmentId: input.environmentId,
-            threadId,
-          });
+          const routed = yield* routeHome("requests.list", { threadId });
           if (Option.isSome(routed)) return routed.value;
           const { projection } = yield* readThread(input.threadId, ["runtimeRequests"]);
           return {
@@ -296,11 +288,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           };
         }
         const requestId = yield* required(input.requestId, "requestId");
-        const routed = yield* routeHome(input.environmentId, "requests.read", {
-          environmentId: input.environmentId,
-          threadId,
-          requestId,
-        });
+        const routed = yield* routeHome("requests.read", { threadId, requestId });
         if (Option.isSome(routed)) return routed.value;
         const { item } = yield* readQuestion({ threadId: input.threadId, requestId });
         return { requestId, kind: "question" as const, questions: item.questions };
@@ -309,8 +297,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     writesThread((input) =>
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
-        const routed = yield* routeHome(input.environmentId, "requests.respond", {
-          environmentId: input.environmentId,
+        const routed = yield* routeHome("requests.respond", {
           threadId: yield* defaultThreadId(input),
           requestId,
           answers: input.answers,
@@ -456,7 +443,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_thread_organize: writesThread((input) =>
     Effect.gen(function* () {
-      const routed = yield* routeHome(input.environmentId, "threads.organize", {
+      const routed = yield* routeHome("threads.organize", {
         ...input,
         threadId: yield* defaultThreadId(input),
       });

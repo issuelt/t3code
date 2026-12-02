@@ -1,13 +1,13 @@
 # Home
 
-Home is one agent thread per desktop install that acts with the user's reach
-across every project and connected environment. User guide:
-[Home](../user/home.md).
+Home is one agent thread per server that acts with the user's reach across every
+project here and every linked environment. User guide: [Home](../user/home.md).
 
 ## Where it runs and who may act
 
-- Home runs on the desktop's local server, the hub. Only a server with
-  `mode: "desktop"` offers it (`ServerConfig.homeWorkspaceRoot` is present).
+- Home runs on any server, the hub: the desktop app's own, or `t3 serve`. It
+  needs no client connected, so it keeps working headless and with every window
+  closed.
 - Its state lives in `ServerSettings.home` so every client gets it with the
   settings stream. Clients cannot patch it: the WebSocket settings update drops
   `home`, and only the Home RPCs and Home's own tools write it.
@@ -18,9 +18,10 @@ across every project and connected environment. User guide:
   check the grant again right before they act. No credential carries it.
 - Home threads are always full-access. The MCP mode check stops a caller from
   acting on a thread broader than itself, and approvals need the widest mode.
-  Every change Home makes, local or relayed, is checked on the hub with
-  `readHomeChangeCaller`: a live Home run in full-access/default mode. A user
-  who switches Home to plan mode makes it read-only everywhere.
+  Every change Home makes is checked with `readHomeChangeCaller` where it acts:
+  a live Home run in full-access/default mode here, and Home's modes as its
+  link carries them elsewhere. A user who switches Home to plan mode makes it
+  read-only everywhere.
 - Home never launches into its own folder. That folder's AGENTS.md tells the
   agent it is Home, so Home must name a project or pass `scratch:true`.
 - Home thread ids start with `home:` so any client can label Home's messages
@@ -53,25 +54,27 @@ unchanged.
 
 ## Reaching other environments
 
-Every server runs `FleetService`, which executes a fixed set of operations with
-the user's reach: no calling-project limit, no deletes. Home's tools call it in
-process for the hub, and through `fleet.invoke` everywhere else.
+Home reaches another environment the way any agent does: its tool call names an
+`environmentId` and goes over that environment's peer link
+([05_remote.md](05_remote.md#peer-links)). No client relays it, so Home works
+with no window open, and only linked environments are in reach.
 
-The hub cannot call other servers itself. The credentials it would need live in
-the desktop renderer: T3 Connect tokens are bound to a non-extractable renderer
-key, SSH sessions mint per connect, and desktop sessions lack `access:write` to
-mint narrower ones. So the renderer relays: it registers on each connected
-server with `fleet.connect` and its current list of environments, runs each
-request its source may make with `fleet.invoke` over its existing connection,
-and answers with `fleet.respond` (`home/FleetBroker.ts`). The newest
-registration wins.
+The other environment answers Home as Home, with the user's reach there through
+`FleetService` (`mcp/homeRouting.ts`), when the call comes over a link paired
+with full access and names a Home thread as its sender (`T3-Sender-Thread`).
+That is no wider than the link already is: a full-access link runs as that
+environment's user. The sender is only a claim the linking side makes, so that
+side sends a Home thread only for its current Home (`PeerForwarding`); a thread a
+fresh start replaced cannot act elsewhere at all. Over a narrower link Home is an
+ordinary linked agent, fenced by the link's origin.
 
-Remote request results use the same relay to return to their requesting
-environment, so `fleet.connect` is open on every server, not only the desktop's.
-A server without Home sends only `threads.deliver-result`, and the renderer
-relays nothing else from it (`components/home/homeRelay.ts`). The requester
-accepts a return only when it matches its durable outgoing request by responder
-environment, responder thread, and destination.
+A link reaches only one way, so the environment that ran Home's request cannot
+hand the answer back. Home's side follows the request instead
+(`home/HomeRemoteRequests.ts`): after a send there, the hub records the request
+and the run it started or joined, waits on that run over the link, and delivers
+the run's last reply into Home's thread as a coordination result, as a request
+here is answered. The record survives a restart. The other environment labels
+the message with Home's link and records no request of its own.
 
 A message an agent sends to Home is a report, never a request. Home registers no
 return for it, and it arrives with `mode: "auto"` so it steers Home's running
@@ -85,41 +88,34 @@ in once the turn's provider turn runs; if the turn ends first, it starts the nex
 Clients keep these runs out of the composer's queue (`isHomeDeliveredMessage`), so a
 report never offers Edit, Steer, or Send now, and never renders as the user's bubble.
 
-Consequences:
-
-- Home reaches other environments only while a desktop renderer is alive. On
-  macOS the window hides instead of closing while Home is on.
-- `fleet.invoke` needs only `orchestration:operate`, which already grants
-  everything it does. Older peers without it fail with `environment_unavailable`.
-- Results cross the relay untyped and are decoded on the hub per operation
-  (`FleetResults`).
-
-A hub credential per peer would let Home run headless. It needs a relay-side
-"peer mint" for T3 Connect and a pairing step for the rest.
-
 ## Watches
 
 Home is woken by watched thread changes, not by polling. Watches live in
 `ServerSettings.home`. Threads Home launches are watched automatically with
 reason `launched`.
 
-The renderer evaluates watches, because it already streams thread shells from
-every environment. It uses the same transitions as desktop notifications
-(`components/home/homeWatch.ts`), batches events briefly, and reports them with
-`fleet.reportWatchEvents`. `HomeService.report` drops unwatched events and routine coordination
-completions, unless the thread has an explicit watch. It ends watches on settle
-or archive and sends one message into Home's thread with
-`mode: "auto"`, which steers an active turn or queues behind it.
+The hub evaluates watches itself (`home/HomeWatcher.ts`, diffing in
+`home/homeWatch.ts`). Its own threads are read again when their events say they
+may have changed. A linked environment cannot tell the hub, so while Home
+watches anything there the hub reads its thread list every 15 seconds over the
+link, and lists a waiting thread's requests to tell a question from an
+approval. An environment that does not answer keeps the state last seen.
+`HomeService.report` drops unwatched events and routine coordination
+completions, unless the thread has an explicit watch: here the run is checked,
+and there a completion is routine when it is the run a followed request
+started. It ends watches on settle or archive and sends one message into Home's
+thread with `mode: "auto"`, which steers an active turn or queues behind it.
 
-Two traps in the watch diff. Archived threads leave the shell list instead of
-showing `archivedAt`, so a watched thread missing from a live environment's
-list counts as ended; a cached or offline list proves nothing. And watching
-everything may already hold a silent baseline for a thread when its launch
-watch arrives, so a launch watch added while the app runs compares the thread
-with an empty state the first time it sees it.
+Two traps in the watch diff. A settled or archived thread leaves the list the
+hub reads, so a watched thread missing from it counts as ended; a list that
+could not be read proves nothing. And watching everything may already hold a
+silent baseline for a thread when its launch watch arrives, so a launch watch
+added while the hub runs compares the thread with an empty state the first time
+it sees it.
 
-The hub picks the id of every thread Home launches, with the
-`home-launched:` prefix, and saves the launch watch before the launch starts.
-While Home is on, clients skip notifications for prefixed threads. The prefix
-travels with the thread, so this does not depend on settings reaching the
-client before the thread does; separate streams give no such order.
+Every thread Home launches gets an id with the `home-launched:` prefix from the
+environment it runs in. Here the hub saves the launch watch before the launch
+starts; elsewhere it saves it once the launch returns the id. While Home is on,
+clients skip notifications for prefixed threads. The prefix travels with the
+thread, so this does not depend on settings reaching the client before the
+thread does; separate streams give no such order.
