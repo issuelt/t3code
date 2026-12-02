@@ -8,6 +8,7 @@ import {
   EnvironmentId,
   MessageId,
   OrchestratorMcpFailure,
+  type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadWaitResult,
   RunId,
   ThreadId,
@@ -16,6 +17,7 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -24,6 +26,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import {
+  answeredBySend,
+  coordinationToolItemTypes,
+} from "../orchestration-v2/CoordinationDelivery.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 
@@ -36,6 +42,51 @@ const followRetry = Schedule.exponential(Duration.seconds(2)).pipe(
 
 /** The reply's text is cut here, as a read there cuts it; Home reads the thread for the rest. */
 const REPLY_MAX_CHARS = 20_000;
+
+/**
+ * How many pages a follower reads back for a run's reply: the thread there may have gone on while
+ * this server was down. Each page is a call over the link, so a run further back than this gets
+ * only how it ended, as a run without a reply does; Home can read the thread for the rest.
+ */
+const REPLY_MAX_PAGES = 50;
+
+type ThreadItem = OrchestratorMcpThreadReadResult["items"][number];
+
+/** A dynamic tool's text in a read: its call, as JSON. */
+const decodeToolCall = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ toolName: Schema.String, input: Schema.Unknown })),
+);
+
+const isReply = (item: ThreadItem) => item.type === "assistant_message";
+
+const isToolWork = (item: ThreadItem) =>
+  item.status === "completed" && coordinationToolItemTypes.some((type) => type === item.type);
+
+/**
+ * Whether the run's last tool work there was a `t3_thread_send` to Home, which then has its
+ * answer. A call whose text a read cut short is not known to be one, so Home still gets the reply.
+ */
+const sentToHome = (
+  lastToolWork: ThreadItem,
+  home: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
+) => {
+  if (lastToolWork.type !== "dynamic_tool" || lastToolWork.textTruncated) return false;
+  const call = decodeToolCall(lastToolWork.text);
+  return (
+    Option.isSome(call) &&
+    answeredBySend(
+      [
+        {
+          type: lastToolWork.type,
+          status: lastToolWork.status,
+          ordinal: lastToolWork.position,
+          ...call.value,
+        },
+      ],
+      home,
+    )
+  );
+};
 
 export interface HomeRemoteRequest {
   readonly requesterThreadId: ThreadId;
@@ -132,25 +183,47 @@ const make = Effect.gen(function* () {
       : sql`UPDATE home_remote_requests SET answered = 1
           WHERE ${sql.in("request_message_id", ids)}`.pipe(Effect.asVoid);
 
-  /** The run's last reply there, cut to a length Home can take in one message. */
+  /**
+   * The run's last reply there, cut to a length Home can take in one message. Undefined when Home
+   * is owed none: a subagent answers the thread that delegated it, and a run whose last tool work
+   * sent Home its answer has already answered, as a run here has (`CoordinationDelivery`).
+   */
   const replyText = Effect.fn("HomeRemoteRequests.replyText")(function* (
     scope: McpInvocationContext.McpThreadInvocationScope,
     request: HomeRemoteRequest,
     waited: OrchestratorMcpThreadWaitResult,
   ) {
     const runId = waited.runId ?? request.runId;
-    // Without a cursor a read there returns the newest page, where the run's reply is.
-    const read = yield* forwarding.readThread(scope, request.environmentId, {
-      threadId: request.threadId,
-      view: "messages",
-      limit: 50,
-      maxCharsPerItem: REPLY_MAX_CHARS,
-    });
-    // A subagent's answer goes to the thread that delegated it, as it does here.
-    if (read.thread.relationshipToParent === "subagent") return undefined;
-    const reply = read.items.findLast(
-      (item) => item.type === "assistant_message" && item.runId === runId,
-    );
+    // The run's items, newest first, read back from the newest page until its reply and last
+    // tool work turn up or an older run's item shows where it started.
+    const items: Array<ThreadItem> = [];
+    let beforePosition: number | undefined;
+    for (let page = 0; page < REPLY_MAX_PAGES; page++) {
+      const read = yield* forwarding.readThread(scope, request.environmentId, {
+        threadId: request.threadId,
+        view: "activity",
+        limit: 100,
+        maxCharsPerItem: REPLY_MAX_CHARS,
+        ...(beforePosition === undefined ? {} : { beforePosition }),
+      });
+      // A subagent's answer goes to the thread that delegated it, as it does here.
+      if (read.thread.relationshipToParent === "subagent") return undefined;
+      let started = false;
+      for (const item of read.items.toReversed()) {
+        if (item.runId === runId) items.push(item);
+        else if (item.runId !== null && items.length > 0) {
+          started = true;
+          break;
+        }
+      }
+      const found = items.some(isReply) && items.some(isToolWork);
+      if (started || found || read.earlierPosition == null) break;
+      beforePosition = read.earlierPosition;
+    }
+    const lastToolWork = items.find(isToolWork);
+    const home = { environmentId: hereId, threadId: request.requesterThreadId };
+    if (lastToolWork !== undefined && sentToHome(lastToolWork, home)) return undefined;
+    const reply = items.find(isReply);
     if (reply?.text == null) return waited.status;
     return reply.textTruncated
       ? `${reply.text}\n\n(Cut short. Read the thread for the rest.)`

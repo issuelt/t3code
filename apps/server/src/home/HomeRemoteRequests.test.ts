@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
+  type OrchestratorMcpThreadReadInput,
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadWaitResult,
   type OrchestrationV2ThreadShell,
@@ -55,13 +56,47 @@ const read = (text: string | null) =>
     ],
   }) as unknown as OrchestratorMcpThreadReadResult;
 
+/** A page of the thread's activity there, oldest first, with the cursor to the page before it. */
+const page = (
+  items: ReadonlyArray<{
+    readonly position: number;
+    readonly type: string;
+    readonly runId: RunId;
+    readonly text: string;
+  }>,
+  earlierPosition: number | null = null,
+) =>
+  ({
+    thread: { relationshipToParent: null },
+    items: items.map((item) => ({ status: "completed", textTruncated: false, ...item })),
+    earlierPosition,
+  }) as unknown as OrchestratorMcpThreadReadResult;
+
+/** A completed `t3_thread_send` there to Home's thread here. */
+const sendToHome = (position: number, run: RunId, message: string) => ({
+  position,
+  type: "dynamic_tool",
+  runId: run,
+  text: JSON.stringify(
+    {
+      toolName: "mcp__t3-code__t3_thread_send",
+      input: { environmentId: hub, threadId: home, message },
+      output: { threadId: home, delivery: "started" },
+    },
+    null,
+    2,
+  ),
+});
+
 /**
  * One server's follower: what it hears there, and what it delivers into Home's thread. Without
  * scripted waits, each wait there is handed to the test to answer.
  */
 const follower = (there: {
   readonly waits?: ReadonlyArray<OrchestratorMcpThreadWaitResult | "never">;
-  readonly reply: OrchestratorMcpThreadReadResult;
+  readonly reply:
+    | OrchestratorMcpThreadReadResult
+    | ((input: OrchestratorMcpThreadReadInput) => OrchestratorMcpThreadReadResult);
 }) =>
   Effect.gen(function* () {
     const deliveries = yield* Queue.unbounded<{
@@ -102,7 +137,8 @@ const follower = (there: {
                         : Effect.succeed(next ?? waited({ status: "running", timedOut: true })),
                     ),
                   ),
-            readThread: () => Effect.succeed(there.reply),
+            readThread: (_scope, _environmentId, input) =>
+              Effect.succeed(typeof there.reply === "function" ? there.reply(input) : there.reply),
           }),
         ),
       ),
@@ -222,6 +258,78 @@ it.effect("answers the requests Home steered into one run there once, for the la
           yield* sql`SELECT request_message_id FROM home_remote_requests
             WHERE answered = 0 AND run_id = ${runId}`,
         ).toEqual([]);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  ),
+);
+
+it.effect("reads back to the reply of a run the thread there has since gone past", () =>
+  withDatabase(
+    Effect.gen(function* () {
+      const later = RunId.make("run-2");
+      const { layer, deliveries } = yield* follower({
+        waits: [waited({})],
+        // The thread went on while this server was down: the newest page holds only a later run.
+        reply: ({ beforePosition }) =>
+          beforePosition === 2
+            ? page([
+                { position: 0, type: "user_message", runId, text: "Which dependency is pinned?" },
+                { position: 1, type: "assistant_message", runId, text: "Pinned to version 3." },
+              ])
+            : page(
+                [
+                  { position: 2, type: "user_message", runId: later, text: "And the lockfile?" },
+                  { position: 3, type: "assistant_message", runId: later, text: "Up to date." },
+                ],
+                2,
+              ),
+      });
+      yield* HomeRemoteRequests.HomeRemoteRequests.pipe(
+        Effect.flatMap((requests) => requests.track(request)),
+        Effect.andThen(Queue.take(deliveries)),
+        Effect.map(({ input }) => expect(input).toMatchObject({ text: "Pinned to version 3." })),
+        Effect.provide(layer),
+        Effect.scoped,
+      );
+    }),
+  ),
+);
+
+it.effect("does not answer again a request whose run there ended by sending Home its answer", () =>
+  withDatabase(
+    Effect.gen(function* () {
+      const nextRun = RunId.make("run-2");
+      const { layer, deliveries, held } = yield* follower({
+        reply: page([
+          { position: 0, type: "user_message", runId, text: "Which dependency is pinned?" },
+          sendToHome(1, runId, "Pinned to version 3."),
+          { position: 2, type: "assistant_message", runId, text: "Sent Home the answer." },
+          { position: 3, type: "user_message", runId: nextRun, text: "Upgrade it." },
+          // A report mid-job is not the answer: the run went on working after it.
+          sendToHome(4, nextRun, "Upgrading now."),
+          { position: 5, type: "command_execution", runId: nextRun, text: "$ vp i" },
+          { position: 6, type: "assistant_message", runId: nextRun, text: "Upgraded to 4." },
+        ]),
+      });
+      yield* Effect.gen(function* () {
+        const requests = yield* HomeRemoteRequests.HomeRemoteRequests;
+        yield* requests.track(request);
+        yield* Deferred.succeed(yield* Queue.take(held), waited({}));
+        yield* requests.track({
+          ...request,
+          messageId: MessageId.make("message-2"),
+          runId: nextRun,
+        });
+        yield* Deferred.succeed(yield* Queue.take(held), waited({ runId: nextRun }));
+        expect(yield* Queue.take(deliveries)).toMatchObject({
+          input: { requestMessageId: "home-request:studio:message-2", text: "Upgraded to 4." },
+        });
+        // The run's own send answered the first request, so a restart does not follow it again.
+        const sql = yield* SqlClient.SqlClient;
+        expect(
+          yield* sql`SELECT answered FROM home_remote_requests
+            WHERE request_message_id = ${requestMessageId}`,
+        ).toEqual([{ answered: 1 }]);
       }).pipe(Effect.provide(layer), Effect.scoped);
     }),
   ),
