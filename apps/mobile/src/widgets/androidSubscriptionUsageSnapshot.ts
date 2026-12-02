@@ -10,10 +10,8 @@ import {
 } from "@t3tools/shared/usageLimits";
 
 import { m } from "../i18n/messages";
-import type {
-  AndroidSubscriptionUsageSnapshot,
-  SubscriptionUsageSnapshot,
-} from "./subscriptionUsageTypes";
+import type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
+import type { AndroidSubscriptionUsageSnapshot } from "./subscriptionUsageTypes";
 import type {
   SubscriptionWidgetConfiguration,
   SubscriptionWidgetPreferences,
