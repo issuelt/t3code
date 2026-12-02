@@ -1048,3 +1048,121 @@ it.effect("keeps writes moving while an outside reader pins the WAL, then trims 
     }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+const checkpointFrames = 64;
+const checkpointIdleMs = 100;
+// About twice checkpointFrames pages of 4 KiB.
+const pastThreshold = `INSERT INTO blobs VALUES (randomblob(${checkpointFrames * 8192}))`;
+
+interface CheckpointReply {
+  readonly type: string;
+  readonly log?: number;
+  readonly checkpointed?: number;
+}
+
+const openDatabase = (filename: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => new NodeSqlite.DatabaseSync(filename)),
+    (db) =>
+      Effect.sync(() => {
+        if (db.isTransaction) db.exec("COMMIT");
+        db.close();
+      }),
+  );
+
+// Starts from an empty WAL, so a reader that begins now pins every frame written after it.
+const emptyWal = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-checkpoint-" });
+  const filename = path.join(directory, "state.sqlite");
+  const writer = yield* openDatabase(filename);
+  writer.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA wal_autocheckpoint = 0;
+    CREATE TABLE blobs(data BLOB NOT NULL);
+    PRAGMA wal_checkpoint(TRUNCATE);
+  `);
+  return { filename, writer };
+});
+
+// Runs the checkpoint worker's script on this thread, where fake timers drive its idle catch-up.
+const checkpointScript = (filename: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const replies: Array<CheckpointReply> = [];
+      const opened: Array<NodeSqlite.DatabaseSync> = [];
+      let notify = () => {};
+      const modules: Record<string, unknown> = {
+        "node:worker_threads": {
+          workerData: { filename, frames: checkpointFrames, idleMs: checkpointIdleMs },
+          parentPort: {
+            on: (_event: "message", listener: () => void) => {
+              notify = listener;
+            },
+            postMessage: (reply: CheckpointReply) => replies.push(reply),
+          },
+        },
+        "node:sqlite": {
+          DatabaseSync: class extends NodeSqlite.DatabaseSync {
+            constructor(path: string) {
+              super(path);
+              opened.push(this);
+            }
+          },
+        },
+      };
+      new Function("require", SqliteClient.checkpointWorkerSource)((id: string) => modules[id]);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      return {
+        replies,
+        // What the writer sends after a statement; the reply is synchronous on this thread.
+        check: () => {
+          notify();
+          return replies.at(-1);
+        },
+        close: () => {
+          for (const db of opened) db.close();
+          vi.useRealTimers();
+        },
+      };
+    }),
+    (script) => Effect.sync(script.close),
+  );
+
+it.effect("leaves frames below the checkpoint threshold in the WAL while writes pause", () =>
+  Effect.gen(function* () {
+    const { filename, writer } = yield* emptyWal;
+    const script = yield* checkpointScript(filename);
+    writer.exec("INSERT INTO blobs VALUES (randomblob(16))");
+    const paused = script.check();
+    assert.equal(paused?.checkpointed, 0);
+    vi.advanceTimersByTime(checkpointIdleMs);
+    assert.deepEqual(script.replies, [paused], "a pause alone must not copy the WAL back");
+
+    writer.exec(pastThreshold);
+    const reached = script.check();
+    assert.isAtLeast(reached?.log ?? 0, checkpointFrames);
+    assert.equal(reached?.checkpointed, reached?.log);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("catches up frames a reader kept from the first checkpoint once it lets go", () =>
+  Effect.gen(function* () {
+    const { filename, writer } = yield* emptyWal;
+    const reader = yield* openDatabase(filename);
+    const script = yield* checkpointScript(filename);
+    reader.exec("BEGIN");
+    reader.prepare("SELECT COUNT(*) FROM blobs").get();
+    writer.exec(pastThreshold);
+    const pinned = script.check();
+    const log = pinned?.log ?? 0;
+    assert.isAtLeast(log, checkpointFrames);
+    assert.equal(pinned?.checkpointed, 0);
+
+    reader.exec("COMMIT");
+    vi.advanceTimersByTime(checkpointIdleMs);
+    // No write follows, so only the idle catch-up can copy these frames.
+    assert.deepEqual(script.replies.at(-1), { type: "checked", log, checkpointed: log });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
