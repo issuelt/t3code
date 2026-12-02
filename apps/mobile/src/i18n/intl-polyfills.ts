@@ -115,8 +115,15 @@ const sharedPluralRules = new Map<string, Intl.PluralRules>();
  */
 function sharedPluralRulesKey(args: ReadonlyArray<unknown>): string | null {
   const [locales, options] = args;
-  const tags = typeof locales === "string" ? [locales] : locales;
-  if (args.length > 2 || !Array.isArray(tags) || !tags.every((tag) => typeof tag === "string")) {
+  // A plain copy read by index, as the polyfill reads the list: serializing the caller's array
+  // would run its own toJSON, so ["ru"] could key as ["en"].
+  const tags =
+    typeof locales === "string"
+      ? [locales]
+      : Array.isArray(locales)
+        ? Array.from({ length: locales.length }, (_, index): unknown => locales[index])
+        : null;
+  if (args.length > 2 || tags === null || !tags.every((tag) => typeof tag === "string")) {
     return null;
   }
   if (options === undefined) return JSON.stringify([tags]);
