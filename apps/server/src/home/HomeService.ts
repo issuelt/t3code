@@ -389,6 +389,19 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => new Set<HomeWatchEvent>()),
         );
       };
+      // The watcher's look can be seconds old by now, after linked reads and retries. A thread
+      // here that has started another run since, as a queued message does, is back at work.
+      const stillLatestRun = (event: HomeWatchEvent) =>
+        event.kind !== "completed" ||
+        event.runId === undefined ||
+        event.environmentId !== environmentId
+          ? Effect.succeed(true)
+          : threads.getThreadShell(event.threadId).pipe(
+              Effect.map(
+                (shell) => shell?.latestRunId == null || shell.latestRunId === event.runId,
+              ),
+              Effect.orElseSucceed(() => true),
+            );
       return yield* withLock(
         Effect.gen(function* () {
           const home = yield* readHome;
@@ -405,7 +418,10 @@ const make = Effect.gen(function* () {
                 )),
           );
           const reported = yield* alreadyReported(home.threadId, candidates);
-          const filtered = candidates.filter((event) => !reported.has(event));
+          const filtered = yield* Effect.filter(
+            candidates.filter((event) => !reported.has(event)),
+            stillLatestRun,
+          );
           if (filtered.length > 0) yield* deliver(home.threadId, filtered);
           // Watches end only after delivery, so a retried batch is still eligible.
           const ended = new Set(

@@ -40,6 +40,7 @@ const makeHome = (
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
   // Threads with a running turn, to model a Home that is busy when it is replaced.
   const running = new Set<string>();
+  const latestRuns = new Map<string, RunId>();
   // Messages in Home's thread, by the thread that sent each one.
   const homeMessages: Array<{
     readonly senderThreadId?: ThreadId;
@@ -55,6 +56,7 @@ const makeHome = (
       deletedAt: null,
       archivedAt: null,
       activeRunId: running.has(threadId) ? "run" : null,
+      latestRunId: latestRuns.get(threadId) ?? null,
     }) as unknown as OrchestrationV2ThreadShell;
   // provideMerge, so a test reads the same settings Home writes.
   const layer = HomeService.layer.pipe(
@@ -120,6 +122,7 @@ const makeHome = (
     dispatched,
     sendFailures,
     running,
+    latestRuns,
     homeMessages,
     recordsFailure,
   };
@@ -407,6 +410,26 @@ it.effect("skips a linked thread's completion when it messaged Home over its lin
     expect(sent).toHaveLength(1);
     expect(sent[0]?.text.match(/Thread reported/g)).toHaveLength(1);
     expect(sent[0]?.text).toContain(`environmentId ${environmentId}`);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("skips a completion here when its thread has started another run since", () => {
+  const { layer, sent, latestRuns } = makeHome();
+  return Effect.gen(function* () {
+    const home = yield* HomeService.HomeService;
+    const enabled = yield* home.enable({ modelSelection });
+    yield* home.updateWatches(enabled.threadId, (settings) => ({ ...settings, watchAll: true }));
+    // Both completed run-1 when the watcher looked; a queued message then started run-2 on one.
+    latestRuns.set("resumed", RunId.make("run-2"));
+    latestRuns.set("finished", RunId.make("run-1"));
+    const completed = (threadId: string) => ({
+      ...event(threadId, "completed"),
+      runId: RunId.make("run-1"),
+    });
+    yield* home.report({ events: [completed("resumed"), completed("finished")] });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toContain("Thread finished");
+    expect(sent[0]?.text).not.toContain("Thread resumed");
   }).pipe(Effect.provide(layer));
 });
 
