@@ -49,6 +49,21 @@
       "reason": "Muse threads can use Auto mode"
     },
     {
+      "number": 38948,
+      "takenSha": "5cd2e6210eeebffbf1a80659920f6d8d2b0b8819",
+      "reason": "A pending send stays shown after leaving and returning to its thread"
+    },
+    {
+      "number": 39220,
+      "takenSha": "e59c8fc09100aa39f5f04e9343784d8db31675f6",
+      "reason": "Delegated follow-ups whose results share one wake run both settle"
+    },
+    {
+      "number": 41022,
+      "takenSha": "d1fb0ed73a25954a097f8d5df66b49a7d5eab71d",
+      "reason": "Authenticated requests no longer wait on an fsync for each DPoP replay marker"
+    },
+    {
       "number": 42601,
       "takenSha": "86ad93943fdf568554120d2ed08a4fcd8b89a9d6",
       "reason": "A turn folding under the reader no longer re-arms live follow"
@@ -58,6 +73,11 @@
       "takenSha": "2c16acd2fc8c1d0b3047ad5adaa1e49fb568cb50",
       "reason": "Mobile launch with many environments does less work",
       "closedUpstream": true
+    },
+    {
+      "number": 42812,
+      "takenSha": "9c8eff0fb1096d61d629a9fa7aa2be3168bb40a4",
+      "reason": "The environment origin no longer leaks as Referer to third-party images and favicons"
     },
     {
       "number": 43811,
@@ -98,10 +118,30 @@
       "note": "The fork also fixes its two open review findings: silent sockets count as route losses, and removing an environment forgets cached ath hashes."
     },
     {
+      "number": 45004,
+      "takenSha": "e1ef7271350ebe5403ee52f0cbca7537850deca0",
+      "reason": "An interrupted session lookup no longer drops the provider session's idle timer"
+    },
+    {
       "number": 45024,
       "takenSha": "f432f5b91baebbc7f9de17c31ae1530599a194ed",
       "reason": "Connection moves back to LAN right after a T3 Connect connect",
       "closedUpstream": true
+    },
+    {
+      "number": 46362,
+      "takenSha": "46dda4786d18492bafc7d219f0f18f987d0a8eca",
+      "reason": "Long event replays stream page by page instead of holding every page in memory"
+    },
+    {
+      "number": 47616,
+      "takenSha": "163635ddfbe99a1ab46efcdfb6c23ccd80f4dbf3",
+      "reason": "Queued-message commands read only the runs they act on"
+    },
+    {
+      "number": 47628,
+      "takenSha": "7e585b9c357070606c70267a9f8efa1361c2cd65",
+      "reason": "Claude turns skip skill discovery when the prompt names no skill"
     }
   ]
 }
