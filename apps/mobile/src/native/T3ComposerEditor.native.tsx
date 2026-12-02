@@ -109,10 +109,10 @@ interface NativeComposerEditorProps extends ViewProps {
   readonly onComposerPasteText?: (event: NativePasteTextEvent) => void;
   readonly onComposerFocus?: () => void;
   readonly onComposerBlur?: () => void;
-  readonly onComposerSubmit?: (event: NativeSyntheticEvent<{ alternate: boolean }>) => void;
   readonly onComposerContentSizeChange?: (
     event: NativeSyntheticEvent<{ readonly width: number; readonly height: number }>,
   ) => void;
+  readonly onComposerSubmit?: (event: NativeSyntheticEvent<{ alternate: boolean }>) => void;
 }
 
 const NativeView = requireNativeView<NativeComposerEditorProps>(NATIVE_MODULE_NAME);
@@ -142,8 +142,8 @@ export function ComposerEditor({
   onPasteText,
   onFocus,
   onBlur,
-  onSubmit,
   onContentSizeChange,
+  onSubmit,
   contentInsetVertical = 0,
   ...props
 }: ComposerEditorProps) {
@@ -416,15 +416,15 @@ export function ComposerEditor({
         }}
         onComposerFocus={onFocus}
         onComposerBlur={onBlur}
-        onComposerSubmit={
-          onSubmit === undefined
-            ? undefined
-            : (event) => onSubmit(event.nativeEvent.alternate === true)
-        }
         onComposerContentSizeChange={
           onContentSizeChange === undefined
             ? undefined
             : (event) => onContentSizeChange(event.nativeEvent)
+        }
+        onComposerSubmit={
+          onSubmit === undefined
+            ? undefined
+            : (event) => onSubmit(event.nativeEvent.alternate === true)
         }
       />
     </TextInputWrapper>
