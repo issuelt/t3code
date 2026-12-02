@@ -23,7 +23,6 @@ import android.view.DragEvent
 import android.view.Gravity
 import android.view.GestureDetector
 import android.view.InputDevice
-import android.view.KeyCharacterMap
 import android.view.MotionEvent
 import android.view.KeyEvent
 import android.view.View
@@ -640,13 +639,12 @@ internal class SelectionAwareEditText(
   var pasteImagesListener: ((List<String>) -> Unit)? = null
   var pasteContextListener: ((Map<String, String>) -> Unit)? = null
   var pasteTextListener: ((String, Int, Int) -> Unit)? = null
-
   var submitListener: ((Boolean) -> Unit)? = null
+  var submitEnabled = false
+  var returnSends = true
   var textPasteThresholdBytes = 0
   var maxInputChars = Int.MAX_VALUE
   var clipboardFragment = ""
-  var returnSends = true
-  var submitEnabled = false
   private var touchDownScrollX = 0
   private var touchDownScrollY = 0
   private var touchDownCaret = -1
@@ -704,30 +702,42 @@ internal class SelectionAwareEditText(
     return spans.isNotEmpty()
   }
 
-  // Match iPad submission chords with Ctrl in place of Command; null leaves normal editing.
-  private fun submitChord(keyCode: Int, event: KeyEvent): Boolean? {
+  // Mirrors the iOS key commands with Ctrl for Command. Returns `alternate`, or null to type Return.
+  // No composing-text guard: some IMEs keep a composing region over the last word while hardware typing.
+  private fun returnSubmission(keyCode: Int, event: KeyEvent): Boolean? {
     val isReturn = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
-    val fromSoftKeyboard =
-      event.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD ||
-        (event.flags and KeyEvent.FLAG_SOFT_KEYBOARD) != 0
-    val canSubmit = isEnabled && !readOnly && submitEnabled && submitListener != null
-    val composing = BaseInputConnection.getComposingSpanStart(text) >= 0
-    if (!isReturn || fromSoftKeyboard || !canSubmit || composing) {
-      return null
-    }
-    return when {
-      event.hasNoModifiers() -> if (returnSends) false else null
-      event.hasModifiers(KeyEvent.META_CTRL_ON) -> returnSends
-      event.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON) ->
-        if (returnSends) null else true
-      else -> null
+    if (!isReturn || !canSubmit() || !isFromPhysicalKeyboard(event)) return null
+    return if (returnSends) {
+      when {
+        event.hasNoModifiers() -> false
+        event.hasModifiers(KeyEvent.META_CTRL_ON) -> true
+        else -> null
+      }
+    } else {
+      when {
+        event.hasModifiers(KeyEvent.META_CTRL_ON) -> false
+        event.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON) -> true
+        else -> null
+      }
     }
   }
 
+  private fun canSubmit(): Boolean =
+    submitEnabled && submitListener != null && !readOnly && isEnabled
+
+  // IMEs can send Return from device 0 without FLAG_SOFT_KEYBOARD, so only a real alphabetic keyboard counts.
+  private fun isFromPhysicalKeyboard(event: KeyEvent): Boolean {
+    val device = event.device
+    return (event.flags and KeyEvent.FLAG_SOFT_KEYBOARD) == 0 &&
+      device != null &&
+      !device.isVirtual &&
+      device.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+  }
+
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-    val alternate = submitChord(keyCode, event)
+    val alternate = returnSubmission(keyCode, event)
     if (alternate != null) {
-      // A held Return repeats. Send once, and drop the repeats instead of typing newlines.
+      // A held Return repeats; send once and swallow the repeats instead of typing newlines.
       if (event.repeatCount == 0) submitListener?.invoke(alternate)
       return true
     }
@@ -748,23 +758,6 @@ internal class SelectionAwareEditText(
   override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
     val connection = super.onCreateInputConnection(outAttrs) ?: return null
     return object : InputConnectionWrapper(connection, false) {
-      // IMEs can also forward physical keys with their original device ID.
-      override fun sendKeyEvent(event: KeyEvent): Boolean {
-        val device = InputDevice.getDevice(event.deviceId)
-        val fromHardwareKeyboard = device != null && !device.isVirtual &&
-          device.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
-        return super.sendKeyEvent(
-          if (fromHardwareKeyboard) {
-            event
-          } else {
-            KeyEvent.changeFlags(
-              event,
-              event.flags or KeyEvent.FLAG_SOFT_KEYBOARD
-            )
-          }
-        )
-      }
-
       override fun deleteSurroundingText(
         beforeLength: Int,
         afterLength: Int
