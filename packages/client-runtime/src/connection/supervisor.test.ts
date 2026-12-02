@@ -2837,6 +2837,69 @@ describe("EnvironmentSupervisor routes", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("tries another route first while the preferred one's sockets keep going silent", () =>
+    Effect.gen(function* () {
+      // The first three sessions run over LAN and stop answering while the host still does.
+      const harness = yield* makeHarness({
+        checkRoute: () => Effect.succeed("answered"),
+        prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+        initialConfig: () => Effect.succeed(PROBE_CAPABLE_CONFIG),
+        probe: (attempt) => (attempt <= 3 ? Effect.never : Effect.void),
+        awaitingReply: (attempt) => Effect.succeed(attempt <= 3),
+        checkHost: () => Effect.succeed("answered"),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_RELAY_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 1,
+      );
+      yield* TestClock.adjust("10 seconds");
+
+      yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 4,
+      );
+      expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target._tag).toBe(
+        "RelayConnectionTarget",
+      );
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("keeps the preferred route when long resumes replace its silent sockets", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        checkRoute: () => Effect.succeed("answered"),
+        prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+        initialConfig: () => Effect.succeed(PROBE_CAPABLE_CONFIG),
+        probe: () => Effect.never,
+        checkHost: () => Effect.succeed("answered"),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_RELAY_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      for (let generation = 1; generation <= 3; generation++) {
+        yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === generation,
+        );
+        yield* harness.wake("application-active-long");
+        yield* TestClock.adjust("500 millis");
+      }
+
+      yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 4,
+      );
+      expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target._tag).toBe(
+        "BearerConnectionTarget",
+      );
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect.each(["network-changed", "application-active-probe"] as const)(
     "checks a silent LAN route again on %s",
     (reason) =>
@@ -2862,11 +2925,11 @@ describe("EnvironmentSupervisor routes", () => {
           (state) => state.phase === "connected" && state.generation === 1,
         );
 
-        // After the connect's own check, checked at 0, 2 and 6 minutes instead of every minute.
+        // After the connect's own check, checked at 0, 1, 3 and 7 minutes instead of every minute.
         for (let minute = 0; minute < 10; minute += 1) {
           yield* TestClock.adjust("60 seconds");
         }
-        expect(yield* Ref.get(lanChecks)).toBe(4);
+        expect(yield* Ref.get(lanChecks)).toBe(5);
 
         yield* Ref.set(lanReachable, true);
         yield* harness.wake(reason);

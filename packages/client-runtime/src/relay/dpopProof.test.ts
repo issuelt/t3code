@@ -5,6 +5,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Signature from "effect/crypto/Signature";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -63,6 +64,39 @@ describe("DpopProof", () => {
           nowEpochSeconds: 1_700_000_000,
         }),
       ).toMatchObject({ ok: true, thumbprint });
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("hashes an access token once until the hashes are forgotten", () =>
+    Effect.gen(function* () {
+      const key = yield* webCryptoProofKey;
+      const webCrypto = yield* Digest.Digest;
+      const digests = yield* Ref.make(0);
+      const prove = DpopProof.createProof({
+        method: "GET",
+        url: "https://relay.example.test/v1/environments/env-1",
+        accessToken: "removed-environment-token",
+        key,
+      }).pipe(
+        Effect.provideService(
+          Digest.Digest,
+          Digest.Digest.of({
+            ...webCrypto,
+            digest: (algorithm, data) =>
+              Ref.update(digests, (count) => count + 1).pipe(
+                Effect.andThen(webCrypto.digest(algorithm, data)),
+              ),
+          }),
+        ),
+      );
+
+      yield* prove;
+      yield* prove;
+      expect(yield* Ref.get(digests)).toBe(1);
+
+      yield* DpopProof.forgetAccessTokenHashes;
+      yield* prove;
+      expect(yield* Ref.get(digests)).toBe(2);
     }).pipe(Effect.provide(layer)),
   );
 

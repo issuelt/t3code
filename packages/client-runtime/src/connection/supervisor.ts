@@ -189,9 +189,12 @@ function backOffSilentRoute(previous: SilentRoute | undefined, now: bigint): Sil
   const failures = (previous?.failures ?? 0) + 1;
   const delayMs = Math.min(
     SILENT_ROUTE_BACKOFF_MAX_MS,
-    BETTER_ROUTE_CHECK_INTERVAL_MS * 2 ** failures,
+    BETTER_ROUTE_CHECK_INTERVAL_MS * 2 ** (failures - 1),
   );
-  return { failures, until: now + BigInt(delayMs) * 1_000_000n };
+  // A check runs a little after its tick, so a deadline half an interval early
+  // still lets the tick it was meant for check the route.
+  const waitMs = delayMs - BETTER_ROUTE_CHECK_INTERVAL_MS / 2;
+  return { failures, until: now + BigInt(waitMs) * 1_000_000n };
 }
 
 function annotateTarget(target: ConnectionTarget) {
@@ -531,7 +534,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     });
   });
 
-  const betterRouteChecks = yield* Queue.dropping<ConnectedLease>(1);
+  // Sliding, so a check queued for an ended lease never drops the new lease's check.
+  const betterRouteChecks = yield* Queue.sliding<ConnectedLease>(1);
   const requestBetterRouteCheck = (lease: ConnectedLease) =>
     routeIndex(lease).pipe(
       Effect.flatMap((index) =>
@@ -1007,8 +1011,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         }
         if (probeEvent._tag === "SocketSilent") {
           // The host is reachable, so replace the socket at once, even while
-          // the network reports offline.
+          // the network reports offline. The route lost a live session unless
+          // a long suspension let the OS kill the socket.
           yield* stopProbe;
+          if (!longResume) yield* recordRouteLoss(connectionRouteId(lease.prepared.target));
           return true;
         }
         if (probeEvent._tag === "TimedOut") {
@@ -1021,7 +1027,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           }
           yield* stopProbe;
           // A long suspension leaves the socket suspect even when the network
-          // reports offline, so it is replaced like a silent one.
+          // reports offline, so it is replaced like a silent one, without a route loss.
           if (longResume) return true;
           return yield* new ConnectionTransientError({
             reason: "timeout",
