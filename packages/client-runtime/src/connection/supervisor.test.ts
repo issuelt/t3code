@@ -2837,45 +2837,47 @@ describe("EnvironmentSupervisor routes", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect("checks a dead LAN route less often until the network changes", () =>
-    Effect.gen(function* () {
-      const lanReachable = yield* Ref.make(false);
-      const lanChecks = yield* Ref.make(0);
-      const harness = yield* makeHarness({
-        checkRoute: (route) =>
-          route.target._tag === "BearerConnectionTarget"
-            ? Ref.update(lanChecks, (count) => count + 1).pipe(
-                Effect.andThen(Ref.get(lanReachable)),
-                Effect.map((reachable) => (reachable ? "answered" : "silent")),
-              )
-            : Effect.succeed("unchecked"),
-        prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
-      });
-      const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_RELAY_ENTRY, {
-        initiallyDesired: true,
-      }).pipe(Effect.provide(harness.dependencies));
+  it.effect.each(["network-changed", "application-active-probe"] as const)(
+    "checks a silent LAN route again on %s",
+    (reason) =>
+      Effect.gen(function* () {
+        const lanReachable = yield* Ref.make(false);
+        const lanChecks = yield* Ref.make(0);
+        const harness = yield* makeHarness({
+          checkRoute: (route) =>
+            route.target._tag === "BearerConnectionTarget"
+              ? Ref.update(lanChecks, (count) => count + 1).pipe(
+                  Effect.andThen(Ref.get(lanReachable)),
+                  Effect.map((reachable) => (reachable ? "answered" : "silent")),
+                )
+              : Effect.succeed("unchecked"),
+          prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_RELAY_ENTRY, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
 
-      yield* awaitState(
-        supervisor.state,
-        (state) => state.phase === "connected" && state.generation === 1,
-      );
+        yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 1,
+        );
 
-      // After the connect's own check, checked at 0, 2 and 6 minutes instead of every minute.
-      for (let minute = 0; minute < 10; minute += 1) {
-        yield* TestClock.adjust("60 seconds");
-      }
-      expect(yield* Ref.get(lanChecks)).toBe(4);
+        // After the connect's own check, checked at 0, 2 and 6 minutes instead of every minute.
+        for (let minute = 0; minute < 10; minute += 1) {
+          yield* TestClock.adjust("60 seconds");
+        }
+        expect(yield* Ref.get(lanChecks)).toBe(4);
 
-      yield* Ref.set(lanReachable, true);
-      yield* harness.wake("network-changed");
-      yield* awaitState(
-        supervisor.state,
-        (state) => state.phase === "connected" && state.generation === 2,
-      );
-      expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target._tag).toBe(
-        "BearerConnectionTarget",
-      );
-    }),
+        yield* Ref.set(lanReachable, true);
+        yield* harness.wake(reason);
+        yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 2,
+        );
+        expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target._tag).toBe(
+          "BearerConnectionTarget",
+        );
+      }),
   );
 
   it.effect("keeps checking a LAN route every minute when it answers but cannot be prepared", () =>

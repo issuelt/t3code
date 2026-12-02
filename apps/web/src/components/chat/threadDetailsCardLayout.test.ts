@@ -7,6 +7,7 @@ import {
 const lane = { padding: 48, minChatWidth: 640 };
 const resolve = (width: number, height: number, previewY: number | null = null) =>
   resolveThreadDetailsCardLayout({
+    width: 280,
     container: { width, height },
     lane,
     frame: previewY === null ? null : { x: width - 332, y: previewY, width: 320, height: 240 },
@@ -27,6 +28,7 @@ describe("workspace card", () => {
   it("starts below the open find bar, keeping the bottom inset", () => {
     expect(
       resolveThreadDetailsCardLayout({
+        width: 280,
         container: { width: 1600, height: 900 },
         lane,
         frame: null,
@@ -54,6 +56,7 @@ describe("workspace card", () => {
     expect(resolve(1344, 900, 600)).toMatchObject({ width: 280, height: 876 });
     expect(
       resolveThreadDetailsCardLayout({
+        width: 280,
         container: { width: 1600, height: 900 },
         lane,
         frame: { x: 12, y: 100, width: 320, height: 240 },
@@ -65,6 +68,7 @@ describe("workspace card", () => {
 describe("card content fitting", () => {
   const place = (previewY: number, previewHeight = 365, overlapsDetailsCard = false) =>
     resolveThreadDetailsCardLayout({
+      width: 280,
       container: { width: 1584, height: 988 },
       lane,
       frame: { x: 1260, y: previewY, width: 240, height: previewHeight },
@@ -89,6 +93,7 @@ describe("card content fitting", () => {
   });
   it("keeps expanded content full and scrollable when it grows past the preview", () => {
     const placement = resolveThreadDetailsCardLayout({
+      width: 280,
       container: { width: 1584, height: 700 },
       lane,
       frame: { x: 1260, y: 400, width: 240, height: 288 },
@@ -102,6 +107,7 @@ describe("card content fitting", () => {
   it("still folds when the window itself is too short", () => {
     const short = (height: number) =>
       resolveThreadDetailsCardLayout({
+        width: 280,
         container: { width: 1584, height },
         lane,
         frame: null,

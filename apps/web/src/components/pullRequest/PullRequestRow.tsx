@@ -19,6 +19,7 @@ import { pullRequestPanelReference } from "./usePullRequestDetail";
 import type { EnvironmentPullRequestEntry } from "./pullRequestList.logic";
 import { openOnHostLabel, showPullRequestLinkContextMenu } from "./pullRequestLinkContextMenu";
 import {
+  PULL_REQUEST_PAGE_ROW_CLASS,
   PULL_REQUEST_ROW_CLASS,
   PULL_REQUEST_ROW_NUMBER_CLASS,
   PullRequestRowAuthor,
@@ -66,10 +67,7 @@ function PullRequestRowLabels({ labels }: { labels: EnvironmentPullRequestEntry[
 }
 
 /** A clickable row on a list page such as Pull requests or Fleet. */
-export const PAGE_ROW_BUTTON_CLASS = cn(
-  PULL_REQUEST_ROW_CLASS,
-  "min-w-0 flex-1 cursor-pointer px-3 py-2.5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
-);
+export const PAGE_ROW_BUTTON_CLASS = cn(PULL_REQUEST_ROW_CLASS, PULL_REQUEST_PAGE_ROW_CLASS);
 
 export type PullRequestRowTarget = Pick<
   EnvironmentPullRequestEntry,

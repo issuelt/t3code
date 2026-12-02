@@ -124,7 +124,8 @@ export function runStopRequested(
 ): boolean {
   if (projection == null || runId == null) return false;
   return projection.turnItems.some(
-    (item) => item.runId === runId && item.type === "run_interrupt_request",
+    (item) =>
+      item.runId === runId && item.type === "run_interrupt_request" && item.status !== "cancelled",
   );
 }
 

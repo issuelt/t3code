@@ -25,5 +25,6 @@ export const {
   resolveThreadPullRequestChains,
   resolveThreadPullRequestBadge,
   threadPullRequestsOf,
+  isThreadPullRequestDismissed,
   applyThreadPullRequestLinkUpdate,
 } = makeThreadPullRequests(sourceControlClients);
