@@ -18,8 +18,8 @@ export function ChildThreadApprovals({ threadRef }: { threadRef: ScopedThreadRef
             entry.approval.requestId,
           ])}
           thread={entry.thread}
-          label={gt("Approval from {title}", { title: entry.title })}
-          heading={gt("Approval needed from {title}", { title: entry.title })}
+          label={gt`Approval from ${{ title: entry.title }}`}
+          heading={gt`Approval needed from ${{ title: entry.title }}`}
           approval={entry.approval}
         />
       ))}
