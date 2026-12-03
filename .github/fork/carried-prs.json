@@ -136,7 +136,8 @@
     {
       "number": 47616,
       "takenSha": "163635ddfbe99a1ab46efcdfb6c23ccd80f4dbf3",
-      "reason": "Queued-message commands read only the runs they act on"
+      "reason": "Queued-message commands read only the runs they act on",
+      "note": "Upstream #47544 rewrote the queued-run.start and queue.resume read, so the fork takes upstream's there and carries only the edit, reorder, cancel and steer reads."
     },
     {
       "number": 47628,
