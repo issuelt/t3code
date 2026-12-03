@@ -44,7 +44,7 @@ function main() {
   }
   for (const entry of result.fixed) {
     console.log(
-      `::notice file=${entry.file}::Known failure passed, remove it from the list: ${entry.test}`,
+      `::notice file=${entry.file}::Known failure passed in this shard; remove it from the list once it passes on upstream too: ${entry.test}`,
     );
   }
   for (const name of result.unknown) console.log(`::error::Test failed: ${name}`);
@@ -56,7 +56,11 @@ function main() {
     "",
     ...(lines.length ? lines : ["None failed in this shard."]),
     ...(result.fixed.length
-      ? ["", "Passed here, so the list may be stale:", ...result.fixed.map((e) => `- ${e.test}`)]
+      ? [
+          "",
+          "Passed in this shard (these depend on test order, so one pass does not clear them):",
+          ...result.fixed.map((e) => `- ${e.test}`),
+        ]
       : []),
     "",
     `### Other failures (${result.unknown.length})`,
