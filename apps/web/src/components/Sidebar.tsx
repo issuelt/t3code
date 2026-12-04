@@ -3517,59 +3517,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </p>
             )
           ) : null}
-          {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-          {!isSearchingThreads &&
-          !hasProjectFolders &&
-          visibleDraftSessionCount === 0 &&
-          pinnedThreads.length +
-            activeThreads.length +
-            workingThreads.length +
-            snoozedThreads.length ===
-            0 &&
-          (settledCount === 0 || scopedProjectGroups.length > 0) &&
-          // Home is a thread, so a plain "No threads yet" would sit right above it.
-          (homeThreadRefs.length === 0 ||
-            projects.length === 0 ||
-            scopedProjectGroups.length > 0) ? (
-            <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
-              {projects.length === 0 ? (
-                <>
-                  <span>
-                    <T>No projects yet</T>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={openAddProjectCommandPalette}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                  >
-                    <PlusIcon className="-mx-0.5 size-3" />
-                    <T>Add project</T>
-                  </button>
-                </>
-              ) : scopedProjectGroups.length > 0 ? (
-                <>
-                  <span>
-                    {settledCount > 0
-                      ? scopedProjectGroups.length > 1
-                        ? gt`No active threads in these projects`
-                        : gt`No active threads in ${{ project: scopedProjectGroups[0]!.displayName }}`
-                      : scopedProjectGroups.length > 1
-                        ? gt`No threads in these projects yet`
-                        : gt`No threads in ${{ project: scopedProjectGroups[0]!.displayName }} yet`}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setProjectScopeKeys([])}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                  >
-                    <T>Show all projects</T>
-                  </button>
-                </>
-              ) : (
-                <T>No threads yet</T>
-              )}
-            </div>
-          ) : null}
           {!isSearchingThreads ? (
             <DndContext
               sensors={dndSensors}
@@ -3707,15 +3654,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       );
                     };
                     const from = isContextDrag ? null : (dragState?.activeSection ?? null);
+                    // A scope can hide every active thread; say so even when its project still has settled ones.
+                    const showEmptyState =
+                      !hasProjectFolders &&
+                      visibleDraftSessionCount === 0 &&
+                      pinnedThreads.length +
+                        activeThreads.length +
+                        workingThreads.length +
+                        snoozedThreads.length ===
+                        0 &&
+                      (settledCount === 0 || scopedProjectGroups.length > 0) &&
+                      // Home is a thread, so a plain "No threads yet" would sit right below it.
+                      (homeThreadRefs.length === 0 ||
+                        projects.length === 0 ||
+                        scopedProjectGroups.length > 0);
                     const items: ReactNode[] = [
                       <SidebarDecisionsRow key="decisions" />,
-                      <SidebarHomeRows
-                        key="home-rows"
-                        threadRefs={homeThreadRefs}
-                        environmentLabelById={environmentLabelById}
-                        activeThreadKey={routeThreadKey}
-                        onActivate={navigateToThread}
-                      />,
+                      scopedProjectGroups.length === 0 && homeThreadRefs.length > 0 ? (
+                        <SidebarHomeRows
+                          key="home-rows"
+                          threadRefs={homeThreadRefs}
+                          environmentLabelById={environmentLabelById}
+                          activeThreadKey={routeThreadKey}
+                          revealThreadKey={routeRowThreadKey}
+                          revealActiveRow={revealActiveRow}
+                          onActivate={navigateToThread}
+                        />
+                      ) : null,
                       <SidebarDraftBlock
                         key="draft-sessions"
                         draftIds={draftIds}
@@ -3729,6 +3694,49 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onNavigateToDraft={navigateToDraft}
                         onDraftContextMenu={handleDraftContextMenu}
                       />,
+                      showEmptyState ? (
+                        <li
+                          key="empty-state"
+                          className="flex list-none flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60"
+                        >
+                          {projects.length === 0 ? (
+                            <>
+                              <span>
+                                <T>No projects yet</T>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={openAddProjectCommandPalette}
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                              >
+                                <PlusIcon className="-mx-0.5 size-3" />
+                                <T>Add project</T>
+                              </button>
+                            </>
+                          ) : scopedProjectGroups.length > 0 ? (
+                            <>
+                              <span>
+                                {settledCount > 0
+                                  ? scopedProjectGroups.length > 1
+                                    ? gt`No active threads in these projects`
+                                    : gt`No active threads in ${{ project: scopedProjectGroups[0]!.displayName }}`
+                                  : scopedProjectGroups.length > 1
+                                    ? gt`No threads in these projects yet`
+                                    : gt`No threads in ${{ project: scopedProjectGroups[0]!.displayName }} yet`}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setProjectScopeKeys([])}
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                              >
+                                <T>Show all projects</T>
+                              </button>
+                            </>
+                          ) : (
+                            <T>No threads yet</T>
+                          )}
+                        </li>
+                      ) : null,
                     ];
                     for (const item of sidebarListItems) {
                       if (item.kind === "thread") {

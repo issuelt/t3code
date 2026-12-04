@@ -48,9 +48,18 @@ export function SidebarHomeRows(props: {
   threadRefs: readonly ScopedThreadRef[];
   environmentLabelById: ReadonlyMap<EnvironmentId, string>;
   activeThreadKey: string | null;
+  revealThreadKey?: string | null;
+  revealActiveRow?: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
   onActivate: (threadRef: ScopedThreadRef) => void;
 }) {
-  const { activeThreadKey, environmentLabelById, onActivate, threadRefs } = props;
+  const {
+    activeThreadKey,
+    environmentLabelById,
+    onActivate,
+    revealActiveRow,
+    revealThreadKey,
+    threadRefs,
+  } = props;
   const setSidebarHomeOrder = useUiStateStore((state) => state.setSidebarHomeOrder);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const ids = threadRefs.map(scopedThreadKey);
@@ -79,6 +88,7 @@ export function SidebarHomeRows(props: {
                 : null
             }
             isActive={activeThreadKey === ids[index]}
+            revealRef={revealThreadKey === ids[index] ? revealActiveRow : undefined}
             sortable={threadRefs.length > 1}
             onActivate={onActivate}
           />
@@ -94,14 +104,25 @@ const SidebarHomeRow = memo(function SidebarHomeRow(props: {
   /** Names the machine when more than one environment runs Home. */
   environmentLabel: string | null;
   isActive: boolean;
+  revealRef?: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
   sortable: boolean;
   onActivate: (threadRef: ScopedThreadRef) => void;
 }) {
-  const { environmentLabel, isActive, onActivate, threadRef } = props;
+  const { environmentLabel, isActive, onActivate, revealRef, threadRef } = props;
+  const threadKey = scopedThreadKey(threadRef);
   const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: scopedThreadKey(threadRef),
+    id: threadKey,
     disabled: !props.sortable,
   });
+  const rowRef = (node: HTMLLIElement | null) => {
+    setNodeRef(node);
+    const stopReveal = node === null ? undefined : revealRef?.(node, threadKey);
+    if (!stopReveal) return () => setNodeRef(null);
+    return () => {
+      stopReveal();
+      setNodeRef(null);
+    };
+  };
   const gt = useGT();
   const messages = useMessages();
   const label = environmentLabel === null ? "Home" : `Home · ${environmentLabel}`;
@@ -122,7 +143,7 @@ const SidebarHomeRow = memo(function SidebarHomeRow(props: {
   const topStatusLabel = topStatus ? messages(topStatus.label) : null;
   return (
     <SidebarTopRow
-      ref={setNodeRef}
+      ref={rowRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       dragListeners={listeners}
       isDragging={isDragging}
