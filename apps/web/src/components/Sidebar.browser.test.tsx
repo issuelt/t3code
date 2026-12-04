@@ -62,6 +62,7 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
+import { useUiStateStore } from "../uiStateStore";
 import { readLocalApi } from "../localApi";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
@@ -1496,5 +1497,323 @@ describe("sidebar thread card layout", () => {
       await userEvent.hover(card);
       expect(overflowingParts(card), `${state} hovered`).toEqual([]);
     }
+  });
+});
+
+describe("sidebar home rows and empty state", () => {
+  it("hides Home rows while a project scope is active and restores them on Show all projects", async () => {
+    using stack = new DisposableStack();
+    const previousScopeKeys = useUiStateStore.getState().sidebarProjectScopeKeys;
+    useUiStateStore.getState().setSidebarProjectScopeKeys([]);
+    stack.defer(() => useUiStateStore.getState().setSidebarProjectScopeKeys(previousScopeKeys));
+
+    const rosalineId = EnvironmentId.make("rosaline");
+    const beaId = EnvironmentId.make("bea");
+    const flavibot: Project = {
+      ...project("flavibot"),
+      environmentId: rosalineId,
+    };
+    const rosalineHomeId = ThreadId.make("home-rosaline");
+    const beaHomeId = ThreadId.make("home-bea");
+    const settledThread: EnvironmentThreadShell = {
+      ...makeThreadFixture({
+        id: ThreadId.make("flavibot-settled"),
+        projectId: flavibot.id,
+        title: "Diagnose Missing Audio",
+        settledOverride: "settled",
+        settledAt: "2026-01-01T00:00:00.000Z",
+      }),
+      environmentId: rosalineId,
+      activeOrderKey: "a0",
+    };
+    const homeConfig = (threadId: ThreadId) =>
+      ({
+        environment: { capabilities: {} },
+        settings: { home: { threadId } },
+      }) as unknown as EnvironmentServerConfig;
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(rosalineId);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([rosalineId, beaId]);
+    vi.mocked(useEnvironmentIdentities).mockReturnValue([
+      { environmentId: rosalineId, label: "rosaline" },
+      { environmentId: beaId, label: "bea" },
+    ]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [rosalineId, homeConfig(rosalineHomeId)],
+        [beaId, homeConfig(beaHomeId)],
+      ]),
+    );
+    vi.mocked(useProjects).mockReturnValue([flavibot]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([settledThread]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: rosalineId, projectId: flavibot.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(usePrimaryEnvironmentId).mockReset();
+      vi.mocked(useConnectedEnvironmentIds).mockReset();
+      vi.mocked(useEnvironmentIdentities).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+      vi.mocked(useHandleNewThread).mockReset();
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex h-[600px] w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+
+    await expect.element(screen.getByText("Home · rosaline")).toBeVisible();
+    await expect.element(screen.getByText("Home · bea")).toBeVisible();
+
+    await userEvent.click(
+      page.elementLocator(screen.container.querySelector('[data-slot="combobox-trigger"]')!),
+    );
+    await userEvent.click(page.getByRole("option", { name: "flavibot" }));
+
+    await expect.element(screen.getByText("No active threads in flavibot")).toBeVisible();
+    expect(screen.container.querySelectorAll('[data-testid="sidebar-home-row"]')).toHaveLength(0);
+
+    await userEvent.click(screen.getByRole("button", { name: "Show all projects" }));
+
+    await expect.element(screen.getByText("Home · rosaline")).toBeVisible();
+    await expect.element(screen.getByText("Home · bea")).toBeVisible();
+  });
+
+  it("widens once when navigating to Home or a Home child and preserves a subsequent project scope", async () => {
+    using stack = new DisposableStack();
+    const previousScopeKeys = useUiStateStore.getState().sidebarProjectScopeKeys;
+    useUiStateStore.getState().setSidebarProjectScopeKeys([]);
+    stack.defer(() => useUiStateStore.getState().setSidebarProjectScopeKeys(previousScopeKeys));
+
+    const rosalineId = EnvironmentId.make("rosaline");
+    const homeProject: Project = {
+      ...project("home"),
+      environmentId: rosalineId,
+      workspaceRoot: "/tmp/t3-home",
+    };
+    const flavibot: Project = {
+      ...project("flavibot"),
+      environmentId: rosalineId,
+    };
+    const rosalineHomeId = ThreadId.make("home-rosaline");
+    const homeChildId = ThreadId.make("home-child");
+    const homeThread: EnvironmentThreadShell = {
+      ...makeThreadFixture({
+        id: rosalineHomeId,
+        projectId: homeProject.id,
+        title: "Home",
+      }),
+      environmentId: rosalineId,
+      activeOrderKey: "a0",
+    };
+    const homeChildThread: EnvironmentThreadShell = {
+      ...makeThreadFixture({
+        id: homeChildId,
+        projectId: homeProject.id,
+        title: "Home side chat",
+        lineage: {
+          parentThreadId: rosalineHomeId,
+          relationshipToParent: "subagent",
+          rootThreadId: rosalineHomeId,
+        },
+      }),
+      environmentId: rosalineId,
+      activeOrderKey: "a1",
+    };
+    const settledThread: EnvironmentThreadShell = {
+      ...makeThreadFixture({
+        id: ThreadId.make("flavibot-settled"),
+        projectId: flavibot.id,
+        title: "Diagnose Missing Audio",
+        settledOverride: "settled",
+        settledAt: "2026-01-01T00:00:00.000Z",
+      }),
+      environmentId: rosalineId,
+      activeOrderKey: "b0",
+    };
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(rosalineId);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([rosalineId]);
+    vi.mocked(useEnvironmentIdentities).mockReturnValue([
+      { environmentId: rosalineId, label: "rosaline" },
+    ]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          rosalineId,
+          {
+            environment: { capabilities: {} },
+            homeWorkspaceRoot: homeProject.workspaceRoot,
+            settings: { home: { threadId: rosalineHomeId } },
+          } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(useProjects).mockReturnValue([homeProject, flavibot]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([homeThread, homeChildThread, settledThread]);
+    vi.mocked(useThreadRouteTarget).mockReset();
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: rosalineId, projectId: flavibot.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(usePrimaryEnvironmentId).mockReset();
+      vi.mocked(useConnectedEnvironmentIds).mockReset();
+      vi.mocked(useEnvironmentIdentities).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+      vi.mocked(useHandleNewThread).mockReset();
+    });
+
+    const routeReveal = { observedKey: null, pendingKey: null };
+    const root = createRootRoute({
+      component: () => (
+        <SidebarProvider>
+          <div className="flex h-[600px] w-64 min-w-0 flex-col overflow-hidden">
+            <Sidebar routeReveal={routeReveal} />
+          </div>
+        </SidebarProvider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({ getParentRoute: () => root, path: "/" }),
+        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+      ]),
+      history: createMemoryHistory({ initialEntries: [`/${rosalineId}/${settledThread.id}`] }),
+      disableGlobalCatchBoundary: true,
+    });
+
+    await using screen = await render(
+      <I18nProvider>
+        <RouterProvider router={router} />
+      </I18nProvider>,
+      { router: false },
+    );
+
+    // Start scoped to flavibot on a flavibot thread.
+    await userEvent.click(
+      page.elementLocator(screen.container.querySelector('[data-slot="combobox-trigger"]')!),
+    );
+    await userEvent.click(page.getByRole("option", { name: "flavibot" }));
+    await expect.element(screen.getByText("No active threads in flavibot")).toBeVisible();
+    expect(screen.container.querySelectorAll('[data-testid="sidebar-home-row"]')).toHaveLength(0);
+
+    // Navigating to Home widens the scope once; choosing flavibot again stays scoped.
+    await act(async () => {
+      await router.navigate({ to: `/${rosalineId}/${rosalineHomeId}` });
+    });
+    await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
+
+    await userEvent.click(
+      page.elementLocator(screen.container.querySelector('[data-slot="combobox-trigger"]')!),
+    );
+    await userEvent.click(page.getByRole("option", { name: "flavibot" }));
+    await expect.element(screen.getByText("No active threads in flavibot")).toBeVisible();
+    expect(screen.container.querySelectorAll('[data-testid="sidebar-home-row"]')).toHaveLength(0);
+
+    // Navigating from a project thread to a child of Home (where routeRowThreadKey resolves to
+    // Home while routeThreadKey is the child) also widens once and clears its pending reveal.
+    await act(async () => {
+      await router.navigate({ to: `/${rosalineId}/${settledThread.id}` });
+    });
+    await act(async () => {
+      await router.navigate({ to: `/${rosalineId}/${homeChildId}` });
+    });
+    await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
+
+    await userEvent.click(
+      page.elementLocator(screen.container.querySelector('[data-slot="combobox-trigger"]')!),
+    );
+    await userEvent.click(page.getByRole("option", { name: "flavibot" }));
+    await expect.element(screen.getByText("No active threads in flavibot")).toBeVisible();
+    expect(screen.container.querySelectorAll('[data-testid="sidebar-home-row"]')).toHaveLength(0);
+  });
+
+  it("renders the unscoped No projects yet empty state below Home rows", async () => {
+    using stack = new DisposableStack();
+    const previousScopeKeys = useUiStateStore.getState().sidebarProjectScopeKeys;
+    useUiStateStore.getState().setSidebarProjectScopeKeys([]);
+    stack.defer(() => useUiStateStore.getState().setSidebarProjectScopeKeys(previousScopeKeys));
+
+    const localId = EnvironmentId.make("local");
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(localId);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([localId]);
+    vi.mocked(useEnvironmentIdentities).mockReturnValue([
+      { environmentId: localId, label: "local" },
+    ]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          localId,
+          {
+            environment: { capabilities: {} },
+            settings: { home: { threadId: ThreadId.make("home-local") } },
+          } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(useProjects).mockReturnValue([]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: null,
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(usePrimaryEnvironmentId).mockReset();
+      vi.mocked(useConnectedEnvironmentIds).mockReset();
+      vi.mocked(useEnvironmentIdentities).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+      vi.mocked(useHandleNewThread).mockReset();
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex h-[600px] w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+
+    const homeRow = screen.getByTestId("sidebar-home-row").element();
+    const emptyState = screen.getByText("No projects yet").element();
+    expect(homeRow.compareDocumentPosition(emptyState) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
+      0,
+    );
   });
 });
