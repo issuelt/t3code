@@ -3106,6 +3106,55 @@ describe("EnvironmentSupervisor routes", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect(
+    "drops an in-flight resume replacement when the third loss puts its route on cooldown",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          checkRoute: () => Effect.succeed("answered"),
+          prepare: (attempt, target) =>
+            attempt === 4
+              ? Effect.sleep("2 seconds").pipe(Effect.as(preparedFor(target)))
+              : Effect.succeed(preparedFor(target)),
+          initialConfig: () => Effect.succeed(PROBE_CAPABLE_CONFIG),
+          probe: () => Effect.never,
+          checkHost: () => Effect.succeed("answered"),
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_RELAY_ENTRY, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+        const connectedTarget = Effect.gen(function* () {
+          return Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target._tag;
+        });
+
+        for (let generation = 1; generation <= 2; generation++) {
+          yield* awaitState(
+            supervisor.state,
+            (state) => state.phase === "connected" && state.generation === generation,
+          );
+          expect(yield* connectedTarget).toBe("BearerConnectionTarget");
+          yield* harness.closeLatestSession();
+          yield* TestClock.adjust("10 seconds");
+        }
+
+        yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 3,
+        );
+        expect(yield* connectedTarget).toBe("BearerConnectionTarget");
+
+        // Short resume starts a LAN replacement at 700 ms before the 3rd loss puts LAN on cooldown.
+        yield* harness.wake("application-active-probe");
+        yield* TestClock.adjust("5 seconds");
+
+        yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 4,
+        );
+        expect(yield* connectedTarget).toBe("RelayConnectionTarget");
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect.each(["network-changed", "application-active-probe"] as const)(
     "checks a silent LAN route again on %s",
     (reason) =>

@@ -38,6 +38,7 @@ import {
   threadManagementFailure,
   threadSettlement,
 } from "../mcp/OrchestratorMcpService.ts";
+import { readableDelegatedTaskId } from "../mcp/threadAccess.ts";
 import {
   cloneProject,
   createProject,
@@ -282,15 +283,19 @@ const make = Effect.gen(function* () {
                 Effect.mapError(threadManagementFailure),
               );
       const nowMs = yield* Clock.currentTimeMillis;
-      const statuses = input.statuses === undefined ? null : new Set(input.statuses);
-      const titleContains = input.titleContains?.toLocaleLowerCase();
+      const statuses =
+        input.statuses === undefined || input.statuses.length === 0
+          ? null
+          : new Set(input.statuses);
+      const titleContains = input.titleContains?.normalize("NFC").toLocaleLowerCase();
       const filtered = shells.filter(
         (thread) =>
           thread.deletedAt === null &&
           (statuses === null || statuses.has(thread.activityRunStatus ?? thread.status)) &&
           (input.settled === undefined || threadSettlement(thread).settled === input.settled) &&
           (input.snoozed === undefined || isSnoozed(thread, nowMs) === input.snoozed) &&
-          (titleContains === undefined || thread.title.toLocaleLowerCase().includes(titleContains)),
+          (titleContains === undefined ||
+            thread.title.normalize("NFC").toLocaleLowerCase().includes(titleContains)),
       );
       const cursor = input.cursor ?? 0;
       const page = filtered.slice(cursor, cursor + (input.limit ?? DEFAULT_LIST_LIMIT));
@@ -319,8 +324,19 @@ const make = Effect.gen(function* () {
           "Pass threadId to read a thread on another environment.",
         );
       }
+      const exactShell = yield* threads
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError(threadManagementFailure));
+      const candidate = exactShell === null ? readableDelegatedTaskId(threadId) : null;
+      const shell =
+        candidate === null
+          ? exactShell
+          : yield* threads.getThreadShell(candidate).pipe(Effect.mapError(threadManagementFailure));
+      if (shell === null || shell.deletedAt !== null) {
+        return yield* failure("thread_not_found", `Thread ${threadId} was not found.`);
+      }
       const target = yield* threads
-        .getThreadRecords(threadId, [
+        .getThreadRecords(shell.id, [
           "runs",
           "runtimeRequests",
           "contextTransfers",
@@ -330,13 +346,7 @@ const make = Effect.gen(function* () {
       if (target.thread.deletedAt !== null) {
         return yield* failure("thread_not_found", `Thread ${threadId} was not found.`);
       }
-      const shell = yield* threads
-        .getThreadShell(threadId)
-        .pipe(Effect.mapError(threadManagementFailure));
-      if (shell === null || shell.deletedAt !== null) {
-        return yield* failure("thread_not_found", `Thread ${threadId} was not found.`);
-      }
-      const link = formatThreadLink({ environmentId, threadId: threadId });
+      const link = formatThreadLink({ environmentId, threadId: shell.id });
       return (yield* readThreadPage(threads, target, shell, input, link, {
         newestFirst: input.beforePosition !== undefined || input.afterPosition === undefined,
       })).result;

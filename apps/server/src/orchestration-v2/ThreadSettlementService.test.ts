@@ -2585,28 +2585,29 @@ describe("ThreadSettlementServiceV2 terminals", () => {
         const requestedAt = DateTime.add(DateTime.makeUnsafe(NOW), {
           minutes: when === "after" ? 1 : -1,
         });
+        const currentRuns = [
+          {
+            id: RunId.make("run:woken-thread"),
+            threadId: settled.id,
+            ordinal: 2,
+            providerInstanceId: settled.providerInstanceId,
+            modelSelection: settled.modelSelection,
+            providerThreadId: null,
+            userMessageId: MessageId.make("message:woken-thread"),
+            rootNodeId: null,
+            activeAttemptId: null,
+            status: "queued" as const,
+            requestedAt,
+            startedAt: null,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        ];
         const fixture = yield* makeHarness({
           snapshot: makeSnapshot([]),
           currentThreads: [settled, marker],
-          currentRuns: [
-            {
-              id: RunId.make("run:woken-thread"),
-              threadId: settled.id,
-              ordinal: 2,
-              providerInstanceId: settled.providerInstanceId,
-              modelSelection: settled.modelSelection,
-              providerThreadId: null,
-              userMessageId: MessageId.make("message:woken-thread"),
-              rootNodeId: null,
-              activeAttemptId: null,
-              status: "queued",
-              requestedAt,
-              startedAt: null,
-              completedAt: null,
-              checkpointId: null,
-              contextHandoffId: null,
-            },
-          ],
+          currentRuns,
           existingWorktreePaths: ["/worktrees/woken", "/worktrees/marker"],
         });
 
@@ -2619,6 +2620,11 @@ describe("ThreadSettlementServiceV2 terminals", () => {
           assert.strictEqual(first.threadId, skips ? marker.id : settled.id);
           if (skips) {
             assert.isFalse((yield* PendingSettleScripts.PendingSettleScripts).has(settled.id));
+            // Re-emitting the same settlement after the wake finishes must not run the skipped script.
+            currentRuns.length = 0;
+            yield* fixture.publishEvent(settledEvent(settled));
+            assert.isFalse((yield* PendingSettleScripts.PendingSettleScripts).has(settled.id));
+            assert.isTrue(Option.isNone(yield* Queue.poll(fixture.scriptRuns)));
           }
         }).pipe(Effect.provide(fixture.layer));
       }),

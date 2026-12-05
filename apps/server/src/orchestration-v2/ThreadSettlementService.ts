@@ -841,6 +841,7 @@ export const make = Effect.gen(function* () {
         runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
       });
       if (runs.some((run) => DateTime.toEpochMillis(run.requestedAt) > settledAtMs)) {
+        settleActionRunAt.set(threadId, settledAtMs);
         return yield* dequeue;
       }
       // The parent's worktree belongs to the parent; shared-worktree children

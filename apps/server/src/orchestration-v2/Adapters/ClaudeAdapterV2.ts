@@ -15063,9 +15063,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             const queryPolicy = yield* queryPolicyForTurn(turnInput);
             const skills = yield* Effect.cached(userInvocableSkills(turnInput.runtimePolicy.cwd));
-            if (promptUuid !== null) {
-              runningTurnSkills.set(turnInput.providerThread.id, { providerTurnId, skills });
-            }
             const pdfReservation = yield* reserveClaudePdfBudget(
               pdfBudgets.get(nativeThreadId)!,
               persistAttachmentBudget(nativeThreadId),
@@ -15208,6 +15205,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     ? {}
                     : { cause: querySession.exitCause }),
                 });
+              }
+              if (promptUuid !== null) {
+                runningTurnSkills.set(turnInput.providerThread.id, { providerTurnId, skills });
               }
               if (
                 !isClaudeProviderContinuationTurn(turnInput) &&
@@ -15624,9 +15624,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
+            const cachedSkills = runningTurnSkills.get(turnInput.providerThread.id);
             const activeSkills =
-              runningTurnSkills.get(turnInput.providerThread.id)?.skills ??
-              userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
+              cachedSkills?.providerTurnId === turnInput.providerTurnId
+                ? cachedSkills.skills
+                : userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
             if (
               hasClaudeSkillMention(turnInput.message.text) &&
               planClaudeSkillDispatch(turnInput.message.text, yield* activeSkills) !== undefined

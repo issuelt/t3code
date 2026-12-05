@@ -41,6 +41,12 @@ function readBounds(list: HTMLElement) {
 export function createSidebarShiftGuard(list: HTMLElement) {
   const view = list.ownerDocument.defaultView;
   let bounds = readBounds(list);
+  // Bands recently vacated by a non-user shift; catches a second update arriving mid-animation.
+  const recentOccupied: Array<{
+    readonly top: number;
+    readonly bottom: number;
+    readonly until: number;
+  }> = [];
   const movedAt = new WeakMap<Element, number>();
   let lastInputAt = Number.NEGATIVE_INFINITY;
   // Pointers still down on a dropped press. Only their own release or cancel ends the drop, so
@@ -115,6 +121,13 @@ export function createSidebarShiftGuard(list: HTMLElement) {
       const next = readBounds(list);
       const now = performance.now();
       const ownMove = now - lastInputAt < OWN_INPUT_WINDOW_MS;
+      if (ownMove) {
+        recentOccupied.length = 0;
+      } else {
+        for (let i = recentOccupied.length - 1; i >= 0; i--) {
+          if (recentOccupied[i]!.until <= now) recentOccupied.splice(i, 1);
+        }
+      }
       for (const [row, { top, bottom }] of next) {
         const previous = bounds.get(row);
         if (previous !== undefined) {
@@ -132,11 +145,28 @@ export function createSidebarShiftGuard(list: HTMLElement) {
               break;
             }
           }
+          if (!replaced) {
+            for (const prev of recentOccupied) {
+              if (top < prev.bottom && bottom > prev.top) {
+                replaced = true;
+                break;
+              }
+            }
+          }
           if (!replaced) continue;
         }
         // The latest move decides: one the user caused clears an earlier mark.
         if (ownMove) movedAt.delete(row);
         else movedAt.set(row, now);
+      }
+      if (!ownMove) {
+        const until = now + MOVED_ROW_PRESS_DELAY_MS;
+        for (const [row, prev] of bounds) {
+          const current = next.get(row);
+          if (current === undefined || Math.abs(current.top - prev.top) * 2 >= row.offsetHeight) {
+            recentOccupied.push({ top: prev.top, bottom: prev.bottom, until });
+          }
+        }
       }
       bounds = next;
     },

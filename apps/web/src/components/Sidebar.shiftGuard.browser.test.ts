@@ -135,6 +135,26 @@ describe("sidebar shift guard", () => {
     expect(list.pressed).toEqual(["A"]);
   });
 
+  it("guards a row appended into space another row just vacated in a back-to-back update", async () => {
+    await using screen = await render(null);
+    using list = mountList(screen.container, ["A", "B"]);
+    using clock = manualClock();
+
+    list.remove("A");
+    list.guard.update();
+
+    clock.advance(50);
+    list.add("C");
+    list.guard.update();
+
+    await userEvent.click(list.button("C"));
+    expect(list.pressed).toEqual([]);
+
+    clock.advance(500);
+    await userEvent.click(list.button("C"));
+    expect(list.pressed).toEqual(["C"]);
+  });
+
   it("lets the user act on the row their own press moved", async () => {
     await using screen = await render(null);
     using list = mountList(screen.container, ["A", "B", "C"]);

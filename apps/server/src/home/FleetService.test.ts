@@ -861,3 +861,55 @@ it.effect("sends a correlated manual answer without creating another request", (
     });
   }).pipe(Effect.provide(layer));
 });
+
+it.effect("matches canonically equivalent accented titles in threads.list", () => {
+  const cafe = shell("cafe", "a", 1, { title: "Cafe\u0301 notes" });
+  const { layer } = setup({
+    listProjectThreads: () => Effect.succeed([{ id: cafe.id }] as never),
+    getShellSnapshot: () =>
+      Effect.succeed({
+        schemaVersion: 1,
+        snapshotSequence: 0,
+        threads: [cafe],
+        archivedThreads: [],
+      }),
+  });
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const result = yield* fleet.execute({
+      actor,
+      request: { op: "threads.list", input: { titleContains: "caf\u00e9", statuses: [] } },
+    });
+    expect(result).toMatchObject({ total: 1, threads: [{ threadId: "cafe" }] });
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("reads a delegated thread when given an unencoded delegated-task threadId", () => {
+  const encodedId = ThreadId.make(
+    "thread:delegated-task:command%3Amcp%3A11111111-1111-1111-1111-111111111111%3Adelegate-task%3A22222222-2222-2222-2222-222222222222",
+  );
+  const unencodedId = ThreadId.make(
+    "thread:delegated-task:command:mcp:11111111-1111-1111-1111-111111111111:delegate-task:22222222-2222-2222-2222-222222222222",
+  );
+  const encodedShell = shell(encodedId, "a", 1, { title: "Delegated child" });
+  const { layer } = setup({
+    getThreadShell: (id) => Effect.succeed(id === encodedId ? encodedShell : null),
+    getThreadRecords: (id) =>
+      Effect.succeed({
+        thread: { ...encodedShell, id },
+        runs: [],
+        runtimeRequests: [],
+        contextTransfers: [],
+        providerTurns: [],
+      } as never),
+    getTimelinePage: () => Effect.succeed({ items: [], hasMore: false, nextCursor: null } as never),
+  });
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const result = yield* fleet.execute({
+      actor,
+      request: { op: "threads.read", input: { threadId: unencodedId, view: "messages" } },
+    });
+    expect(result).toMatchObject({ thread: { threadId: encodedId, title: "Delegated child" } });
+  }).pipe(Effect.provide(layer));
+});
