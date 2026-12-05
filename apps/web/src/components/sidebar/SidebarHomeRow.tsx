@@ -19,15 +19,14 @@ import { CSS } from "@dnd-kit/utilities";
 import { HouseIcon } from "lucide-react";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  hasUnseenCompletion,
+  resolveThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import { useQuietThreadShell } from "../../state/entities";
 import { useUiStateStore } from "../../uiStateStore";
 import { cn } from "../../lib/utils";
-import {
-  hasUnseenCompletion,
-  resolveThreadLastVisitedAt,
-  resolveSidebarThreadStatus,
-  type SidebarV2TopStatusKind,
-} from "../Sidebar.logic";
+import { resolveThreadLastVisitedAt, type SidebarV2TopStatusKind } from "../Sidebar.logic";
 import { SIDEBAR_TOP_STATUS, sidebarTopStatusKind } from "./sidebarTopStatus";
 import { SidebarTopRow } from "./SidebarTopRow";
 
@@ -133,7 +132,7 @@ const SidebarHomeRow = memo(function SidebarHomeRow(props: {
   const topStatusKind =
     thread === null
       ? null
-      : sidebarTopStatusKind(resolveSidebarThreadStatus(thread), {
+      : sidebarTopStatusKind(resolveThreadListStatus(thread), {
           isUnread: hasUnseenCompletion({
             ...thread,
             lastVisitedAt: resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt),

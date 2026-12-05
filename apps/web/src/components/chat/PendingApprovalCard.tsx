@@ -39,7 +39,6 @@ export function PendingApprovalCard({
       actions={
         <>
           <ComposerPendingApprovalActions
-            presentation="inline"
             requestId={approval.requestId}
             isResponding={responding}
             canRespond={approval.responseCapability === "live"}

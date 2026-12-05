@@ -11,7 +11,8 @@ import {
 } from "lucide-react";
 import { msg, type Msg } from "gt-react";
 
-import type { SidebarThreadStatus, SidebarV2TopStatusKind } from "../Sidebar.logic";
+import type { ThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
+import type { SidebarV2TopStatusKind } from "../Sidebar.logic";
 
 // Labels are messages; resolve them where they render.
 // No shimmer: a label that animates forever is noise in a list full of them
@@ -68,7 +69,7 @@ export const SIDEBAR_TOP_STATUS: Record<
 };
 
 export function sidebarTopStatusKind(
-  status: SidebarThreadStatus,
+  status: ThreadListStatus,
   attention: { readonly isUnread: boolean; readonly isWoke?: boolean },
 ): SidebarV2TopStatusKind | null {
   if (status === "preparing") return "working";

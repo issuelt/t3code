@@ -171,7 +171,7 @@ const handlers = {
       return yield* service.createThreads(scope, input);
     }),
   ),
-  t3_thread_list: McpToolAccess.reads((input) =>
+  t3_thread_list: McpToolAccess.readsHistory((input) =>
     Effect.gen(function* () {
       const routed = yield* routeHome("threads.list", input);
       if (Option.isSome(routed)) return routed.value;
@@ -180,7 +180,7 @@ const handlers = {
       return yield* service.listThreads(scope, input);
     }),
   ),
-  t3_thread_read: McpToolAccess.reads((rawInput) =>
+  t3_thread_read: McpToolAccess.readsHistory((rawInput) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       // "This thread" is named here, since Home's read goes by id.

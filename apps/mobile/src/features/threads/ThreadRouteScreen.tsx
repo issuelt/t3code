@@ -21,6 +21,7 @@ import {
   useEffectEvent,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import { msg, useGT, useMessages } from "gt-react-native";
@@ -104,12 +105,15 @@ import { useSelectedThreadWorktree } from "../../state/use-selected-thread-workt
 import { useMissingWorkspace } from "./useThreadWorkspace";
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
+import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 import { homeEnvironment } from "../../state/home";
 import { threadEnvironment } from "../../state/threads";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { useProjects } from "../../state/entities";
+import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import {
   projectThreadContentPresentation,
   THREAD_CONTENT_READY,
@@ -581,6 +585,25 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   );
 }
 
+function ThreadRouteHeader(
+  props: Omit<ComponentProps<typeof ThreadHeader>, "subtitle"> & {
+    readonly project: EnvironmentProject | null;
+    readonly statusLabel: string | null;
+    readonly environmentLabel: string | null;
+    readonly originLabel: string | null;
+  },
+) {
+  const projects = useProjects();
+  const projectGroupingSettings = useMobileProjectGroupingSettings();
+  const { project, statusLabel, environmentLabel, originLabel, ...headerProps } = props;
+  const projectTitle = project
+    ? resolveProjectDisplayTitle(project, projects, projectGroupingSettings)
+    : null;
+  const subtitle =
+    statusLabel ?? [projectTitle, environmentLabel, originLabel].filter(Boolean).join(" · ");
+  return <ThreadHeader {...headerProps} subtitle={subtitle} />;
+}
+
 function ThreadRouteContent(
   props: ThreadRouteScreenProps & {
     readonly selectedThreadDetailState: ReturnType<typeof useSelectedThreadDetailState>;
@@ -784,18 +807,13 @@ function ThreadRouteContent(
       : scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId);
   // The title it had at delegation, until this client sees the parent itself.
   const delegatedFromThread = useThreadShell(delegatedFromRef);
-  const headerSubtitle = [
-    selectedThreadProject?.title ?? null,
-    selectedEnvironmentConnection?.environmentLabel ?? null,
-    // A linked environment's delegated task names its parent; other linked work its origin.
+  // A linked environment's delegated task names its parent; other linked work its origin.
+  const headerOriginLabel =
     delegatedFrom !== null
       ? gt`Subagent of ${{ title: delegatedFromThread?.title ?? delegatedFrom.title }}`
       : selectedThread?.linkOrigin
         ? gt`From ${{ origin: selectedThread.linkOrigin.label }}`
-        : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+        : null;
   const startFreshHome = useAtomCommand(homeEnvironment.startFresh, { reportFailure: false });
   const gitStatus = useEnvironmentQuery(
     selectedThread !== null && selectedThreadCwd !== null && !isActiveHomeThread
@@ -1386,9 +1404,12 @@ function ThreadRouteContent(
       <ThreadScreenBinding
         header={
           props.inspectorPresentation ? null : (
-            <ThreadHeader
+            <ThreadRouteHeader
               title={selectedThread.title}
-              subtitle={threadStatusLabel ?? headerSubtitle}
+              project={selectedThreadProject}
+              statusLabel={threadStatusLabel}
+              environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
+              originLabel={headerOriginLabel}
               gitControls={threadGitControlProps}
               homeMenu={homeHeaderMenu}
               hasThreadCwd={selectedThreadCwd !== null}

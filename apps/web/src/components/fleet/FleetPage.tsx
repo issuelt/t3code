@@ -15,6 +15,10 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { BriefcaseIcon, InboxIcon } from "lucide-react";
 
+import {
+  hasUnseenCompletion,
+  resolveThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import { isElectron } from "../../env";
 import { cn } from "../../lib/utils";
 import { providerModelLabel } from "../../providerInstances";
@@ -31,11 +35,7 @@ import { PullRequestRowLines } from "../pullRequest/PullRequestListRow";
 import { PAGE_ROW_BUTTON_CLASS } from "../pullRequest/PullRequestRow";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { resolvePullRequestState } from "../pullRequest/pullRequestPresentation";
-import {
-  hasUnseenCompletion,
-  resolveSidebarThreadStatus,
-  resolveThreadLastVisitedAt,
-} from "../Sidebar.logic";
+import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { SIDEBAR_TOP_STATUS, sidebarTopStatusKind } from "../sidebar/sidebarTopStatus";
 import { Badge } from "../ui/badge";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
@@ -136,7 +136,7 @@ function FleetChiefRow({
     (state) =>
       state.threadLastVisitedAtById[scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id))],
   );
-  const statusKind = sidebarTopStatusKind(resolveSidebarThreadStatus(shell), {
+  const statusKind = sidebarTopStatusKind(resolveThreadListStatus(shell), {
     isUnread: hasUnseenCompletion({
       ...shell,
       lastVisitedAt: resolveThreadLastVisitedAt(shell.lastVisitedAt, localLastVisitedAt),

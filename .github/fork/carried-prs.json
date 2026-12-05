@@ -107,11 +107,6 @@
       "closedUpstream": true
     },
     {
-      "number": 44833,
-      "takenSha": "0b81adbc677cbdb6adcf10671dc98012bebfceab",
-      "reason": "Typing, scrolling and switching threads re-render far fewer components"
-    },
-    {
       "number": 44850,
       "takenSha": "80094f2d715e73724a8aabaa476f1e9b3abac263",
       "reason": "Routes that keep dropping sessions cool down; DPoP ath hashes are cached",
@@ -137,7 +132,7 @@
       "number": 47616,
       "takenSha": "163635ddfbe99a1ab46efcdfb6c23ccd80f4dbf3",
       "reason": "Queued-message commands read only the runs they act on",
-      "note": "Upstream #47544 rewrote the queued-run.start and queue.resume read, so the fork takes upstream's there and carries only the edit, reorder, cancel and steer reads."
+      "note": "Upstream #47544 rewrote the queued-run.start and queue.resume read, so the fork takes upstream's there and carries only the edit, reorder, cancel and steer reads. cb588a26d5 only merges upstream main into the PR and resolves a control-reads test conflict; the fork resolved that merge itself."
     },
     {
       "number": 47628,
