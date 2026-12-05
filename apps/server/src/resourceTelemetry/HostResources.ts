@@ -147,6 +147,146 @@ export function psiAverage(
   return value === undefined ? null : Number(value);
 }
 
+export interface BlockDeviceSample {
+  readonly busyMs: number;
+  readonly inFlight: boolean;
+}
+
+export interface BlockReading {
+  readonly at: number;
+  readonly devices: ReadonlyMap<string, BlockDeviceSample> | null;
+}
+
+/**
+ * `/proc/diskstats` over whole devices (partitions repeat theirs): an upper bound on each
+ * device's milliseconds with I/O in flight. Before Linux 6.10 `io_ticks` drops time when a
+ * request starts beside a running one, so completed-request time stands in: looser, never below.
+ */
+export function blockDeviceActivity(
+  diskstats: string,
+  devices: ReadonlySet<string>,
+  kernelRelease: string,
+): ReadonlyMap<string, BlockDeviceSample> | null {
+  const [major = 0, minor = 0] = kernelRelease.split(".").map((part) => Number.parseInt(part, 10));
+  const busyField = major > 6 || (major === 6 && minor >= 10) ? 12 : 13;
+  const result = new Map<string, BlockDeviceSample>();
+  for (const line of diskstats.split("\n")) {
+    const fields = line.trim().split(/\s+/);
+    const name = fields[2] ?? "";
+    const requests = Number(fields[11]);
+    const busyMs = Number(fields[busyField]);
+    if (!devices.has(name) || !Number.isFinite(requests) || !Number.isFinite(busyMs)) {
+      continue;
+    }
+    result.set(name, { busyMs, inFlight: requests > 0 });
+  }
+  return result.size > 0 ? result : null;
+}
+
+/**
+ * Upper bound, in percent, on the share of the readings' span that local block devices had I/O
+ * in flight. Disjoint busy devices add up within each interval, capped at the interval length.
+ * Null when readings cannot bound the span (unreadable stats or a counter reset).
+ */
+export function blockBusyPercent(readings: ReadonlyArray<BlockReading>): number | null {
+  const first = readings[0];
+  const last = readings.at(-1);
+  if (!first || !last || last.at <= first.at) return null;
+  let busyMs = 0;
+  for (let index = 0; index < readings.length; index++) {
+    const reading = readings[index]!;
+    if (reading.devices === null) return null;
+    if (index === 0) continue;
+    const before = readings[index - 1]!;
+    if (before.devices === null) return null;
+    const elapsed = reading.at - before.at;
+    if (elapsed <= 0) continue;
+    let intervalBusyMs = 0;
+    for (const [name, current] of reading.devices) {
+      const earlier = before.devices.get(name);
+      if (earlier === undefined) {
+        if (current.inFlight) intervalBusyMs += elapsed;
+        continue;
+      }
+      if (current.busyMs < earlier.busyMs) return null;
+      // Neither counter moves while a lone request hangs, so staying in flight fills the interval.
+      intervalBusyMs +=
+        earlier.inFlight && current.inFlight
+          ? elapsed
+          : Math.min(elapsed, current.busyMs - earlier.busyMs);
+    }
+    busyMs += Math.min(elapsed, intervalBusyMs);
+  }
+  return Math.min(100, (busyMs / (last.at - first.at)) * 100);
+}
+
+// Types on an anonymous device (major 0) whose waits still end at a block device, or nowhere.
+const LOCAL_ANONYMOUS_FILESYSTEMS = new Set([
+  "autofs",
+  "bcachefs",
+  "binder",
+  "binfmt_misc",
+  "bpf",
+  "btrfs",
+  "cgroup",
+  "cgroup2",
+  "configfs",
+  "debugfs",
+  "devpts",
+  "devtmpfs",
+  "ecryptfs",
+  "efivarfs",
+  "fuse.lxcfs",
+  // Passes documents through from other mounts, which are judged by their own rows.
+  "fuse.portal",
+  "fusectl",
+  "hugetlbfs",
+  "mqueue",
+  "nfsd",
+  "nsfs",
+  "overlay",
+  "proc",
+  "pstore",
+  "ramfs",
+  "rootfs",
+  "rpc_pipefs",
+  "securityfs",
+  "selinuxfs",
+  "sysfs",
+  "tmpfs",
+  "tracefs",
+  "zfs",
+]);
+
+/**
+ * Whether `/proc/self/mountinfo` has a mount whose stalls may never reach a block device
+ * (NFS, CIFS, 9p, virtiofs, FUSE). Checked only when the agents slice is unavailable.
+ */
+export function mountsOffBlockDevices(mountinfo: string, ownAppDir?: string): boolean {
+  const mounts = mountinfo.split("\n").filter((line) => line.trim() !== "");
+  if (mounts.length === 0) return true;
+  const normalizedAppDir = ownAppDir?.replace(/\/+$/, "") || undefined;
+  for (const line of mounts) {
+    const mount = /^\d+ \d+ (\d+):\d+ \S+ (\S+) .*? - (\S+) /.exec(line);
+    if (!mount) return true;
+    if (mount[1] !== "0") continue;
+    const type = mount[3]!;
+    const mountPoint = mount[2]!.replace(/\\(\d{3})/g, (_, octal: string) =>
+      String.fromCharCode(Number.parseInt(octal, 8)),
+    );
+    // The AppImage this server runs from is a FUSE mount of a local file.
+    if (
+      normalizedAppDir !== undefined &&
+      type.startsWith("fuse.") &&
+      mountPoint === normalizedAppDir
+    ) {
+      continue;
+    }
+    if (!LOCAL_ANONYMOUS_FILESYSTEMS.has(type)) return true;
+  }
+  return false;
+}
+
 export interface PressureSample {
   /** Linux PSI avg10 percentages for memory. */
   readonly memorySome: number | null;
@@ -159,6 +299,9 @@ export interface PressureSample {
   /** Linux PSI avg60 percentages; a minute, so a build's burst is not an overload. */
   readonly cpuSome: number | null;
   readonly ioFull: number | null;
+  readonly agentsIoFull: number | null;
+  /** Upper bound on the share of the last minute local block devices had I/O in flight. */
+  readonly blockBusy: number | null;
   /** One-minute load average per CPU, where PSI is missing. */
   readonly loadPerCpu: number | null;
   /** Share of CPU time idle since the previous sample. */
@@ -181,6 +324,8 @@ const RANK = { none: 0, elevated: 1, severe: 2 } as const;
 const EXIT_RATIO = 0.4;
 const SATURATED_CPU_IDLE = 0.1;
 const SHORT_MEMORY_SHARE = 0.1;
+const IO_ELEVATED = 10;
+const IO_SEVERE = 30;
 const GiB = 1024 ** 3;
 
 const worst = (levels: ReadonlyArray<HostPressureLevel>): HostPressureLevel =>
@@ -272,7 +417,22 @@ export function nextPressureLevels(
             sample.cpuIdle,
           )
         : previous.cpu;
-  const io = sample.ioFull === null ? previous.io : grade(previous.io, sample.ioFull, 10, 30);
+  // Host io PSI also counts waits with no storage at work (e.g. idle io_uring pollers like
+  // Ghostty), so host PSI is capped by local block-device busyness; the agents slice still catches
+  // stalls on network or FUSE mounts and cgroup io.max limits.
+  const hostIo =
+    sample.ioFull === null
+      ? null
+      : sample.blockBusy === null
+        ? sample.ioFull
+        : Math.min(sample.ioFull, sample.blockBusy);
+  const io =
+    hostIo !== null || sample.agentsIoFull !== null
+      ? worst([
+          grade(previous.io, hostIo, IO_ELEVATED, IO_SEVERE),
+          grade(previous.io, sample.agentsIoFull, IO_ELEVATED, IO_SEVERE),
+        ])
+      : previous.io;
   const disk =
     sample.diskFreeBytes === null || sample.diskTotalBytes === null
       ? previous.disk
@@ -286,6 +446,7 @@ const EPISODE_GAP_MS = 30_000;
 const MAX_UNREAD_PRESSURE_SAMPLES = 6;
 const HEAVIEST_AGENT_COUNT = 3;
 const CPU_SAMPLE_MAX_AGE_MS = 30_000;
+const BLOCK_BUSY_WINDOW_MS = 60_000;
 
 /** Up to about an eighth coarser, so ordinary growth does not push an update every sample. */
 export function roundCoarsely(bytes: number): number {
@@ -328,6 +489,8 @@ function cgroupNumber(text: string, pattern: RegExp): number | null {
 const make = Effect.fn("makeHostResources")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
+  const environment = yield* HostProcess.Environment;
+  const kernelRelease = yield* HostProcess.KernelRelease;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
@@ -337,6 +500,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const lastSampledAt = yield* Ref.make<number | null>(null);
   const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
+  const blockReadings = yield* Ref.make<ReadonlyArray<BlockReading>>([]);
   const lastAgentCpu = yield* Ref.make<{
     readonly at: number;
     readonly usage: ReadonlyMap<string, number>;
@@ -442,15 +606,45 @@ const make = Effect.fn("makeHostResources")(function* () {
     );
   });
 
+  const hasIoMax = Effect.fnUntraced(function* (cgroup: string | null) {
+    if (cgroup === null) return false;
+    for (
+      let current = cgroup;
+      current.length >= CGROUP_ROOT.length;
+      current = current.slice(0, current.lastIndexOf("/"))
+    ) {
+      if (/(?:rbps|wbps|riops|wiops)=\d+/.test(yield* readFile(`${current}/io.max`))) return true;
+      if (current === CGROUP_ROOT) break;
+    }
+    return false;
+  });
+
+  const readBlockDevices = Effect.gen(function* () {
+    const names = yield* fs.readDirectory("/sys/block").pipe(Effect.orElseSucceed(() => []));
+    const devices =
+      names.length === 0
+        ? null
+        : blockDeviceActivity(yield* readFile("/proc/diskstats"), new Set(names), kernelRelease);
+    return {
+      at: yield* Clock.currentTimeMillis,
+      devices,
+    } satisfies BlockReading;
+  });
+
   // Untraced: it runs every few seconds while a client listens.
   const samplePressure = Effect.fnUntraced(function* () {
     const linux = platform === "linux";
     const agents = linux ? yield* agentScope.controlGroups : undefined;
     const memoryPsi = linux ? yield* readFile("/proc/pressure/memory") : "";
     const cpuPsi = linux ? yield* readFile("/proc/pressure/cpu") : "";
-    const ioPsi = linux ? yield* readFile("/proc/pressure/io") : "";
+    // `/proc/pressure/io` is host-wide inside a container; the root cgroup reports only it.
+    const ioPsi = linux
+      ? (yield* readFile(`${CGROUP_ROOT}/io.pressure`)) || (yield* readFile("/proc/pressure/io"))
+      : "";
     const agentsPsi =
-      agents === undefined ? "" : yield* readFile(`/sys/fs/cgroup${agents.slice}/memory.pressure`);
+      agents === undefined ? "" : yield* readFile(`${CGROUP_ROOT}${agents.slice}/memory.pressure`);
+    const agentsIoPsi =
+      agents === undefined ? "" : yield* readFile(`${CGROUP_ROOT}${agents.slice}/io.pressure`);
     const meminfo = agents === undefined ? "" : yield* readFile("/proc/meminfo");
     const memoryAvailable = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
     const memoryTotal = /^MemTotal:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
@@ -460,6 +654,8 @@ const make = Effect.fn("makeHostResources")(function* () {
         ? yield* nativeTelemetry.memoryPressureLevel.pipe(Effect.orElseSucceed(() => null))
         : null;
     const cpuSome = psiAverage(cpuPsi, "some", "avg60");
+    const ioFull = psiAverage(ioPsi, "full", "avg60");
+    const agentsIoFull = psiAverage(agentsIoPsi, "full", "avg60");
     // Windows reports a zero load average, which would read as calm.
     const loadPerCpu =
       cpuSome === null && platform !== "win32"
@@ -468,10 +664,17 @@ const make = Effect.fn("makeHostResources")(function* () {
     const previous = yield* Ref.get(levels);
     // Host PSI also counts tasks a cgroup outside T3 holds back at its own cpu.max, so a level it
     // would raise is checked against the CPUs and the quotas the server itself has.
-    const cgroup =
-      cpuSome !== null && cpuPsiLevel(previous.cpu, cpuSome) !== "none"
-        ? yield* serverCgroup
-        : undefined;
+    const needsCpuCgroup = cpuSome !== null && cpuPsiLevel(previous.cpu, cpuSome) !== "none";
+    const needsIoCgroup = ioFull !== null && agentsIoFull === null;
+    const resolvedCgroup = needsCpuCgroup || needsIoCgroup ? yield* serverCgroup : null;
+    const cgroup = needsCpuCgroup ? resolvedCgroup : undefined;
+    // Without the agents slice, off-block-device mounts or a cgroup io.max throttle can stall T3
+    // while local disks are idle, so only cap host I/O PSI when neither is present.
+    const canCapHostIo =
+      ioFull !== null &&
+      (agentsIoFull !== null ||
+        (!(yield* hasIoMax(resolvedCgroup)) &&
+          !mountsOffBlockDevices(yield* readFile("/proc/self/mountinfo"), environment.APPDIR)));
     // Load can far exceed busy CPUs (Linux counts disk waits; a swapping Mac read 9.6 on 8 cores
     // at 85% idle), so it means work waits for a CPU only while the CPUs are nearly all busy.
     let hostCpu =
@@ -487,14 +690,40 @@ const make = Effect.fn("makeHostResources")(function* () {
           ? yield* readServerCpu(cgroup, { ancestors: true })
           : null;
     let cpuIdle = cpuIdleBetween(yield* Ref.get(lastHostCpu), hostCpu);
-    if (cgroup !== undefined && cpuIdle === null) {
+    const firstBlockReading = canCapHostIo ? yield* readBlockDevices : null;
+    const keptBlockReadings =
+      firstBlockReading === null
+        ? []
+        : (yield* Ref.get(blockReadings)).filter(
+            (earlier) => firstBlockReading.at - earlier.at <= BLOCK_BUSY_WINDOW_MS,
+          );
+    const needsCpuFollowup = cgroup !== undefined && cpuIdle === null;
+    const needsIoFollowup =
+      firstBlockReading !== null &&
+      firstBlockReading.devices !== null &&
+      keptBlockReadings.length === 0 &&
+      ioFull !== null &&
+      ioFull >= IO_ELEVATED * EXIT_RATIO;
+    if (needsCpuFollowup || needsIoFollowup) {
       // No recent reading to compare with, as on the first sample: take a second one now.
-      const earlier = hostCpu;
       yield* Effect.sleep("200 millis");
+    }
+    if (needsCpuFollowup) {
+      const earlier = hostCpu;
       hostCpu = yield* readServerCpu(cgroup, { ancestors: true });
       cpuIdle = cpuIdleBetween(earlier, hostCpu);
     }
     yield* Ref.set(lastHostCpu, hostCpu);
+    let blockBusy: number | null = null;
+    if (firstBlockReading !== null) {
+      const nextBlockReadings = needsIoFollowup
+        ? [firstBlockReading, yield* readBlockDevices]
+        : [...keptBlockReadings, firstBlockReading];
+      yield* Ref.set(blockReadings, nextBlockReadings);
+      blockBusy = blockBusyPercent(nextBlockReadings);
+    } else {
+      yield* Ref.set(blockReadings, []);
+    }
     const disk = yield* diskSpace;
     const sample: PressureSample = {
       memorySome: psiAverage(memoryPsi, "some", "avg10"),
@@ -506,7 +735,9 @@ const make = Effect.fn("makeHostResources")(function* () {
           : Number(memoryAvailable) / Number(memoryTotal),
       darwinMemoryLevel,
       cpuSome,
-      ioFull: psiAverage(ioPsi, "full", "avg60"),
+      ioFull,
+      agentsIoFull,
+      blockBusy,
       loadPerCpu,
       cpuIdle,
       diskFreeBytes: disk?.free ?? null,
@@ -521,7 +752,7 @@ const make = Effect.fn("makeHostResources")(function* () {
           ? counts.memory + 1
           : 0,
       cpu: cpuSome === null && (loadPerCpu === null || cpuIdle === null) ? counts.cpu + 1 : 0,
-      io: sample.ioFull === null ? counts.io + 1 : 0,
+      io: sample.ioFull === null && sample.agentsIoFull === null ? counts.io + 1 : 0,
       disk: disk === null ? counts.disk + 1 : 0,
     }));
     const graded = nextPressureLevels(previous, sample);

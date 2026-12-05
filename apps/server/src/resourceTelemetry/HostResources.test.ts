@@ -110,6 +110,14 @@ const linuxHost = (files: Record<string, ReadonlyArray<string>>) => {
             reads.set(path, index + 1);
             return Effect.succeed(values[Math.min(index, values.length - 1)]!);
           },
+          readDirectory: (path) =>
+            Effect.succeed([
+              ...new Set(
+                Object.keys(files)
+                  .filter((file) => file.startsWith(`${path}/`))
+                  .map((file) => file.slice(path.length + 1).split("/")[0]!),
+              ),
+            ]),
         }),
         Layer.succeed(HostProcess.Platform, "linux"),
         NativeTelemetryClient.layerTest(),
@@ -273,6 +281,8 @@ const quiet: HostResources.PressureSample = {
   darwinMemoryLevel: null,
   cpuSome: 0,
   ioFull: 0,
+  agentsIoFull: 0,
+  blockBusy: null,
   loadPerCpu: null,
   cpuIdle: null,
   diskFreeBytes: 500 * GiB,
@@ -286,6 +296,8 @@ const unread: HostResources.PressureSample = {
   darwinMemoryLevel: null,
   cpuSome: null,
   ioFull: null,
+  agentsIoFull: null,
+  blockBusy: null,
   loadPerCpu: null,
   cpuIdle: null,
   diskFreeBytes: null,
@@ -472,6 +484,113 @@ describe("pressure levels", () => {
     const capped = { ...quiet, cpuSome: 59.5, cpuIdle: 0.78 };
     expect(HostResources.nextPressureLevels(levels({}), capped).cpu).toBe("none");
     expect(HostResources.nextPressureLevels(levels({ cpu: "severe" }), capped).cpu).toBe("none");
+  });
+
+  it("bounds local storage stalls by block-device busy time", () => {
+    const disk = (name: string, inFlight: number, ioTicks: number, timeInQueue = ioTicks * 2) =>
+      `   8       0 ${name} 5 0 9 1 7 0 3 2 ${inFlight} ${ioTicks} ${timeInQueue} 0 0 0 0 0 0\n`;
+    const devices = new Set(["sda", "sdb"]);
+    const reading = (at: number, stats: string, kernel = "6.18.65") => ({
+      at,
+      devices: HostResources.blockDeviceActivity(stats, devices, kernel),
+    });
+
+    // Partitions repeat their whole device's counters; kernels before 6.10 use weighted queue time.
+    expect(
+      HostResources.blockDeviceActivity(
+        disk("sda", 0, 500, 900) + disk("sda1", 0, 500),
+        devices,
+        "6.18.65",
+      ),
+    ).toEqual(new Map([["sda", { busyMs: 500, inFlight: false }]]));
+    expect(HostResources.blockDeviceActivity(disk("sda", 0, 500, 900), devices, "6.8.0")).toEqual(
+      new Map([["sda", { busyMs: 900, inFlight: false }]]),
+    );
+    expect(HostResources.blockDeviceActivity("", devices, "6.18.65")).toBeNull();
+
+    // Disjoint stalls across two disks add up.
+    expect(
+      HostResources.blockBusyPercent([
+        reading(0, disk("sda", 0, 0) + disk("sdb", 0, 0)),
+        reading(30_000, disk("sda", 0, 12_000) + disk("sdb", 0, 0)),
+        reading(60_000, disk("sda", 0, 12_000) + disk("sdb", 0, 12_000)),
+      ]),
+    ).toBe(40);
+
+    // A hung request stays in flight while counters stall; a single transient in-flight sample does not.
+    expect(
+      HostResources.blockBusyPercent([
+        reading(0, disk("sda", 1, 700)),
+        reading(5_000, disk("sda", 1, 700)),
+      ]),
+    ).toBe(100);
+    expect(
+      HostResources.blockBusyPercent([
+        reading(0, disk("sda", 0, 700)),
+        reading(5_000, disk("sda", 1, 705)),
+      ]),
+    ).toBe(0.1);
+
+    // Removing a device keeps the window valid; a counter reset clears the bound.
+    expect(
+      HostResources.blockBusyPercent([
+        reading(0, disk("sda", 0, 1_000) + disk("sdb", 0, 5_000)),
+        reading(10_000, disk("sda", 0, 1_000)),
+      ]),
+    ).toBe(0);
+    expect(
+      HostResources.blockBusyPercent([
+        reading(0, disk("sda", 0, 1_000)),
+        reading(10_000, disk("sda", 0, 500)),
+      ]),
+    ).toBeNull();
+  });
+
+  it("distinguishes local mounts and own AppImage from off-block-device mounts", () => {
+    const local =
+      "22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n" +
+      "23 22 0:21 / /proc rw,nosuid shared:5 - proc proc rw\n" +
+      "30 22 0:59 / /run/user/1000/doc rw shared:498 - fuse.portal portal rw,user_id=1000\n" +
+      "67 22 0:109 / /tmp/.mount_T3-Code ro shared:252 - fuse.T3-Code.AppImage T3-Code.AppImage ro\n";
+    expect(HostResources.mountsOffBlockDevices(local, "/tmp/.mount_T3-Code")).toBe(false);
+    expect(HostResources.mountsOffBlockDevices(local)).toBe(true);
+    expect(
+      HostResources.mountsOffBlockDevices(
+        `${local}90 22 0:60 / /mnt/nas rw shared:10 - nfs4 10.0.0.1:/export rw\n`,
+        "/tmp/.mount_T3-Code",
+      ),
+    ).toBe(true);
+    expect(HostResources.mountsOffBlockDevices("")).toBe(true);
+  });
+
+  it("caps host I/O PSI by block-device busyness while keeping agents-slice stalls", () => {
+    // Idle io_uring pollers (e.g. Ghostty) inflate host PSI while disks and agents stay idle.
+    expect(
+      HostResources.nextPressureLevels(levels({}), {
+        ...quiet,
+        ioFull: 75,
+        agentsIoFull: 0,
+        blockBusy: 1,
+      }).io,
+    ).toBe("none");
+    // Real local disk overload still warns even when no agents are running.
+    expect(
+      HostResources.nextPressureLevels(levels({}), {
+        ...quiet,
+        ioFull: 50,
+        agentsIoFull: null,
+        blockBusy: 80,
+      }).io,
+    ).toBe("severe");
+    // Off-block-device stalls (e.g. NFS/FUSE) affecting agents still warn while local disks are idle.
+    expect(
+      HostResources.nextPressureLevels(levels({}), {
+        ...quiet,
+        ioFull: 50,
+        agentsIoFull: 40,
+        blockBusy: 0,
+      }).io,
+    ).toBe("severe");
   });
 
   it("stops blaming memory once the agents recover while a job outside T3 keeps stalling", () => {
@@ -668,6 +787,133 @@ describe("HostResources pressure on Linux", () => {
           "/proc/pressure/memory": [""],
           "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
           "/sys/fs/cgroup/agents/memory.pressure": ["some avg10=90.00\nfull avg10=85.00\n"],
+        }),
+      ),
+    ),
+  );
+
+  it.effect("does not warn of I/O overload while disks are idle and agents are calm", () =>
+    Effect.gen(function* () {
+      setup();
+      expect((yield* readPressure).io).toBe("none");
+      yield* TestClock.adjust("5 seconds");
+      expect((yield* (yield* HostResources.HostResources).readPressure).io).toBe("none");
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/io": ["some avg10=80.00 avg60=70.00\nfull avg10=75.00 avg60=70.00\n"],
+          "/sys/fs/cgroup/agents/io.pressure": [
+            "some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n",
+          ],
+          "/sys/block/nvme0n1": [""],
+          "/proc/diskstats": [
+            " 259 0 nvme0n1 10 0 20 1 5 0 10 1 0 500 500 0 0 0 0 0 0\n",
+            " 259 0 nvme0n1 10 0 20 1 5 0 10 1 0 500 500 0 0 0 0 0 0\n",
+            " 259 0 nvme0n1 12 0 24 2 6 0 12 2 0 510 512 0 0 0 0 0 0\n",
+          ],
+        }),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    {
+      cause: "local disks are busy",
+      agentsIo: "some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n",
+      diskstats: [
+        " 259 0 nvme0n1 10 0 20 1 5 0 10 1 0 500 500 0 0 0 0 0 0\n",
+        " 259 0 nvme0n1 90 0 800 180 40 0 400 180 0 690 900 0 0 0 0 0 0\n",
+      ],
+    },
+    {
+      cause: "the agents slice stalls while local disks stay idle",
+      agentsIo: "some avg10=60.00 avg60=50.00\nfull avg10=55.00 avg60=45.00\n",
+      diskstats: [
+        " 259 0 nvme0n1 10 0 20 1 5 0 10 1 0 500 500 0 0 0 0 0 0\n",
+        " 259 0 nvme0n1 10 0 20 1 5 0 10 1 0 500 500 0 0 0 0 0 0\n",
+      ],
+    },
+  ])("warns of I/O overload when $cause", ({ agentsIo, diskstats }) =>
+    Effect.gen(function* () {
+      setup();
+      expect((yield* readPressure).io).toBe("severe");
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/io": ["some avg10=80.00 avg60=70.00\nfull avg10=75.00 avg60=70.00\n"],
+          "/sys/fs/cgroup/agents/io.pressure": [agentsIo],
+          "/sys/block/nvme0n1": [""],
+          "/proc/diskstats": diskstats,
+        }),
+      ),
+    ),
+  );
+
+  it.effect(
+    "reads I/O pressure from the container's own root cgroup before /proc/pressure/io",
+    () =>
+      Effect.gen(function* () {
+        setup();
+        const pressure = yield* (yield* HostResources.HostResources).readPressure;
+        expect(pressure.io).toBe("none");
+      }).pipe(
+        Effect.provide(
+          pressured({
+            "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+            "/proc/pressure/io": ["some avg10=60.00 avg60=55.00\nfull avg10=60.00 avg60=55.00\n"],
+            "/sys/fs/cgroup/io.pressure": [
+              "some avg10=5.00 avg60=4.50\nfull avg10=4.00 avg60=4.50\n",
+            ],
+          }),
+        ),
+      ),
+  );
+
+  it.effect.each([
+    {
+      name: "suppresses idle-disk false positives on local mounts without io.max",
+      files: {
+        "/proc/self/mountinfo": ["22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n"],
+      },
+      expected: "none",
+    },
+    {
+      name: "keeps I/O warnings when an off-block-device mount is present",
+      files: {
+        "/proc/self/mountinfo": [
+          "22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n" +
+            "90 22 0:60 / /mnt/nas rw shared:10 - nfs4 10.0.0.1:/export rw\n",
+        ],
+      },
+      expected: "severe",
+    },
+    {
+      name: "keeps I/O warnings when an ancestor cgroup sets io.max",
+      files: {
+        "/proc/self/mountinfo": ["22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n"],
+        "/sys/fs/cgroup/t3.slice/io.max": ["259:0 rbps=1048576 wbps=max riops=max wiops=max\n"],
+      },
+      expected: "severe",
+    },
+  ])("without agent scopes, $name", ({ files, expected }) =>
+    Effect.gen(function* () {
+      setup();
+      expect((yield* readPressure).io).toBe(expected);
+    }).pipe(
+      Effect.provide(
+        linuxHost({
+          ...unlimitedCgroup,
+          "/proc/pressure/memory": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/io": ["some avg10=80.00 avg60=70.00\nfull avg10=75.00 avg60=70.00\n"],
+          "/sys/block/nvme0n1": [""],
+          "/proc/diskstats": [
+            " 259 0 nvme0n1 10 0 20 1 5 0 10 1 0 500 500 0 0 0 0 0 0\n",
+            " 259 0 nvme0n1 10 0 20 1 5 0 10 1 0 500 500 0 0 0 0 0 0\n",
+          ],
+          ...files,
         }),
       ),
     ),
