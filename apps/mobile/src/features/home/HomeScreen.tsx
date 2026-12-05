@@ -713,11 +713,38 @@ export function HomeScreen(props: HomeScreenProps) {
         "this environment");
   const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length, m);
 
+  const iOSFilters =
+    Platform.OS === "ios" && workspace ? (
+      <ThreadListFilters
+        gutter={sidebarSurface ? 8 : 0}
+        environments={props.environments}
+        projects={pickableProjectGroups(
+          sortHomeProjectScopes({
+            scopes: projectScopes,
+            threads: props.threads,
+            pendingTasks: [],
+            projectSortOrder: "updated_at",
+          }),
+        ).map((scope) => ({
+          key: scope.key,
+          label: scope.title,
+        }))}
+        selectedEnvironmentId={props.selectedEnvironmentId}
+        selectedProjectKey={props.selectedProjectKey}
+        onEnvironmentChange={props.onEnvironmentChange}
+        onProjectChange={props.onProjectChange}
+      />
+    ) : null;
+
   if (!hasAnyThreads) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
-          <View className={cn("flex-1", Platform.OS !== "android" && contentBackground)}>
+          <ScrollView
+            className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
+            contentContainerClassName="flex-grow"
+            contentInsetAdjustmentBehavior="never"
+          >
             <View
               style={{
                 paddingTop: emptyTopInset,
@@ -730,6 +757,9 @@ export function HomeScreen(props: HomeScreenProps) {
                 selectedThreadKey={selectedThreadKey}
                 onSelectThread={onSelectThread}
               />
+              {props.selectedEnvironmentId !== null || props.selectedProjectKey !== null
+                ? iOSFilters
+                : null}
             </View>
             <View
               className="flex-1 items-center justify-center px-8"
@@ -766,7 +796,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 ) : null}
               </View>
             </View>
-          </View>
+          </ScrollView>
         </ScreenContent>
       </View>
     );
@@ -782,27 +812,7 @@ export function HomeScreen(props: HomeScreenProps) {
         selectedThreadKey={selectedThreadKey}
         onSelectThread={onSelectThread}
       />
-      {Platform.OS === "ios" && workspace ? (
-        <ThreadListFilters
-          gutter={sidebarSurface ? 8 : 0}
-          environments={props.environments}
-          projects={pickableProjectGroups(
-            sortHomeProjectScopes({
-              scopes: projectScopes,
-              threads: props.threads,
-              pendingTasks: [],
-              projectSortOrder: "updated_at",
-            }),
-          ).map((scope) => ({
-            key: scope.key,
-            label: scope.title,
-          }))}
-          selectedEnvironmentId={props.selectedEnvironmentId}
-          selectedProjectKey={props.selectedProjectKey}
-          onEnvironmentChange={props.onEnvironmentChange}
-          onProjectChange={props.onProjectChange}
-        />
-      ) : null}
+      {iOSFilters}
     </>
   );
 
@@ -848,18 +858,20 @@ export function HomeScreen(props: HomeScreenProps) {
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
-        <HomeTopContentSpacer />
-        <HomeShortcuts
-          selectedEnvironmentId={props.selectedEnvironmentId}
-          selectedThreadKey={selectedThreadKey}
-          onSelectThread={onSelectThread}
-        />
-        <View
-          className="flex-1 items-center justify-center px-4"
-          style={{ paddingBottom: insets.bottom }}
-        >
-          {v2ListEmpty}
-        </View>
+        <ScrollView className="flex-1" contentContainerClassName="flex-grow">
+          <HomeTopContentSpacer />
+          <HomeShortcuts
+            selectedEnvironmentId={props.selectedEnvironmentId}
+            selectedThreadKey={selectedThreadKey}
+            onSelectThread={onSelectThread}
+          />
+          <View
+            className="flex-1 items-center justify-center px-4"
+            style={{ paddingBottom: insets.bottom }}
+          >
+            {v2ListEmpty}
+          </View>
+        </ScrollView>
       </ScreenContent>
     );
   }

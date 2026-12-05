@@ -206,6 +206,7 @@ const setup = (threadManagement?: Partial<ThreadManagement.ThreadManagementServi
               ],
               archivedThreads: [],
             }),
+          getRunCount: () => Effect.succeed(0),
           getThreadRecords: () =>
             Effect.succeed({
               runtimeRequests: [
@@ -892,16 +893,20 @@ it.effect("reads a delegated thread when given an unencoded delegated-task threa
     "thread:delegated-task:command:mcp:11111111-1111-1111-1111-111111111111:delegate-task:22222222-2222-2222-2222-222222222222",
   );
   const encodedShell = shell(encodedId, "a", 1, { title: "Delegated child" });
+  const recordFilters: Array<unknown> = [];
   const { layer } = setup({
     getThreadShell: (id) => Effect.succeed(id === encodedId ? encodedShell : null),
-    getThreadRecords: (id) =>
-      Effect.succeed({
+    getRunCount: () => Effect.succeed(42),
+    getThreadRecords: (id, _fields, filter) => {
+      recordFilters.push(filter);
+      return Effect.succeed({
         thread: { ...encodedShell, id },
         runs: [],
         runtimeRequests: [],
         contextTransfers: [],
         providerTurns: [],
-      } as never),
+      } as never);
+    },
     getTimelinePage: () => Effect.succeed({ items: [], hasMore: false, nextCursor: null } as never),
   });
   return Effect.gen(function* () {
@@ -910,7 +915,10 @@ it.effect("reads a delegated thread when given an unencoded delegated-task threa
       actor,
       request: { op: "threads.read", input: { threadId: unencodedId, view: "messages" } },
     });
-    expect(result).toMatchObject({ thread: { threadId: encodedId, title: "Delegated child" } });
+    expect(result).toMatchObject({
+      thread: { threadId: encodedId, title: "Delegated child", runCount: 42 },
+    });
+    expect(recordFilters[0]).toMatchObject({ latestRunLimit: 10 });
   }).pipe(Effect.provide(layer));
 });
 

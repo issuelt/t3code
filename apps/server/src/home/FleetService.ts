@@ -32,6 +32,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import {
+  DEFAULT_THREAD_RUN_LIMIT,
   listItemFromShell,
   providerCapabilities,
   readThreadPage,
@@ -336,19 +337,26 @@ const make = Effect.gen(function* () {
       if (shell === null || shell.deletedAt !== null) {
         return yield* failure("thread_not_found", `Thread ${threadId} was not found.`);
       }
-      const target = yield* threads
-        .getThreadRecords(shell.id, [
-          "runs",
-          "runtimeRequests",
-          "contextTransfers",
-          "providerTurns",
-        ])
-        .pipe(Effect.mapError(threadManagementFailure));
-      if (target.thread.deletedAt !== null) {
+      const [records, runCount] = yield* Effect.all([
+        threads.getThreadRecords(shell.id, ["runs", "runtimeRequests"], {
+          latestRunLimit: input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT,
+          runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
+          runtimeRequestStatuses: ["pending"],
+        }),
+        threads.getRunCount(shell.id),
+      ]).pipe(Effect.mapError(threadManagementFailure));
+      if (records.thread.deletedAt !== null) {
         return yield* failure("thread_not_found", `Thread ${threadId} was not found.`);
       }
+      const { providerTurns } = yield* threads
+        .getThreadRecords(shell.id, ["providerTurns"], {
+          providerTurnAttemptIds: records.runs.flatMap((run) => run.activeAttemptId ?? []),
+        })
+        .pipe(Effect.mapError(threadManagementFailure));
+      const target = { ...records, providerTurns, contextTransfers: [] };
       const link = formatThreadLink({ environmentId, threadId: shell.id });
       return (yield* readThreadPage(threads, target, shell, input, link, {
+        runCount,
         newestFirst: input.beforePosition !== undefined || input.afterPosition === undefined,
       })).result;
     }),

@@ -3727,6 +3727,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           activeThreadKey={routeThreadKey}
                           revealThreadKey={routeRowThreadKey}
                           revealActiveRow={revealActiveRow}
+                          onDragStart={() => listMotionRef.current?.suspend()}
+                          onDragCancel={() => listMotionRef.current?.update(false)}
+                          onDragRelease={() => listMotionRef.current?.release()}
                           onActivate={navigateToThread}
                         />
                       ) : null,

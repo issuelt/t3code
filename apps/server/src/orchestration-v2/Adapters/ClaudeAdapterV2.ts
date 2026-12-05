@@ -15206,11 +15206,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     : { cause: querySession.exitCause }),
                 });
               }
-              if (promptUuid !== null) {
-                runningTurnSkills.set(turnInput.providerThread.id, { providerTurnId, skills });
-              } else {
-                runningTurnSkills.delete(turnInput.providerThread.id);
-              }
+              runningTurnSkills.set(turnInput.providerThread.id, { providerTurnId, skills });
               if (
                 !isClaudeProviderContinuationTurn(turnInput) &&
                 permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) ===

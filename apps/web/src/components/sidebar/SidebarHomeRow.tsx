@@ -49,12 +49,18 @@ export function SidebarHomeRows(props: {
   activeThreadKey: string | null;
   revealThreadKey?: string | null;
   revealActiveRow?: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
+  onDragStart?: () => void;
+  onDragCancel?: () => void;
+  onDragRelease?: () => void;
   onActivate: (threadRef: ScopedThreadRef) => void;
 }) {
   const {
     activeThreadKey,
     environmentLabelById,
     onActivate,
+    onDragCancel,
+    onDragRelease,
+    onDragStart,
     revealActiveRow,
     revealThreadKey,
     threadRefs,
@@ -63,10 +69,17 @@ export function SidebarHomeRows(props: {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const ids = threadRefs.map(scopedThreadKey);
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
-    if (over === null || active.id === over.id) return;
+    if (over === null || active.id === over.id) {
+      onDragCancel?.();
+      return;
+    }
     const from = ids.indexOf(String(active.id));
     const to = ids.indexOf(String(over.id));
-    if (from === -1 || to === -1) return;
+    if (from === -1 || to === -1) {
+      onDragCancel?.();
+      return;
+    }
+    onDragRelease?.();
     setSidebarHomeOrder(arrayMove([...threadRefs], from, to).map((ref) => ref.environmentId));
   };
   return (
@@ -74,6 +87,8 @@ export function SidebarHomeRows(props: {
       sensors={sensors}
       collisionDetection={closestCenter}
       modifiers={[restrictToVerticalAxis, restrictToFirstScrollableAncestor]}
+      onDragStart={() => onDragStart?.()}
+      onDragCancel={() => onDragCancel?.()}
       onDragEnd={handleDragEnd}
     >
       <SortableContext items={ids} strategy={verticalListSortingStrategy}>
