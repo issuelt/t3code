@@ -220,6 +220,73 @@ export function blockBusyPercent(readings: ReadonlyArray<BlockReading>): number 
   return Math.min(100, (busyMs / (last.at - first.at)) * 100);
 }
 
+// Types on an anonymous device (major 0) whose waits still end at a block device, or nowhere.
+const LOCAL_ANONYMOUS_FILESYSTEMS = new Set([
+  "autofs",
+  "bcachefs",
+  "binder",
+  "binfmt_misc",
+  "bpf",
+  "btrfs",
+  "cgroup",
+  "cgroup2",
+  "configfs",
+  "debugfs",
+  "devpts",
+  "devtmpfs",
+  "ecryptfs",
+  "efivarfs",
+  "fuse.lxcfs",
+  // Passes documents through from other mounts, which are judged by their own rows.
+  "fuse.portal",
+  "fusectl",
+  "hugetlbfs",
+  "mqueue",
+  "nfsd",
+  "nsfs",
+  "overlay",
+  "proc",
+  "pstore",
+  "ramfs",
+  "rootfs",
+  "rpc_pipefs",
+  "securityfs",
+  "selinuxfs",
+  "sysfs",
+  "tmpfs",
+  "tracefs",
+  "zfs",
+]);
+
+/**
+ * Whether `/proc/self/mountinfo` has a mount whose stalls may never reach a block device
+ * (NFS, CIFS, 9p, virtiofs, FUSE). Checked only when the agents slice is unavailable.
+ */
+export function mountsOffBlockDevices(mountinfo: string, ownAppDir?: string): boolean {
+  const mounts = mountinfo.split("\n").filter((line) => line.trim() !== "");
+  if (mounts.length === 0) return true;
+  const normalizedAppDir = ownAppDir?.replace(/\/+$/, "") || undefined;
+  for (const line of mounts) {
+    const mount = /^\d+ \d+ (\d+):\d+ \S+ (\S+) .*? - (\S+) /.exec(line);
+    if (!mount) return true;
+    if (mount[1] !== "0") continue;
+    const type = mount[3]!;
+    const mountPoint = mount[2]!.replace(/\\(\d{3})/g, (_, octal: string) =>
+      String.fromCharCode(Number.parseInt(octal, 8)),
+    );
+    // The AppImage this server runs from is a FUSE mount of a local file.
+    if (
+      normalizedAppDir !== undefined &&
+      type.startsWith("fuse.") &&
+      mountPoint === normalizedAppDir
+    ) {
+      continue;
+    }
+    if (!LOCAL_ANONYMOUS_FILESYSTEMS.has(type)) return true;
+  }
+  return false;
+}
+
 export interface PressureSample {
   /** Linux PSI avg10 percentages for memory. */
   readonly memorySome: number | null;
@@ -422,6 +489,7 @@ function cgroupNumber(text: string, pattern: RegExp): number | null {
 const make = Effect.fn("makeHostResources")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
+  const environment = yield* HostProcess.Environment;
   const kernelRelease = yield* HostProcess.KernelRelease;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const agentScope = yield* AgentScope.AgentScope;
@@ -538,6 +606,19 @@ const make = Effect.fn("makeHostResources")(function* () {
     );
   });
 
+  const hasIoMax = Effect.fnUntraced(function* (cgroup: string | null) {
+    if (cgroup === null) return false;
+    for (
+      let current = cgroup;
+      current.length >= CGROUP_ROOT.length;
+      current = current.slice(0, current.lastIndexOf("/"))
+    ) {
+      if (/(?:rbps|wbps|riops|wiops)=\d+/.test(yield* readFile(`${current}/io.max`))) return true;
+      if (current === CGROUP_ROOT) break;
+    }
+    return false;
+  });
+
   const readBlockDevices = Effect.gen(function* () {
     const names = yield* fs.readDirectory("/sys/block").pipe(Effect.orElseSucceed(() => []));
     const devices =
@@ -583,10 +664,17 @@ const make = Effect.fn("makeHostResources")(function* () {
     const previous = yield* Ref.get(levels);
     // Host PSI also counts tasks a cgroup outside T3 holds back at its own cpu.max, so a level it
     // would raise is checked against the CPUs and the quotas the server itself has.
-    const cgroup =
-      cpuSome !== null && cpuPsiLevel(previous.cpu, cpuSome) !== "none"
-        ? yield* serverCgroup
-        : undefined;
+    const needsCpuCgroup = cpuSome !== null && cpuPsiLevel(previous.cpu, cpuSome) !== "none";
+    const needsIoCgroup = ioFull !== null && agentsIoFull === null;
+    const resolvedCgroup = needsCpuCgroup || needsIoCgroup ? yield* serverCgroup : null;
+    const cgroup = needsCpuCgroup ? resolvedCgroup : undefined;
+    // Without the agents slice, off-block-device mounts or a cgroup io.max throttle can stall T3
+    // while local disks are idle, so only cap host I/O PSI when neither is present.
+    const canCapHostIo =
+      ioFull !== null &&
+      (agentsIoFull !== null ||
+        (!(yield* hasIoMax(resolvedCgroup)) &&
+          !mountsOffBlockDevices(yield* readFile("/proc/self/mountinfo"), environment.APPDIR)));
     // Load can far exceed busy CPUs (Linux counts disk waits; a swapping Mac read 9.6 on 8 cores
     // at 85% idle), so it means work waits for a CPU only while the CPUs are nearly all busy.
     let hostCpu =
@@ -602,7 +690,7 @@ const make = Effect.fn("makeHostResources")(function* () {
           ? yield* readServerCpu(cgroup, { ancestors: true })
           : null;
     let cpuIdle = cpuIdleBetween(yield* Ref.get(lastHostCpu), hostCpu);
-    const firstBlockReading = ioFull === null ? null : yield* readBlockDevices;
+    const firstBlockReading = canCapHostIo ? yield* readBlockDevices : null;
     const keptBlockReadings =
       firstBlockReading === null
         ? []
@@ -633,6 +721,8 @@ const make = Effect.fn("makeHostResources")(function* () {
         : [...keptBlockReadings, firstBlockReading];
       yield* Ref.set(blockReadings, nextBlockReadings);
       blockBusy = blockBusyPercent(nextBlockReadings);
+    } else {
+      yield* Ref.set(blockReadings, []);
     }
     const disk = yield* diskSpace;
     const sample: PressureSample = {

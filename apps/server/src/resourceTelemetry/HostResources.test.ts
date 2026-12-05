@@ -546,6 +546,23 @@ describe("pressure levels", () => {
     ).toBeNull();
   });
 
+  it("distinguishes local mounts and own AppImage from off-block-device mounts", () => {
+    const local =
+      "22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n" +
+      "23 22 0:21 / /proc rw,nosuid shared:5 - proc proc rw\n" +
+      "30 22 0:59 / /run/user/1000/doc rw shared:498 - fuse.portal portal rw,user_id=1000\n" +
+      "67 22 0:109 / /tmp/.mount_T3-Code ro shared:252 - fuse.T3-Code.AppImage T3-Code.AppImage ro\n";
+    expect(HostResources.mountsOffBlockDevices(local, "/tmp/.mount_T3-Code")).toBe(false);
+    expect(HostResources.mountsOffBlockDevices(local)).toBe(true);
+    expect(
+      HostResources.mountsOffBlockDevices(
+        `${local}90 22 0:60 / /mnt/nas rw shared:10 - nfs4 10.0.0.1:/export rw\n`,
+        "/tmp/.mount_T3-Code",
+      ),
+    ).toBe(true);
+    expect(HostResources.mountsOffBlockDevices("")).toBe(true);
+  });
+
   it("caps host I/O PSI by block-device busyness while keeping agents-slice stalls", () => {
     // Idle io_uring pollers (e.g. Ghostty) inflate host PSI while disks and agents stay idle.
     expect(
@@ -852,6 +869,54 @@ describe("HostResources pressure on Linux", () => {
           }),
         ),
       ),
+  );
+
+  it.effect.each([
+    {
+      name: "suppresses idle-disk false positives on local mounts without io.max",
+      files: {
+        "/proc/self/mountinfo": ["22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n"],
+      },
+      expected: "none",
+    },
+    {
+      name: "keeps I/O warnings when an off-block-device mount is present",
+      files: {
+        "/proc/self/mountinfo": [
+          "22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n" +
+            "90 22 0:60 / /mnt/nas rw shared:10 - nfs4 10.0.0.1:/export rw\n",
+        ],
+      },
+      expected: "severe",
+    },
+    {
+      name: "keeps I/O warnings when an ancestor cgroup sets io.max",
+      files: {
+        "/proc/self/mountinfo": ["22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n"],
+        "/sys/fs/cgroup/t3.slice/io.max": ["259:0 rbps=1048576 wbps=max riops=max wiops=max\n"],
+      },
+      expected: "severe",
+    },
+  ])("without agent scopes, $name", ({ files, expected }) =>
+    Effect.gen(function* () {
+      setup();
+      expect((yield* readPressure).io).toBe(expected);
+    }).pipe(
+      Effect.provide(
+        linuxHost({
+          ...unlimitedCgroup,
+          "/proc/pressure/memory": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/io": ["some avg10=80.00 avg60=70.00\nfull avg10=75.00 avg60=70.00\n"],
+          "/sys/block/nvme0n1": [""],
+          "/proc/diskstats": [
+            " 259 0 nvme0n1 10 0 20 1 5 0 10 1 0 500 500 0 0 0 0 0 0\n",
+            " 259 0 nvme0n1 10 0 20 1 5 0 10 1 0 500 500 0 0 0 0 0 0\n",
+          ],
+          ...files,
+        }),
+      ),
+    ),
   );
 });
 
