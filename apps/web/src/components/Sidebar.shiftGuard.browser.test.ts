@@ -92,6 +92,25 @@ describe("sidebar shift guard", () => {
     expect(list.pressed).toEqual(["B"]);
   });
 
+  it("ignores empty-state placeholders when a list first fills", async () => {
+    await using screen = await render(null);
+    using list = mountList(screen.container, []);
+    using _clock = manualClock();
+
+    const ul = screen.container.querySelector("ul")!;
+    const empty = document.createElement("li");
+    empty.dataset.sidebarEmptyState = "";
+    empty.style.height = "60px";
+    ul.append(empty);
+    list.guard.update();
+
+    empty.remove();
+    list.add("A");
+    list.guard.update();
+    await userEvent.click(list.button("A"));
+    expect(list.pressed).toEqual(["A"]);
+  });
+
   it("lets the user act on the row their own press moved", async () => {
     await using screen = await render(null);
     using list = mountList(screen.container, ["A", "B", "C"]);

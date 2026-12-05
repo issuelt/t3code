@@ -135,7 +135,7 @@ import {
   useRetainedContextPayloads,
 } from "./composerContextUndo";
 import { ComposerBanner } from "./ComposerBanner";
-import { ComposerSurface } from "./ComposerSurface";
+import { composerMainSurfaceClassName } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
 import {
@@ -149,6 +149,7 @@ import {
   imagesToAttachBesidePastedText,
   shouldHandleComposerAttachmentPaste,
   readComposerImageBytes,
+  clipboardImageNotReady,
 } from "./composerAttachmentFiles";
 import { prepareImageForAttachment } from "../../lib/imageCompression";
 import {
@@ -3228,9 +3229,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     event: React.ClipboardEvent<HTMLElement>,
     readClipboard: (plainTextOnly: boolean) => PastedComposerClipboard,
   ) => {
-    const { files, folders } = splitTransferredFiles(event.clipboardData);
-    const plainText = event.clipboardData.getData("text/plain");
+    const { files, folders, unreadyImages } = splitTransferredFiles(event.clipboardData);
     const bypassAutoAttachment = consumePasteAsTextShortcut(pasteAsTextShortcutUntilRef);
+    if (
+      clipboardImageNotReady({
+        types: event.clipboardData.types,
+        files,
+        folders,
+        unreadyImages,
+      })
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      setThreadError(
+        activeThreadId,
+        resolveMessage(msg("The pasted image has not finished copying. Paste again in a moment.")),
+      );
+      return;
+    }
+    const plainText = event.clipboardData.getData("text/plain");
     const paste = readClipboard(bypassAutoAttachment);
     const pastedContext = Boolean(paste.context?.records.length);
     // A copied draft brings its pictures and files as records; the clipboard's copies would repeat them.
@@ -4008,10 +4025,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         />
       ) : null}
       <div className="relative">
-        <ComposerSurface.Main
+        <div
+          data-chat-composer-main-surface="true"
+          className={composerMainSurfaceClassName(composerProviderState.composerFrameClassName)}
           ref={composerMainSurfaceRef}
           data-inline-resting-controls="true"
-          className={composerProviderState.composerFrameClassName}
         >
           <div
             ref={composerSurfaceRef}
@@ -4447,7 +4465,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </div>
             ) : null}
           </div>
-        </ComposerSurface.Main>
+        </div>
       </div>
     </form>
   );

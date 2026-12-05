@@ -319,7 +319,7 @@ type WorkEntryRowProps = {
   workEntry: TimelineWorkEntry;
   workspaceRoot: string | undefined;
   displayLabel?: string | undefined;
-  onToggleEntry?: (() => void) | undefined;
+  groupAnchorKey?: string;
 };
 
 function AgentMessageAttachments({ attachments }: { attachments: ReadonlyArray<ChatAttachment> }) {
@@ -393,10 +393,10 @@ function DiscardAgentMessageButton({
 
 function AgentMessageWorkRow({
   workEntry,
-  onToggleEntry,
+  groupAnchorKey,
 }: {
   workEntry: TimelineWorkEntry;
-  onToggleEntry?: (() => void) | undefined;
+  groupAnchorKey?: string | undefined;
 }) {
   const ctx = use(TimelineRowCtx);
   const groupView = use(WorkGroupViewCtx);
@@ -442,8 +442,8 @@ function AgentMessageWorkRow({
       groupView.onToggleEntry();
       if (next) groupView.state.expandedEntries.add(workEntry.id);
       else groupView.state.expandedEntries.delete(workEntry.id);
-    } else {
-      onToggleEntry?.();
+    } else if (groupAnchorKey !== undefined) {
+      ctx.onToggleWorkEntry(groupAnchorKey);
     }
     setExpanded(next);
   };
@@ -543,15 +543,17 @@ function AgentMessageWorkRow({
 }
 
 export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: WorkEntryRowProps) {
-  const ctx = use(TimelineRowCtx);
   const item = props.workEntry.projectedItem?.item;
   if (item?.type === "user_message")
-    return <AgentMessageWorkRow workEntry={props.workEntry} onToggleEntry={props.onToggleEntry} />;
+    return (
+      <AgentMessageWorkRow workEntry={props.workEntry} groupAnchorKey={props.groupAnchorKey} />
+    );
   const childThreadId =
     item?.type === "notification" ? notificationChildThreadId(item.source) : undefined;
   if (item?.type !== "notification" || childThreadId === undefined) {
     return <WorkEntryLogRow {...props} />;
   }
+  const ctx = use(TimelineRowCtx);
   return (
     <SubagentNotificationLink
       parentRef={scopeThreadRef(ctx.activeThreadEnvironmentId, item.threadId)}
@@ -599,7 +601,7 @@ export function ViewedImagesTimelineRow({
 }
 
 function WorkEntryLogRow(props: WorkEntryRowProps) {
-  const { workEntry, workspaceRoot, displayLabel } = props;
+  const { workEntry, workspaceRoot, displayLabel, groupAnchorKey } = props;
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   const m = useMessages();
@@ -626,7 +628,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const toggleExpanded = () => {
     const next = !expanded;
     if (groupView) groupView.onToggleEntry();
-    else props.onToggleEntry?.();
+    else if (groupAnchorKey !== undefined) ctx.onToggleWorkEntry(groupAnchorKey);
     if (next) expandedEntries.add(workEntry.id);
     else expandedEntries.delete(workEntry.id);
     setExpanded(next);

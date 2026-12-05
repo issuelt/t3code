@@ -158,7 +158,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       };
     }),
   ),
-  t3_thread_search: McpToolAccess.reads(({ environmentId: _here, ...input }) =>
+  t3_thread_search: McpToolAccess.readsHistory(({ environmentId: _here, ...input }) =>
     Effect.gen(function* () {
       const routed = yield* routeHome("threads.search", input);
       if (Option.isSome(routed)) return routed.value;

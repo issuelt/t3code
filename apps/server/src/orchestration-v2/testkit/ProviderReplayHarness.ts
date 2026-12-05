@@ -467,6 +467,7 @@ export function layerWithRegistry<Error>(
         layerStores,
         ProviderInstallationGate.layer,
         ThreadViewers.layer,
+        ThreadCommandExecutor.layer,
       ),
     ),
   );
