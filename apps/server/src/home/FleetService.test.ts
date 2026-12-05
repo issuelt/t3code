@@ -913,3 +913,32 @@ it.effect("reads a delegated thread when given an unencoded delegated-task threa
     expect(result).toMatchObject({ thread: { threadId: encodedId, title: "Delegated child" } });
   }).pipe(Effect.provide(layer));
 });
+
+it.effect("filters threads waiting on background work under statuses: ['waiting']", () => {
+  const waiting = shell("waiting-bg", "a", 1, {
+    status: "idle",
+    pendingBackgroundTasks: [{ kind: "subagent", id: "bg-1", status: "running" } as never],
+  });
+  const idle = shell("plain-idle", "a", 1, { status: "idle", pendingBackgroundTasks: [] });
+  const { layer } = setup({
+    listProjectThreads: () => Effect.succeed([{ id: waiting.id }, { id: idle.id }] as never),
+    getShellSnapshot: () =>
+      Effect.succeed({
+        schemaVersion: 1,
+        snapshotSequence: 0,
+        threads: [waiting, idle],
+        archivedThreads: [],
+      }),
+  });
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const result = yield* fleet.execute({
+      actor,
+      request: { op: "threads.list", input: { statuses: ["waiting"] } },
+    });
+    expect(result).toMatchObject({
+      total: 1,
+      threads: [{ threadId: "waiting-bg", status: "waiting" }],
+    });
+  }).pipe(Effect.provide(layer));
+});

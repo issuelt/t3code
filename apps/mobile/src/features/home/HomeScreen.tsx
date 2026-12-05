@@ -717,43 +717,54 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
-          <View
-            className={cn(
-              "flex-1 items-center justify-center px-8",
-              Platform.OS !== "android" && contentBackground,
-            )}
-            style={{
-              paddingBottom:
-                Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
-              paddingTop: emptyTopInset,
-              paddingLeft: 32 + (contentSideInsets?.left ?? 0),
-              paddingRight: 32 + (contentSideInsets?.right ?? 0),
-            }}
-          >
-            <View className="w-full max-w-[430px]">
-              <EmptyState
-                title={emptyState.title}
-                detail={emptyState.detail}
-                actionLabel={emptyState.showsAddEnvironment ? gt`Add environment` : undefined}
-                onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
-                action={
-                  Platform.OS === "android" && emptyState.showsAddEnvironment ? (
-                    <FloatingActionButton
-                      label={gt`Add environment`}
-                      icon="plus"
-                      variant="extended"
-                      tone="primary"
-                      onPress={props.onAddConnection}
-                    />
-                  ) : undefined
-                }
-                variant="plain"
+          <View className={cn("flex-1", Platform.OS !== "android" && contentBackground)}>
+            <View
+              style={{
+                paddingTop: emptyTopInset,
+                paddingLeft: contentSideInsets?.left ?? 0,
+                paddingRight: contentSideInsets?.right ?? 0,
+              }}
+            >
+              <HomeShortcuts
+                selectedEnvironmentId={props.selectedEnvironmentId}
+                selectedThreadKey={selectedThreadKey}
+                onSelectThread={onSelectThread}
               />
-              {emptyState.loading ? (
-                <View className="mt-4 items-center">
-                  <AppActivityIndicator colorClassName="accent-icon-muted" />
-                </View>
-              ) : null}
+            </View>
+            <View
+              className="flex-1 items-center justify-center px-8"
+              style={{
+                paddingBottom:
+                  Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
+                paddingLeft: 32 + (contentSideInsets?.left ?? 0),
+                paddingRight: 32 + (contentSideInsets?.right ?? 0),
+              }}
+            >
+              <View className="w-full max-w-[430px]">
+                <EmptyState
+                  title={emptyState.title}
+                  detail={emptyState.detail}
+                  actionLabel={emptyState.showsAddEnvironment ? gt`Add environment` : undefined}
+                  onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
+                  action={
+                    Platform.OS === "android" && emptyState.showsAddEnvironment ? (
+                      <FloatingActionButton
+                        label={gt`Add environment`}
+                        icon="plus"
+                        variant="extended"
+                        tone="primary"
+                        onPress={props.onAddConnection}
+                      />
+                    ) : undefined
+                  }
+                  variant="plain"
+                />
+                {emptyState.loading ? (
+                  <View className="mt-4 items-center">
+                    <AppActivityIndicator colorClassName="accent-icon-muted" />
+                  </View>
+                ) : null}
+              </View>
             </View>
           </View>
         </ScreenContent>
@@ -837,6 +848,12 @@ export function HomeScreen(props: HomeScreenProps) {
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
+        <HomeTopContentSpacer />
+        <HomeShortcuts
+          selectedEnvironmentId={props.selectedEnvironmentId}
+          selectedThreadKey={selectedThreadKey}
+          onSelectThread={onSelectThread}
+        />
         <View
           className="flex-1 items-center justify-center px-4"
           style={{ paddingBottom: insets.bottom }}

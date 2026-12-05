@@ -37,6 +37,7 @@ import {
   readThreadPage,
   threadManagementFailure,
   threadSettlement,
+  threadStatus,
 } from "../mcp/OrchestratorMcpService.ts";
 import { readableDelegatedTaskId } from "../mcp/threadAccess.ts";
 import {
@@ -291,7 +292,7 @@ const make = Effect.gen(function* () {
       const filtered = shells.filter(
         (thread) =>
           thread.deletedAt === null &&
-          (statuses === null || statuses.has(thread.activityRunStatus ?? thread.status)) &&
+          (statuses === null || statuses.has(threadStatus(thread))) &&
           (input.settled === undefined || threadSettlement(thread).settled === input.settled) &&
           (input.snoozed === undefined || isSnoozed(thread, nowMs) === input.snoozed) &&
           (titleContains === undefined ||

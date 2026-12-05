@@ -842,6 +842,7 @@ export const make = Effect.gen(function* () {
       });
       if (runs.some((run) => DateTime.toEpochMillis(run.requestedAt) > settledAtMs)) {
         settleActionRunAt.set(threadId, settledAtMs);
+        yield* pendingSettleScripts.settle(threadId, settledAt);
         return yield* dequeue;
       }
       // The parent's worktree belongs to the parent; shared-worktree children

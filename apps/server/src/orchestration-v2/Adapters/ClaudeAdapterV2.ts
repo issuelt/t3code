@@ -15208,6 +15208,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }
               if (promptUuid !== null) {
                 runningTurnSkills.set(turnInput.providerThread.id, { providerTurnId, skills });
+              } else {
+                runningTurnSkills.delete(turnInput.providerThread.id);
               }
               if (
                 !isClaudeProviderContinuationTurn(turnInput) &&
@@ -15782,6 +15784,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
         const closeSession = Effect.fnUntraced(function* () {
           const existing = yield* Ref.get(queryContext);
+          for (const turn of [yield* Ref.get(activeTurn), existing?.lastTurn]) {
+            if (
+              turn !== null &&
+              turn !== undefined &&
+              runningTurnSkills.get(turn.input.providerThread.id)?.providerTurnId ===
+                turn.providerTurnId
+            ) {
+              runningTurnSkills.delete(turn.input.providerThread.id);
+            }
+          }
           if (existing !== null) {
             // Marked first so a concurrent Stop skips or tolerates writes to the closing CLI;
             // the scope interrupts the stream fiber, so it may never mark its query closed.

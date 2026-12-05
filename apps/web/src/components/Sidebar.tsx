@@ -166,7 +166,7 @@ import {
 } from "../state/entities";
 import { primaryServerKeybindingsAtom, primaryServerConfigAtom } from "../state/server";
 import { environmentProjects } from "../state/projects";
-import { threadEnvironment } from "../state/threads";
+import { openDecisions, threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -2119,8 +2119,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       cancelThreadDrag();
     }
   }, [cancelThreadDrag, dragState, sidebarListItems]);
-  // Only order, section, or draft changes need layout reads and motion.
+  const hasOpenDecisions = useAtomValue(openDecisions.askingThreadCountAtom, (count) => count > 0);
+  const homeRowsLayoutKey =
+    scopedProjectGroups.length === 0 ? homeThreadRefs.map(scopedThreadKey).join(",") : "";
+  // Only order, section, top-row, or draft changes need layout reads and motion.
   const listMotionLayoutKey = [
+    hasOpenDecisions ? "1" : "0",
+    homeRowsLayoutKey,
     sidebarListItemsKey,
     projectFolders
       ?.map(
