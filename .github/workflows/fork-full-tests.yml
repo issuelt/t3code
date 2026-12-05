@@ -124,8 +124,9 @@ jobs:
       - name: Test
         run: |
           set -o pipefail
+          # Standard ubuntu-24.04 runners have 4 vCPUs; 4 Vitest workspaces at once starves knip-check.test.ts past 60s.
           # The runner's trace writer can crash on surrogate pairs in test output.
-          vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' test 2>&1 | python3 -u -c '
+          vp run --parallel --concurrency-limit 2 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' test 2>&1 | python3 -u -c '
           import sys
           for line in sys.stdin:
               sys.stdout.write(line.encode("ascii", "backslashreplace").decode("ascii"))
