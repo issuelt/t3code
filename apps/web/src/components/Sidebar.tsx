@@ -3742,6 +3742,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       showEmptyState ? (
                         <li
                           key="empty-state"
+                          data-sidebar-empty-state=""
                           className="flex list-none flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60"
                         >
                           {projects.length === 0 ? (

@@ -23,7 +23,10 @@ function editsText(event: KeyboardEvent) {
 function readTops(list: HTMLElement) {
   const tops = new Map<HTMLElement, number>();
   for (const child of list.children) {
-    if (child instanceof HTMLElement) tops.set(child, child.offsetTop);
+    // Non-row placeholders (such as the empty state) must not make an empty list look populated.
+    if (child instanceof HTMLElement && !("sidebarEmptyState" in child.dataset)) {
+      tops.set(child, child.offsetTop);
+    }
   }
   return tops;
 }
