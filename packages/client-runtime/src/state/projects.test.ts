@@ -2,8 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   inferProjectTitleFromPath,
+  isHomeProject,
   isScratchProject,
   resolveProjectPathForDispatch,
+  withoutHomeProjects,
 } from "./projects.ts";
 
 describe("isScratchProject", () => {
@@ -15,6 +17,25 @@ describe("isScratchProject", () => {
       expect(isScratchProject(project, scratchWorkspaceRoot)).toBe(true);
     },
   );
+});
+
+describe("isHomeProject and withoutHomeProjects", () => {
+  it("matches only Home's folder and keeps scratch projects available for new threads", () => {
+    const home = { environmentId: "env-1", workspaceRoot: "/data/home" };
+    const scratch = {
+      environmentId: "env-1",
+      workspaceRoot: "/data/scratch",
+      isScratch: true as const,
+    };
+    const app = { environmentId: "env-1", workspaceRoot: "/work/app" };
+    const unloaded = { environmentId: "env-loading", workspaceRoot: "/other/app" };
+    const configs = new Map([["env-1", { homeWorkspaceRoot: "/data/home" }]]);
+
+    expect(isHomeProject(home, "/data/home")).toBe(true);
+    expect(isHomeProject(scratch, "/data/home")).toBe(false);
+    expect(isHomeProject(scratch, undefined)).toBe(false);
+    expect(withoutHomeProjects([home, scratch, app, unloaded], configs)).toEqual([scratch, app]);
+  });
 });
 
 describe("resolveProjectPathForDispatch", () => {

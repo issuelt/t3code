@@ -169,7 +169,7 @@ export function isHomeProject(
   project: { readonly workspaceRoot: string },
   homeWorkspaceRoot: string | null | undefined,
 ): boolean {
-  return isScratchProject(project, homeWorkspaceRoot);
+  return homeWorkspaceRoot != null && findProjectByPath([project], homeWorkspaceRoot) !== undefined;
 }
 
 /**
