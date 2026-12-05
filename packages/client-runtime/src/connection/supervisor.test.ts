@@ -3064,6 +3064,48 @@ describe("EnvironmentSupervisor routes", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("keeps a cooling-down route deprioritized when a long resume dials a replacement", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        checkRoute: () => Effect.succeed("answered"),
+        prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+        initialConfig: () => Effect.succeed(PROBE_CAPABLE_CONFIG),
+        probe: () => Effect.never,
+        checkHost: () => Effect.succeed("answered"),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_RELAY_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+      const connectedTarget = Effect.gen(function* () {
+        return Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target._tag;
+      });
+
+      for (let generation = 1; generation <= 3; generation++) {
+        yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === generation,
+        );
+        expect(yield* connectedTarget).toBe("BearerConnectionTarget");
+        yield* harness.closeLatestSession();
+        yield* TestClock.adjust("10 seconds");
+      }
+
+      yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 4,
+      );
+      expect(yield* connectedTarget).toBe("RelayConnectionTarget");
+
+      yield* harness.wake("application-active-long");
+      yield* TestClock.adjust("500 millis");
+      yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 5,
+      );
+      expect(yield* connectedTarget).toBe("RelayConnectionTarget");
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect.each(["network-changed", "application-active-probe"] as const)(
     "checks a silent LAN route again on %s",
     (reason) =>

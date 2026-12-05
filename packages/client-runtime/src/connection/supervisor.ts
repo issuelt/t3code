@@ -398,7 +398,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     routes: new Map(),
   }));
 
-  const attemptEntry = Effect.gen(function* () {
+  const cooldownOrderedEntry = Effect.gen(function* () {
     const latest = yield* Ref.get(currentEntry);
     const now = yield* Clock.monotonicTimeNanos;
     const cooldowns = yield* Ref.get(routeCooldowns);
@@ -409,15 +409,23 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       ...saved.filter((candidate) => !coolingDown(candidate)),
       ...saved.filter(coolingDown),
     ];
+    return routes.every((candidate, index) => candidate === saved[index])
+      ? latest
+      : entryWithRoutes(latest, routes);
+  });
+
+  const attemptEntry = Effect.gen(function* () {
+    const orderedByCooldown = yield* cooldownOrderedEntry;
+    const routes = connectionRoutes(orderedByCooldown);
     const preferred = yield* Ref.getAndSet(preferredRouteId, Option.none());
     const route = Option.isNone(preferred)
       ? undefined
       : routes.find((candidate) => connectionRouteId(candidate.target) === preferred.value);
     const ordered =
       route === undefined ? routes : [route, ...routes.filter((candidate) => candidate !== route)];
-    return ordered.every((candidate, index) => candidate === saved[index])
-      ? latest
-      : entryWithRoutes(latest, ordered);
+    return ordered.every((candidate, index) => candidate === routes[index])
+      ? orderedByCooldown
+      : entryWithRoutes(orderedByCooldown, ordered);
   });
 
   const routeLosses = yield* Ref.make<ReadonlyMap<string, ReadonlyArray<bigint>>>(new Map());
@@ -936,7 +944,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     ).pipe(Effect.ignore, Effect.timeoutOption(RESUME_HOST_CHECK_LIMIT));
     const scope = yield* Scope.make();
     // Progress is not published, so the live session stays the one on screen.
-    const dial = driver.connect(yield* Ref.get(currentEntry), (progress) =>
+    const dial = driver.connect(yield* cooldownOrderedEntry, (progress) =>
       progress.stage === "synchronizing"
         ? Ref.update(replacementSynchronizedRoutes, (count) => count + 1)
         : Effect.void,

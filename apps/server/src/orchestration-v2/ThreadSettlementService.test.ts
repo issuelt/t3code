@@ -2617,6 +2617,9 @@ describe("ThreadSettlementServiceV2 terminals", () => {
           yield* fixture.publishEvent(settledEvent(marker));
           const first = yield* Queue.take(fixture.scriptRuns);
           assert.strictEqual(first.threadId, skips ? marker.id : settled.id);
+          if (skips) {
+            assert.isFalse((yield* PendingSettleScripts.PendingSettleScripts).has(settled.id));
+          }
         }).pipe(Effect.provide(fixture.layer));
       }),
   );

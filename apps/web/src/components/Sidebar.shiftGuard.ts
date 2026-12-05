@@ -20,15 +20,16 @@ function editsText(event: KeyboardEvent) {
   return editable && event.key !== "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey;
 }
 
-function readTops(list: HTMLElement) {
-  const tops = new Map<HTMLElement, number>();
+function readBounds(list: HTMLElement) {
+  const bounds = new Map<HTMLElement, { readonly top: number; readonly bottom: number }>();
   for (const child of list.children) {
-    // Non-row placeholders (such as the empty state) must not make an empty list look populated.
+    // Non-row placeholders (such as the empty state) must not count as occupied rows.
     if (child instanceof HTMLElement && !("sidebarEmptyState" in child.dataset)) {
-      tops.set(child, child.offsetTop);
+      const top = child.offsetTop;
+      bounds.set(child, { top, bottom: top + child.offsetHeight });
     }
   }
-  return tops;
+  return bounds;
 }
 
 /**
@@ -39,7 +40,7 @@ function readTops(list: HTMLElement) {
  */
 export function createSidebarShiftGuard(list: HTMLElement) {
   const view = list.ownerDocument.defaultView;
-  let tops = readTops(list);
+  let bounds = readBounds(list);
   const movedAt = new WeakMap<Element, number>();
   let lastInputAt = Number.NEGATIVE_INFINITY;
   // Pointers still down on a dropped press. Only their own release or cancel ends the drop, so
@@ -111,21 +112,33 @@ export function createSidebarShiftGuard(list: HTMLElement) {
 
   return {
     update() {
-      const next = readTops(list);
+      const next = readBounds(list);
       const now = performance.now();
-      // A list filling from empty slid nothing under the pointer.
-      const ownMove = tops.size === 0 || now - lastInputAt < OWN_INPUT_WINDOW_MS;
-      for (const [row, top] of next) {
-        const previous = tops.get(row);
-        if (previous === top) continue;
-        // A nudge of under half a row, such as a header settling, still leaves the row the pointer
-        // aimed at under it.
-        if (previous !== undefined && Math.abs(top - previous) * 2 < row.offsetHeight) continue;
+      const ownMove = now - lastInputAt < OWN_INPUT_WINDOW_MS;
+      for (const [row, { top, bottom }] of next) {
+        const previous = bounds.get(row);
+        if (previous !== undefined) {
+          if (previous.top === top) continue;
+          // A nudge of under half a row, such as a header settling, still leaves the row the pointer
+          // aimed at under it.
+          if (Math.abs(top - previous.top) * 2 < row.offsetHeight) continue;
+        } else {
+          // A new row in previously unoccupied space (initial fill, or below Home/Decisions)
+          // did not replace anything under the pointer.
+          let replaced = false;
+          for (const prev of bounds.values()) {
+            if (top < prev.bottom && bottom > prev.top) {
+              replaced = true;
+              break;
+            }
+          }
+          if (!replaced) continue;
+        }
         // The latest move decides: one the user caused clears an earlier mark.
         if (ownMove) movedAt.delete(row);
         else movedAt.set(row, now);
       }
-      tops = next;
+      bounds = next;
     },
     dispose() {
       view?.removeEventListener("pointerdown", onPointerDown, { capture: true });

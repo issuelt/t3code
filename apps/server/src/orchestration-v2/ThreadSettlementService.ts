@@ -836,11 +836,13 @@ export const make = Effect.gen(function* () {
       // The run that started this settlement's script dequeues it once its command is written.
       if (settleActionRunAt.get(threadId) === settledAtMs) return;
       // A background wake runs on a settled thread without reopening it; while queued, its work
-      // started after this settle and must not be torn down under it. The script stays queued.
+      // started after this settle and must not be torn down under it.
       const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
         runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
       });
-      if (runs.some((run) => DateTime.toEpochMillis(run.requestedAt) > settledAtMs)) return;
+      if (runs.some((run) => DateTime.toEpochMillis(run.requestedAt) > settledAtMs)) {
+        return yield* dequeue;
+      }
       // The parent's worktree belongs to the parent; shared-worktree children
       // (subagents, forks, side chats) skip duplicate cleanup there.
       if (thread.lineage.parentThreadId !== null) {
