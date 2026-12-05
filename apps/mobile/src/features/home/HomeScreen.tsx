@@ -744,6 +744,7 @@ export function HomeScreen(props: HomeScreenProps) {
             className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
             contentContainerClassName="flex-grow"
             contentInsetAdjustmentBehavior="never"
+            keyboardShouldPersistTaps="handled"
           >
             <View
               style={{
@@ -858,7 +859,11 @@ export function HomeScreen(props: HomeScreenProps) {
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
-        <ScrollView className="flex-1" contentContainerClassName="flex-grow">
+        <ScrollView
+          className="flex-1"
+          contentContainerClassName="flex-grow"
+          keyboardShouldPersistTaps="handled"
+        >
           <HomeTopContentSpacer />
           <HomeShortcuts
             selectedEnvironmentId={props.selectedEnvironmentId}

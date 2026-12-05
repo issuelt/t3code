@@ -1071,6 +1071,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const sidebarContentRef = useRef<HTMLDivElement | null>(null);
   const dragLabelOffsetRef = useRef(0);
   const listMotionRef = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
+  const homeDraggingRef = useRef(false);
   const shiftGuardRef = useRef<ReturnType<typeof createSidebarShiftGuard> | null>(null);
   const [dragState, setDragState] = useState<{
     readonly activeKey: string;
@@ -2150,7 +2151,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // Shelf rows would travel over stationary headers below the bottom-anchored shelf.
     const shelvesUnchanged = previousShelfExpansionKeyRef.current === shelfExpansionKey;
     previousShelfExpansionKeyRef.current = shelfExpansionKey;
-    listMotionRef.current?.update(listMotionPass.animate && shelvesUnchanged);
+    if (!homeDraggingRef.current) {
+      listMotionRef.current?.update(listMotionPass.animate && shelvesUnchanged);
+    }
   }, [listMotionPass, shelfExpansionKey]);
   const handleThreadDragOver = (event: DragOverEvent) => {
     const target = event.over
@@ -3727,9 +3730,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           activeThreadKey={routeThreadKey}
                           revealThreadKey={routeRowThreadKey}
                           revealActiveRow={revealActiveRow}
-                          onDragStart={() => listMotionRef.current?.suspend()}
-                          onDragCancel={() => listMotionRef.current?.update(false)}
-                          onDragRelease={() => listMotionRef.current?.release()}
+                          onDragStart={() => {
+                            homeDraggingRef.current = true;
+                            listMotionRef.current?.suspend();
+                          }}
+                          onDragCancel={() => {
+                            homeDraggingRef.current = false;
+                            listMotionRef.current?.update(false);
+                          }}
+                          onDragRelease={() => {
+                            homeDraggingRef.current = false;
+                            listMotionRef.current?.release();
+                          }}
                           onActivate={navigateToThread}
                         />
                       ) : null,
