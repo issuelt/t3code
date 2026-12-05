@@ -430,7 +430,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
 
   const routeLosses = yield* Ref.make<ReadonlyMap<string, ReadonlyArray<bigint>>>(new Map());
   const recordRouteLoss = Effect.fnUntraced(function* (routeId: string) {
-    if ((yield* currentRoutes).length < 2) return false;
+    if ((yield* currentRoutes).length < 2) return;
     const now = yield* Clock.monotonicTimeNanos;
     const recent = [
       ...((yield* Ref.get(routeLosses)).get(routeId) ?? []).filter(
@@ -440,7 +440,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     ];
     if (recent.length < FLAPPING_ROUTE_LOSSES) {
       yield* Ref.update(routeLosses, (current) => new Map(current).set(routeId, recent));
-      return false;
+      return;
     }
     yield* Ref.update(routeLosses, (current) => {
       const next = new Map(current);
@@ -450,7 +450,6 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     yield* Ref.update(routeCooldowns, (current) =>
       new Map(current).set(routeId, now + BigInt(BETTER_ROUTE_COOLDOWN_MS) * 1_000_000n),
     );
-    return true;
   });
 
   const makeRouteLearner = Effect.fnUntraced(function* (
@@ -1303,9 +1302,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           // the network reports offline. The route lost a live session unless
           // a long suspension let the OS kill the socket.
           yield* stopSilentSocketCheck;
-          if (!longResume && (yield* recordRouteLoss(connectionRouteId(lease.prepared.target)))) {
-            yield* dropReplacement;
-          }
+          if (!longResume) yield* recordRouteLoss(connectionRouteId(lease.prepared.target));
           return true;
         }
         if (probeEvent._tag === "TimedOut") {
@@ -1563,9 +1560,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       } satisfies AttemptOutcome;
     }
     yield* logUnexpectedFailure("attempt", connectedExit.cause);
-    if (yield* recordRouteLoss(activeRouteId)) {
-      yield* dropReplacement;
-    }
+    yield* recordRouteLoss(activeRouteId);
     const outcome = failureFromCause(
       target,
       connectedExit.cause,

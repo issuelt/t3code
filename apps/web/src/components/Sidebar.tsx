@@ -166,7 +166,7 @@ import {
 } from "../state/entities";
 import { primaryServerKeybindingsAtom, primaryServerConfigAtom } from "../state/server";
 import { environmentProjects } from "../state/projects";
-import { openDecisions, threadEnvironment } from "../state/threads";
+import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -1071,7 +1071,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const sidebarContentRef = useRef<HTMLDivElement | null>(null);
   const dragLabelOffsetRef = useRef(0);
   const listMotionRef = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
-  const homeDraggingRef = useRef(false);
   const shiftGuardRef = useRef<ReturnType<typeof createSidebarShiftGuard> | null>(null);
   const [dragState, setDragState] = useState<{
     readonly activeKey: string;
@@ -2120,13 +2119,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       cancelThreadDrag();
     }
   }, [cancelThreadDrag, dragState, sidebarListItems]);
-  const hasOpenDecisions = useAtomValue(openDecisions.askingThreadCountAtom, (count) => count > 0);
-  const homeRowsLayoutKey =
-    scopedProjectGroups.length === 0 ? homeThreadRefs.map(scopedThreadKey).join(",") : "";
-  // Only order, section, top-row, or draft changes need layout reads and motion.
+  // Only order, section, or draft changes need layout reads and motion.
   const listMotionLayoutKey = [
-    hasOpenDecisions ? "1" : "0",
-    homeRowsLayoutKey,
     sidebarListItemsKey,
     projectFolders
       ?.map(
@@ -2151,9 +2145,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // Shelf rows would travel over stationary headers below the bottom-anchored shelf.
     const shelvesUnchanged = previousShelfExpansionKeyRef.current === shelfExpansionKey;
     previousShelfExpansionKeyRef.current = shelfExpansionKey;
-    if (!homeDraggingRef.current) {
-      listMotionRef.current?.update(listMotionPass.animate && shelvesUnchanged);
-    }
+    listMotionRef.current?.update(listMotionPass.animate && shelvesUnchanged);
   }, [listMotionPass, shelfExpansionKey]);
   const handleThreadDragOver = (event: DragOverEvent) => {
     const target = event.over
@@ -3730,18 +3722,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           activeThreadKey={routeThreadKey}
                           revealThreadKey={routeRowThreadKey}
                           revealActiveRow={revealActiveRow}
-                          onDragStart={() => {
-                            homeDraggingRef.current = true;
-                            listMotionRef.current?.suspend();
-                          }}
-                          onDragCancel={() => {
-                            homeDraggingRef.current = false;
-                            listMotionRef.current?.update(false);
-                          }}
-                          onDragRelease={() => {
-                            homeDraggingRef.current = false;
-                            listMotionRef.current?.release();
-                          }}
                           onActivate={navigateToThread}
                         />
                       ) : null,

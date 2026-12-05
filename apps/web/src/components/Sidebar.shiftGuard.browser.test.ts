@@ -111,50 +111,6 @@ describe("sidebar shift guard", () => {
     expect(list.pressed).toEqual(["A"]);
   });
 
-  it("keeps rows appearing below existing top rows clickable, while guarding rows inserted into occupied space", async () => {
-    await using screen = await render(null);
-    using list = mountList(screen.container, ["Home"]);
-    using clock = manualClock();
-
-    list.add("A");
-    list.guard.update();
-    await userEvent.click(list.button("A"));
-    expect(list.pressed).toEqual(["A"]);
-
-    clock.advance(500);
-    const ul = screen.container.querySelector("ul")!;
-    const inserted = document.createElement("li");
-    inserted.style.height = "40px";
-    const insertedButton = document.createElement("button");
-    insertedButton.textContent = "Urgent";
-    insertedButton.addEventListener("click", () => list.pressed.push("Urgent"));
-    inserted.append(insertedButton);
-    ul.prepend(inserted);
-    list.guard.update();
-    await userEvent.click(insertedButton);
-    expect(list.pressed).toEqual(["A"]);
-  });
-
-  it("guards a row appended into space another row just vacated in a back-to-back update", async () => {
-    await using screen = await render(null);
-    using list = mountList(screen.container, ["A", "B"]);
-    using clock = manualClock();
-
-    list.remove("A");
-    list.guard.update();
-
-    clock.advance(50);
-    list.add("C");
-    list.guard.update();
-
-    await userEvent.click(list.button("C"));
-    expect(list.pressed).toEqual([]);
-
-    clock.advance(500);
-    await userEvent.click(list.button("C"));
-    expect(list.pressed).toEqual(["C"]);
-  });
-
   it("lets the user act on the row their own press moved", async () => {
     await using screen = await render(null);
     using list = mountList(screen.container, ["A", "B", "C"]);

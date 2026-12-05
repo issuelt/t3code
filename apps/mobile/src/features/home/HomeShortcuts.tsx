@@ -29,47 +29,50 @@ export function HomeShortcuts(props: {
 }) {
   const gt = useGT();
   const shortcuts = useAtomValue(homeShortcutsAtom);
-  const visible = shortcuts.filter(
-    ({ thread }) =>
-      props.selectedEnvironmentId === null || thread.environmentId === props.selectedEnvironmentId,
-  );
-  if (visible.length === 0) return null;
   return (
     <View>
-      {visible.map(({ label, connectionState, thread }) => {
-        const key = scopedThreadKey(thread.environmentId, thread.id);
-        const selected = props.selectedThreadKey === key;
-        return (
-          <RowPressable
-            key={key}
-            accessibilityRole="button"
-            accessibilityLabel={connectionState === "connected" ? label : gt`${{ label }}, Offline`}
-            accessibilityState={{ selected }}
-            className={cn(
-              "min-h-12 flex-row items-center gap-3 rounded-xl px-4 py-3",
-              selected && "bg-row-hover",
-            )}
-            onPress={() => {
-              const current = appAtomRegistry
-                .get(homeShortcutsAtom)
-                .find(
-                  (candidate) =>
-                    candidate.thread.environmentId === thread.environmentId &&
-                    candidate.thread.id === thread.id,
-                );
-              if (current) props.onSelectThread(current.thread);
-            }}
-          >
-            <SymbolView name="house" size={20} tintColorClassName="accent-icon" />
-            <AppText textRole="body" className="flex-1 text-foreground" numberOfLines={1}>
-              {label}
-            </AppText>
-            {connectionState === "connected" ? null : (
-              <ConnectionStatusDot state={connectionState} pulse={false} size={6} />
-            )}
-          </RowPressable>
-        );
-      })}
+      {shortcuts
+        .filter(
+          ({ thread }) =>
+            props.selectedEnvironmentId === null ||
+            thread.environmentId === props.selectedEnvironmentId,
+        )
+        .map(({ label, connectionState, thread }) => {
+          const key = scopedThreadKey(thread.environmentId, thread.id);
+          const selected = props.selectedThreadKey === key;
+          return (
+            <RowPressable
+              key={key}
+              accessibilityRole="button"
+              accessibilityLabel={
+                connectionState === "connected" ? label : gt`${{ label }}, Offline`
+              }
+              accessibilityState={{ selected }}
+              className={cn(
+                "min-h-12 flex-row items-center gap-3 rounded-xl px-4 py-3",
+                selected && "bg-row-hover",
+              )}
+              onPress={() => {
+                const current = appAtomRegistry
+                  .get(homeShortcutsAtom)
+                  .find(
+                    (candidate) =>
+                      candidate.thread.environmentId === thread.environmentId &&
+                      candidate.thread.id === thread.id,
+                  );
+                if (current) props.onSelectThread(current.thread);
+              }}
+            >
+              <SymbolView name="house" size={20} tintColorClassName="accent-icon" />
+              <AppText textRole="body" className="flex-1 text-foreground" numberOfLines={1}>
+                {label}
+              </AppText>
+              {connectionState === "connected" ? null : (
+                <ConnectionStatusDot state={connectionState} pulse={false} size={6} />
+              )}
+            </RowPressable>
+          );
+        })}
     </View>
   );
 }

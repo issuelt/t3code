@@ -154,12 +154,7 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
       } else trimReleasePadding();
       const next = new Map(
         Array.from(parent.children)
-          .filter(
-            (node): node is HTMLElement =>
-              node instanceof HTMLElement &&
-              !exiting.has(node) &&
-              !("sidebarEmptyState" in node.dataset),
-          )
+          .filter((node): node is HTMLElement => node instanceof HTMLElement && !exiting.has(node))
           .map((node) => [
             node,
             {
@@ -281,10 +276,7 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
         tops: new Map(
           Array.from(parent.children)
             .filter(
-              (node): node is HTMLElement =>
-                node instanceof HTMLElement &&
-                !exiting.has(node) &&
-                !("sidebarEmptyState" in node.dataset),
+              (node): node is HTMLElement => node instanceof HTMLElement && !exiting.has(node),
             )
             .map((node) => [node, node.getBoundingClientRect().top - origin]),
         ),

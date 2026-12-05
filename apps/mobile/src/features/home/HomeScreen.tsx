@@ -713,91 +713,49 @@ export function HomeScreen(props: HomeScreenProps) {
         "this environment");
   const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length, m);
 
-  const iOSFilters =
-    Platform.OS === "ios" && workspace ? (
-      <ThreadListFilters
-        gutter={sidebarSurface ? 8 : 0}
-        environments={props.environments}
-        projects={pickableProjectGroups(
-          sortHomeProjectScopes({
-            scopes: projectScopes,
-            threads: props.threads,
-            pendingTasks: [],
-            projectSortOrder: "updated_at",
-          }),
-        ).map((scope) => ({
-          key: scope.key,
-          label: scope.title,
-        }))}
-        selectedEnvironmentId={props.selectedEnvironmentId}
-        selectedProjectKey={props.selectedProjectKey}
-        onEnvironmentChange={props.onEnvironmentChange}
-        onProjectChange={props.onProjectChange}
-      />
-    ) : null;
-
   if (!hasAnyThreads) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
-          <ScrollView
-            className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
-            contentContainerClassName="flex-grow"
-            contentInsetAdjustmentBehavior="never"
-            keyboardShouldPersistTaps="handled"
+          <View
+            className={cn(
+              "flex-1 items-center justify-center px-8",
+              Platform.OS !== "android" && contentBackground,
+            )}
+            style={{
+              paddingBottom:
+                Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
+              paddingTop: emptyTopInset,
+              paddingLeft: 32 + (contentSideInsets?.left ?? 0),
+              paddingRight: 32 + (contentSideInsets?.right ?? 0),
+            }}
           >
-            <View
-              style={{
-                paddingTop: emptyTopInset,
-                paddingLeft: contentSideInsets?.left ?? 0,
-                paddingRight: contentSideInsets?.right ?? 0,
-              }}
-            >
-              <HomeShortcuts
-                selectedEnvironmentId={props.selectedEnvironmentId}
-                selectedThreadKey={selectedThreadKey}
-                onSelectThread={onSelectThread}
+            <View className="w-full max-w-[430px]">
+              <EmptyState
+                title={emptyState.title}
+                detail={emptyState.detail}
+                actionLabel={emptyState.showsAddEnvironment ? gt`Add environment` : undefined}
+                onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
+                action={
+                  Platform.OS === "android" && emptyState.showsAddEnvironment ? (
+                    <FloatingActionButton
+                      label={gt`Add environment`}
+                      icon="plus"
+                      variant="extended"
+                      tone="primary"
+                      onPress={props.onAddConnection}
+                    />
+                  ) : undefined
+                }
+                variant="plain"
               />
-              {props.selectedEnvironmentId !== null || props.selectedProjectKey !== null
-                ? iOSFilters
-                : null}
+              {emptyState.loading ? (
+                <View className="mt-4 items-center">
+                  <AppActivityIndicator colorClassName="accent-icon-muted" />
+                </View>
+              ) : null}
             </View>
-            <View
-              className="flex-1 items-center justify-center px-8"
-              style={{
-                paddingBottom:
-                  Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
-                paddingLeft: 32 + (contentSideInsets?.left ?? 0),
-                paddingRight: 32 + (contentSideInsets?.right ?? 0),
-              }}
-            >
-              <View className="w-full max-w-[430px]">
-                <EmptyState
-                  title={emptyState.title}
-                  detail={emptyState.detail}
-                  actionLabel={emptyState.showsAddEnvironment ? gt`Add environment` : undefined}
-                  onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
-                  action={
-                    Platform.OS === "android" && emptyState.showsAddEnvironment ? (
-                      <FloatingActionButton
-                        label={gt`Add environment`}
-                        icon="plus"
-                        variant="extended"
-                        tone="primary"
-                        onPress={props.onAddConnection}
-                      />
-                    ) : undefined
-                  }
-                  variant="plain"
-                />
-                {emptyState.loading ? (
-                  <View className="mt-4 items-center">
-                    <AppActivityIndicator colorClassName="accent-icon-muted" />
-                  </View>
-                ) : null}
-              </View>
-            </View>
-          </ScrollView>
+          </View>
         </ScreenContent>
       </View>
     );
@@ -813,7 +771,27 @@ export function HomeScreen(props: HomeScreenProps) {
         selectedThreadKey={selectedThreadKey}
         onSelectThread={onSelectThread}
       />
-      {iOSFilters}
+      {Platform.OS === "ios" && workspace ? (
+        <ThreadListFilters
+          gutter={sidebarSurface ? 8 : 0}
+          environments={props.environments}
+          projects={pickableProjectGroups(
+            sortHomeProjectScopes({
+              scopes: projectScopes,
+              threads: props.threads,
+              pendingTasks: [],
+              projectSortOrder: "updated_at",
+            }),
+          ).map((scope) => ({
+            key: scope.key,
+            label: scope.title,
+          }))}
+          selectedEnvironmentId={props.selectedEnvironmentId}
+          selectedProjectKey={props.selectedProjectKey}
+          onEnvironmentChange={props.onEnvironmentChange}
+          onProjectChange={props.onProjectChange}
+        />
+      ) : null}
     </>
   );
 
@@ -859,24 +837,12 @@ export function HomeScreen(props: HomeScreenProps) {
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
-        <ScrollView
-          className="flex-1"
-          contentContainerClassName="flex-grow"
-          keyboardShouldPersistTaps="handled"
+        <View
+          className="flex-1 items-center justify-center px-4"
+          style={{ paddingBottom: insets.bottom }}
         >
-          <HomeTopContentSpacer />
-          <HomeShortcuts
-            selectedEnvironmentId={props.selectedEnvironmentId}
-            selectedThreadKey={selectedThreadKey}
-            onSelectThread={onSelectThread}
-          />
-          <View
-            className="flex-1 items-center justify-center px-4"
-            style={{ paddingBottom: insets.bottom }}
-          >
-            {v2ListEmpty}
-          </View>
-        </ScrollView>
+          {v2ListEmpty}
+        </View>
       </ScreenContent>
     );
   }

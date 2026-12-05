@@ -44,9 +44,7 @@ import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadc
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 
-const LATEST_RUN_RESULTS_BATCH_SIZE = 200;
-
-function threadIdBatchByChiefKey(board: ReadonlyArray<FleetJobGroup>) {
+function sortedThreadIdsByEnvironment(board: ReadonlyArray<FleetJobGroup>) {
   const byEnvironment = new Map<EnvironmentId, Array<ThreadId>>();
   for (const { chiefs } of board) {
     for (const { shell } of chiefs) {
@@ -55,17 +53,8 @@ function threadIdBatchByChiefKey(board: ReadonlyArray<FleetJobGroup>) {
       else ids.push(shell.id);
     }
   }
-  const batchByKey = new Map<string, ReadonlyArray<ThreadId>>();
-  for (const [environmentId, ids] of byEnvironment) {
-    ids.sort();
-    for (let index = 0; index < ids.length; index += LATEST_RUN_RESULTS_BATCH_SIZE) {
-      const batch = ids.slice(index, index + LATEST_RUN_RESULTS_BATCH_SIZE);
-      for (const id of batch) {
-        batchByKey.set(scopedThreadKey(scopeThreadRef(environmentId, id)), batch);
-      }
-    }
-  }
-  return batchByKey;
+  for (const ids of byEnvironment.values()) ids.sort();
+  return byEnvironment;
 }
 
 function FleetReportLine({
@@ -207,7 +196,7 @@ export function FleetPage() {
   const environmentById = new Map(
     environments.map((environment) => [environment.environmentId, environment]),
   );
-  const threadIdBatches = threadIdBatchByChiefKey(board);
+  const threadIds = sortedThreadIdsByEnvironment(board);
   const open = (chief: FleetChief) =>
     void navigate({
       to: "/$environmentId/$threadId",
@@ -252,17 +241,14 @@ export function FleetPage() {
                     />
                     {group.chiefs.map((chief) => {
                       const { shell } = chief;
-                      const chiefKey = scopedThreadKey(
-                        scopeThreadRef(shell.environmentId, shell.id),
-                      );
                       const environment = environmentById.get(shell.environmentId);
                       const instanceId =
                         shell.runtime?.providerInstanceId ?? shell.modelSelection.instanceId;
                       return (
                         <FleetChiefRow
-                          key={chiefKey}
+                          key={scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id))}
                           chief={chief}
-                          threadIds={threadIdBatches.get(chiefKey) ?? []}
+                          threadIds={threadIds.get(shell.environmentId) ?? []}
                           environmentLabel={environment?.label ?? shell.environmentId}
                           machine={resolveEnvironmentMachineKind(environment?.serverConfig ?? null)}
                           modelLabel={providerModelLabel(

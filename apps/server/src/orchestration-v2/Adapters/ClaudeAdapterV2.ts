@@ -15063,6 +15063,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             const queryPolicy = yield* queryPolicyForTurn(turnInput);
             const skills = yield* Effect.cached(userInvocableSkills(turnInput.runtimePolicy.cwd));
+            if (promptUuid !== null) {
+              runningTurnSkills.set(turnInput.providerThread.id, { providerTurnId, skills });
+            }
             const pdfReservation = yield* reserveClaudePdfBudget(
               pdfBudgets.get(nativeThreadId)!,
               persistAttachmentBudget(nativeThreadId),
@@ -15206,7 +15209,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     : { cause: querySession.exitCause }),
                 });
               }
-              runningTurnSkills.set(turnInput.providerThread.id, { providerTurnId, skills });
               if (
                 !isClaudeProviderContinuationTurn(turnInput) &&
                 permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) ===
@@ -15778,16 +15780,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
         const closeSession = Effect.fnUntraced(function* () {
           const existing = yield* Ref.get(queryContext);
-          for (const turn of [yield* Ref.get(activeTurn), existing?.lastTurn]) {
-            if (
-              turn !== null &&
-              turn !== undefined &&
-              runningTurnSkills.get(turn.input.providerThread.id)?.providerTurnId ===
-                turn.providerTurnId
-            ) {
-              runningTurnSkills.delete(turn.input.providerThread.id);
-            }
-          }
           if (existing !== null) {
             // Marked first so a concurrent Stop skips or tolerates writes to the closing CLI;
             // the scope interrupts the stream fiber, so it may never mark its query closed.
