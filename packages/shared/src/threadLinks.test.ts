@@ -31,11 +31,7 @@ const titlesIn =
 const japanese: M = (encodedMsg, options) => {
   const english = mFallback(encodedMsg, options);
   return (
-    english === "Thread no longer available"
-      ? "スレッドは利用できなくなりました"
-      : english === "Thread"
-        ? "スレッド"
-        : english
+    english === "Thread no longer available" ? "スレッドは利用できなくなりました" : english
   ) as typeof english;
 };
 
@@ -94,21 +90,19 @@ describe("thread links", () => {
     ).toBe("[There](t3-thread://v2/there/t1) and [Here](t3-thread://v2/local/t1)");
   });
 
-  it("keeps a v2 link it cannot resolve as a labeled link, never the raw autolink", () => {
+  it("turns a v2 link it cannot resolve into plain text, never the raw link", () => {
     expect(
       relabelThreadLinks(
         "<t3-thread://v2/there/t1>, <t3-thread://v2/local/t1>, [Old title](t3-thread://v2/there/t1)",
         local,
         () => undefined,
       ),
-    ).toBe(
-      "[Thread on another machine](t3-thread://v2/there/t1), [Thread](t3-thread://v2/local/t1), [Old title](t3-thread://v2/there/t1)",
-    );
+    ).toBe("Thread on another machine, Thread no longer available, Old title");
     expect(relabelThreadLinks("[Old](t3-thread://v1/t1)", local, () => undefined)).toBe(
       "[Old](t3-thread://v1/t1)",
     );
     expect(relabelThreadLinks("See <t3-thread://v1/gone>", local, () => undefined, japanese)).toBe(
-      "See [スレッド](t3-thread://v1/gone)",
+      "See スレッドは利用できなくなりました",
     );
   });
 
@@ -286,7 +280,7 @@ describe("hosted thread links", () => {
     expect(threadLinkCandidates(parseThreadLinkHref(literalUrl)!, local)).toEqual([literal]);
     expect(threadLinkRefs(literalUrl, local)).toEqual([literal]);
     expect(relabelThreadLinks(literalUrl, local, titlesIn({ local: { "task:1": "Other" } }))).toBe(
-      "[Thread](t3-thread://v2/local/task%3A1)",
+      "Thread no longer available",
     );
     expect(
       relabelThreadLinks(
@@ -345,7 +339,7 @@ describe("hosted thread links", () => {
     );
     expect(
       relabelThreadLinks("https://app.t3.codes/threads/there/t1", local, () => undefined),
-    ).toBe("[Thread on another machine](t3-thread://v2/there/t1)");
+    ).toBe("Thread on another machine");
     expect(threadLinkRefs("Open https://app.t3.codes/threads/there/t%3A1", local)).toEqual([
       ref("there", "t:1"),
     ]);

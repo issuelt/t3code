@@ -23,7 +23,8 @@ export function unknownThreadLinkLabel(
 
 /**
  * Writes each link with its thread's current title, a hosted link as a v2 link. A link `title`
- * cannot resolve keeps its written label or a neutral one, and a labeled v1 link stays as written.
+ * cannot resolve becomes plain text, its written label or a neutral one, except a labeled v1
+ * link, which may open elsewhere.
  */
 export function relabelThreadLinks(
   markdown: string,
@@ -43,13 +44,6 @@ export function relabelThreadLinks(
       );
     }
     if (label !== undefined && written.environmentId === null) return undefined;
-    // Not loaded is not gone: keep a link that still opens the thread.
-    return formatThreadLink(
-      written,
-      label?.trim() ||
-        (written.environmentId === null || written.environmentId === messageEnvironmentId
-          ? resolve(msg("Thread"))
-          : unknownThreadLinkLabel(written, messageEnvironmentId, resolve)),
-    );
+    return label?.trim() || unknownThreadLinkLabel(written, messageEnvironmentId, resolve);
   });
 }
