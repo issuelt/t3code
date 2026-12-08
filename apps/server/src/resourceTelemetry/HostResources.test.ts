@@ -563,6 +563,42 @@ describe("pressure levels", () => {
     expect(HostResources.mountsOffBlockDevices("")).toBe(true);
   });
 
+  it("finds the disks behind T3's directories", () => {
+    const mountinfo =
+      "22 1 252:2 / / rw,relatime shared:1 - ext4 /dev/vda2 rw\n" +
+      "40 22 8:1 / /mnt/gigadisk rw shared:20 - ext4 /dev/sda1 rw\n" +
+      "41 22 253:0 / /srv/t3\\040data rw shared:21 - ext4 /dev/mapper/vg-t3 rw\n" +
+      "42 22 0:45 / /work rw shared:22 - btrfs /dev/nvme0n1p3 rw,subvol=/work\n";
+    expect(
+      HostResources.mountDevicesOf(mountinfo, [
+        "/home/nyx/.t3",
+        "/srv/t3 data/worktrees/",
+        "/work",
+      ]),
+    ).toEqual([
+      { device: "252:2", source: "/dev/vda2" },
+      { device: "253:0", source: "/dev/mapper/vg-t3" },
+      { device: "0:45", source: "/dev/nvme0n1p3" },
+    ]);
+    expect(HostResources.mountDevicesOf(mountinfo, ["/mnt/gigadiskette"])).toEqual([
+      { device: "252:2", source: "/dev/vda2" },
+    ]);
+
+    const disks = new Set(["vda", "sda", "sdb", "nvme0n1", "md0", "dm-0", "dm-1"]);
+    const slaves = new Map([
+      ["md0", ["sda1", "sdb1"]],
+      ["dm-0", ["nvme0n1p3"]],
+      ["dm-1", ["md0"]],
+    ]);
+    const backing = (names: ReadonlyArray<string>) =>
+      [...HostResources.backingBlockDevices(names, disks, slaves)].toSorted();
+    expect(backing(["vda2"])).toEqual(["vda"]);
+    expect(backing(["dm-0"])).toEqual(["nvme0n1"]);
+    expect(backing(["md0"])).toEqual(["sda", "sdb"]);
+    expect(backing(["dm-1", "sda1"])).toEqual(["sda", "sdb"]);
+    expect(backing(["loop9"])).toEqual([]);
+  });
+
   it("caps host I/O PSI by block-device busyness while keeping agents-slice stalls", () => {
     // Idle io_uring pollers (e.g. Ghostty) inflate host PSI while disks and agents stay idle.
     expect(
@@ -846,6 +882,40 @@ describe("HostResources pressure on Linux", () => {
           "/sys/fs/cgroup/agents/io.pressure": [agentsIo],
           "/sys/block/nvme0n1": [""],
           "/proc/diskstats": diskstats,
+        }),
+      ),
+    ),
+  );
+
+  // T3's data sits on vda2; sda1 is a disk only other services use.
+  it.effect.each([
+    { disk: "a disk T3 does not use", busy: "sda", expected: "none" },
+    { disk: "the disk under T3's data", busy: "vda", expected: "severe" },
+  ])("with agents calm, grades host I/O stalls on $disk as $expected", ({ busy, expected }) =>
+    Effect.gen(function* () {
+      setup();
+      expect((yield* readPressure).io).toBe(expected);
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/io": ["some avg10=70.00 avg60=65.00\nfull avg10=62.00 avg60=60.00\n"],
+          "/sys/fs/cgroup/agents/io.pressure": [
+            "some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n",
+          ],
+          "/proc/self/mountinfo": [
+            "22 1 252:2 / / rw,relatime shared:1 - ext4 /dev/vda2 rw\n" +
+              "40 22 8:1 / /mnt/gigadisk rw,relatime shared:20 - ext4 /dev/sda1 rw\n",
+          ],
+          "/sys/dev/block/252:2/uevent": ["MAJOR=252\nMINOR=2\nDEVNAME=vda2\nDEVTYPE=partition\n"],
+          "/sys/block/vda": [""],
+          "/sys/block/sda": [""],
+          "/proc/diskstats": [
+            " 252 0 vda 10 0 20 1 5 0 10 1 0 500 500 0 0 0 0 0 0\n" +
+              "   8 0 sda 10 0 20 1 5 0 10 1 0 500 500 0 0 0 0 0 0\n",
+            ` 252 0 vda 10 0 20 1 5 0 10 1 0 ${busy === "vda" ? "690 900" : "500 500"} 0 0 0 0 0 0\n` +
+              `   8 0 sda 10 0 20 1 5 0 10 1 0 ${busy === "sda" ? "690 900" : "500 500"} 0 0 0 0 0 0\n`,
+          ],
         }),
       ),
     ),
