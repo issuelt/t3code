@@ -45,7 +45,6 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
 import {
-  useDelegatedUnderParent,
   useProjects,
   useServerConfigs,
   useThreadShell,
@@ -246,7 +245,6 @@ export function CommandPalette(props: {
   const projects = useProjects();
   const sidebarOrderedProjects = useProjectsInSidebarOrder(projects);
   const threads = useVisibleThreadShells();
-  const delegatedUnderParent = useDelegatedUnderParent();
   const activeThreadRef = parseActiveThreadPath(props.pathname);
   const activeThread = useThreadShell(activeThreadRef);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
@@ -274,15 +272,18 @@ export function CommandPalette(props: {
     [environments],
   );
   // The palette matches environment names when there are several; older rows must match the same.
-  const environmentLabels =
-    environments.length > 1
-      ? Object.fromEntries(
-          searchEnvironmentIds.flatMap((environmentId) => {
-            const label = savedConnectionsById[environmentId]?.environmentLabel;
-            return label === undefined ? [] : [[environmentId, label]];
-          }),
-        )
-      : undefined;
+  const environmentLabels = useMemo(
+    () =>
+      environments.length > 1
+        ? Object.fromEntries(
+            searchEnvironmentIds.flatMap((environmentId) => {
+              const label = savedConnectionsById[environmentId]?.environmentLabel;
+              return label === undefined ? [] : [[environmentId, label]];
+            }),
+          )
+        : undefined,
+    [environments.length, savedConnectionsById, searchEnvironmentIds],
+  );
   const search = useThreadSearch(
     searchEnvironmentIds,
     query.startsWith(">") ? "" : query,
@@ -307,10 +308,15 @@ export function CommandPalette(props: {
   const canShareWithGuest = useCanShareWithGuest(activeThreadRef?.environmentId ?? null);
   const canMoveThreads = useCanMoveThreads(activeThreadRef?.environmentId ?? null);
   const canMoveWorkspace = useCanMoveThreadWorkspace(activeThreadRef?.environmentId ?? null);
-  const contentMatchByKey = new Map(
-    search.matches
-      .filter((match) => match.source === "user" || match.source === "assistant")
-      .map((match) => [scopedThreadKey(match.environmentId, match.threadId), match]),
+  const contentMatchByKey = useMemo(
+    () =>
+      new Map(
+        search.matches.map((match) => [
+          scopedThreadKey(match.environmentId, match.threadId),
+          match,
+        ]),
+      ),
+    [search.matches],
   );
   const items = useMemo(() => {
     const actions: CommandPaletteItem[] = [
@@ -433,7 +439,6 @@ export function CommandPalette(props: {
       environmentLabel: (environmentId) =>
         savedConnectionsById[environmentId]?.environmentLabel ?? environmentId,
       searchEnvironments: environments.length > 1,
-      delegatedUnderParent,
       resolve: messages,
       openDraft,
       openThread: (thread) =>
@@ -525,7 +530,6 @@ export function CommandPalette(props: {
     serverConfigs,
     startTriage,
     threads,
-    delegatedUnderParent,
     triageEnvironmentId,
     gt,
     messages,
@@ -551,6 +555,7 @@ export function CommandPalette(props: {
     search.query,
     rankedMessageKeys,
     PALETTE_MESSAGE_LIMIT,
+    { locked: selection !== null || search.isSettled },
   );
   if (messageOrder !== shownOrder) setShownOrder(messageOrder);
   const messageMatchKeys = useMemo(
@@ -558,13 +563,19 @@ export function CommandPalette(props: {
     [messageOrder.keys, messageOrder.shown],
   );
   const results = useMemo(() => {
-    const ranked = filterCommandPaletteItems(items, query, messageMatchKeys, now);
+    const ranked = filterCommandPaletteItems(
+      items,
+      query,
+      messageMatchKeys,
+      now,
+      search.query === query.trim() ? contentMatchByKey : undefined,
+    );
     // Recent threads leave out the open one, which would always lead them.
     const activeKey = activeThread
       ? scopedThreadKey(activeThread.environmentId, activeThread.id)
       : null;
     return query.trim() ? ranked : ranked.filter((item) => item.key !== activeKey);
-  }, [activeThread, items, messageMatchKeys, now, query]);
+  }, [activeThread, contentMatchByKey, items, messageMatchKeys, now, query, search.query]);
   const runResult = (item: CommandPaletteResult) => {
     const thread =
       item.kind === "thread" && query.trim() && !query.startsWith(">")
@@ -591,7 +602,6 @@ export function CommandPalette(props: {
     }
     item.run();
   };
-  const firstMessageIndex = results.findIndex((item) => item.fromMessages);
   const selectedIndex = Math.max(
     0,
     results.findIndex((item) => item.key === selection),
@@ -729,7 +739,6 @@ export function CommandPalette(props: {
                 data={results}
                 extraData={{
                   selectedKey,
-                  firstMessageIndex,
                   contentMatchByKey,
                   query: search.query,
                 }}
@@ -757,7 +766,7 @@ export function CommandPalette(props: {
                 }
                 renderItem={({ item, index }) => (
                   <>
-                    {index === firstMessageIndex ? (
+                    {item.fromMessages && !results[index - 1]?.fromMessages ? (
                       <Text
                         className="px-5 pt-2 text-xs text-foreground-muted"
                         style={{ minHeight: 26 }}

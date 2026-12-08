@@ -6,6 +6,7 @@ import {
   formatThreadLink,
   replaceThreadLinks,
   threadLinkCandidates,
+  threadLinkLabelText,
   type ThreadLink,
 } from "./threadLinks.ts";
 
@@ -22,7 +23,8 @@ export function unknownThreadLinkLabel(
 
 /**
  * Writes each link with its thread's current title, a hosted link as a v2 link. A link `title`
- * cannot resolve keeps its written label or a neutral one, and a labeled v1 link stays as written.
+ * cannot resolve becomes plain text, its written label or a neutral one, except a labeled v1
+ * link, which may open elsewhere.
  */
 export function relabelThreadLinks(
   markdown: string,
@@ -31,22 +33,17 @@ export function relabelThreadLinks(
   resolve: M = mFallback,
 ): string {
   return replaceThreadLinks(markdown, (written, label) => {
+    // A title is plain text; the written label is Markdown, read as text so it is escaped once.
+    const text = label === undefined ? undefined : threadLinkLabelText(label);
     for (const ref of threadLinkCandidates(written, messageEnvironmentId)) {
-      const current = title(ref, label);
+      const current = title(ref, text);
       if (current === undefined) continue;
       return formatThreadLink(
         { environmentId: written.environmentId, threadId: ref.threadId },
-        current.trim() || label || ref.threadId,
+        current.trim() || text || ref.threadId,
       );
     }
     if (label !== undefined && written.environmentId === null) return undefined;
-    // Not loaded is not gone: keep a link that still opens the thread.
-    return formatThreadLink(
-      written,
-      label?.trim() ||
-        (written.environmentId === null || written.environmentId === messageEnvironmentId
-          ? resolve(msg("Thread"))
-          : unknownThreadLinkLabel(written, messageEnvironmentId, resolve)),
-    );
+    return label?.trim() || unknownThreadLinkLabel(written, messageEnvironmentId, resolve);
   });
 }

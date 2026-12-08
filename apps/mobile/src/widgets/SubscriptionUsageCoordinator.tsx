@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { Atom } from "effect/reactivity";
 import { useLocale, useMessages } from "gt-react-native";
 import * as Linking from "expo-linking";
 import { useEffect, useEffectEvent } from "react";
@@ -10,9 +10,8 @@ import { environmentPresentations } from "../state/presentation";
 import { republishAgentActivityWidget } from "./publishAgentActivityWidget";
 import { publishSubscriptionUsage } from "./publishSubscriptionUsage";
 import { buildSubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
-import { withAndroidWidgetSnapshots } from "./androidSubscriptionUsageSnapshot";
-import { resolveWidgetPreferences } from "./subscriptionWidgetPreferences";
-import { mobilePreferencesAtom } from "../state/preferences";
+import { androidWidgetSnapshot } from "./androidWidgetSnapshot";
+import { useSubscriptionUsageWidgetInstalled } from "./subscriptionUsageWidgetPresence";
 import { createWidgetTheme } from "./widgetTheme";
 import type { MessageResolver } from "../i18n/messages";
 
@@ -29,16 +28,9 @@ function makeSnapshotAtom(resolve: MessageResolver) {
       Platform.OS === "android" ? Infinity : 6,
       resolve,
     );
-    if (Platform.OS !== "android") return snapshot;
-    // Configured Android widgets need the saved preferences; publish nothing until they load.
-    const preferences = get(mobilePreferencesAtom);
-    return AsyncResult.isSuccess(preferences)
-      ? withAndroidWidgetSnapshots(
-          { ...snapshot, androidWidgetUrl: Linking.createURL("settings/usage-widget") },
-          presentations,
-          resolveWidgetPreferences(preferences.value.subscriptionWidgets),
-        )
-      : null;
+    return Platform.OS === "android"
+      ? androidWidgetSnapshot(get, snapshot, presentations)
+      : snapshot;
   }).pipe(Atom.withEquality((a, b) => JSON.stringify(a) === JSON.stringify(b)));
 }
 
@@ -51,7 +43,13 @@ function snapshotAtom(locale: string, resolve: MessageResolver) {
   return atom;
 }
 
-export function SubscriptionUsageCoordinator() {
+function SubscriptionUsagePublisher({
+  locale,
+  resolve,
+}: {
+  readonly locale: string;
+  readonly resolve: MessageResolver;
+}) {
   const {
     themeMode,
     themeAppearance,
@@ -59,8 +57,6 @@ export function SubscriptionUsageCoordinator() {
     isReady: appearanceReady,
   } = useAppearancePreferences();
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
-  const resolve = useMessages();
-  const locale = useLocale();
   const snapshot = useAtomValue(snapshotAtom(locale, resolve));
   const androidAppearance = Platform.OS === "android" ? themeAppearance : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes subscription usage and theme to the native home screen widget
@@ -85,6 +81,13 @@ export function SubscriptionUsageCoordinator() {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Android stores resolved colors; System appearance changes must republish them.
     androidAppearance,
   ]);
+  return null;
+}
+
+export function SubscriptionUsageCoordinator() {
+  const resolve = useMessages();
+  const locale = useLocale();
+  const widgetInstalled = useSubscriptionUsageWidgetInstalled();
   const republishActivity = useEffectEvent(() => {
     republishAgentActivityWidget(resolve).catch((error: unknown) => {
       console.warn("Could not update agent activity widget", error);
@@ -98,5 +101,6 @@ export function SubscriptionUsageCoordinator() {
       locale,
     ],
   );
-  return null;
+  if (!widgetInstalled) return null;
+  return <SubscriptionUsagePublisher locale={locale} resolve={resolve} />;
 }

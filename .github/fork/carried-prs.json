@@ -44,11 +44,6 @@
       "reason": "Inline videos stop when they scroll out of view"
     },
     {
-      "number": 38587,
-      "takenSha": "25243a270186971ddcef36ccf37df0faf12d3411",
-      "reason": "Muse threads can use Auto mode"
-    },
-    {
       "number": 38948,
       "takenSha": "5cd2e6210eeebffbf1a80659920f6d8d2b0b8819",
       "reason": "A pending send stays shown after leaving and returning to its thread"
@@ -118,12 +113,6 @@
       "reason": "An interrupted session lookup no longer drops the provider session's idle timer"
     },
     {
-      "number": 45024,
-      "takenSha": "f432f5b91baebbc7f9de17c31ae1530599a194ed",
-      "reason": "Connection moves back to LAN right after a T3 Connect connect",
-      "closedUpstream": true
-    },
-    {
       "number": 46362,
       "takenSha": "46dda4786d18492bafc7d219f0f18f987d0a8eca",
       "reason": "Long event replays stream page by page instead of holding every page in memory"
@@ -133,11 +122,6 @@
       "takenSha": "163635ddfbe99a1ab46efcdfb6c23ccd80f4dbf3",
       "reason": "Queued-message commands read only the runs they act on",
       "note": "Upstream #47544 rewrote the queued-run.start and queue.resume read, so the fork takes upstream's there and carries only the edit, reorder, cancel and steer reads. cb588a26d5 only merges upstream main into the PR and resolves a control-reads test conflict; the fork resolved that merge itself."
-    },
-    {
-      "number": 47628,
-      "takenSha": "7e585b9c357070606c70267a9f8efa1361c2cd65",
-      "reason": "Claude turns skip skill discovery when the prompt names no skill"
     }
   ]
 }

@@ -244,7 +244,6 @@ export function ChatMarkdownImage(props: {
           decoding="async"
           loading="lazy"
           referrerPolicy="no-referrer"
-          draggable={false}
           className={cn(
             CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
             props.className,

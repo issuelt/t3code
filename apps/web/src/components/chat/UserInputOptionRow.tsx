@@ -12,6 +12,7 @@ export function UserInputOptionRow({
   disabled,
   onSelect,
   shortcut,
+  shortcutPrefix = "",
   className,
   cwd,
   threadRef,
@@ -26,6 +27,8 @@ export function UserInputOptionRow({
   disabled: boolean;
   onSelect: () => void;
   shortcut?: number | undefined;
+  /** Shown before the digit, such as the modifier that picks from the answer box. */
+  shortcutPrefix?: string;
   className?: string | undefined;
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
@@ -64,8 +67,8 @@ export function UserInputOptionRow({
           ) : null}
         </div>
         {shortcut === undefined ? null : (
-          <span className="flex h-5 w-7 shrink-0 items-center justify-center sm:w-6">
-            <Kbd>{shortcut}</Kbd>
+          <span className="flex h-5 min-w-7 shrink-0 items-center justify-end sm:min-w-6">
+            <Kbd>{`${shortcutPrefix}${shortcut}`}</Kbd>
           </span>
         )}
       </button>

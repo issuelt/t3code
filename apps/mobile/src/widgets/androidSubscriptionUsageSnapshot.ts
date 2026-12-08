@@ -17,7 +17,7 @@ import type {
   SubscriptionWidgetPreferences,
 } from "./subscriptionWidgetPreferences";
 
-type WidgetPresentations = ReadonlyMap<
+export type WidgetPresentations = ReadonlyMap<
   EnvironmentId,
   NonNullable<ReturnType<LimitPresentations["get"]>> & {
     readonly connection: { readonly phase: string };

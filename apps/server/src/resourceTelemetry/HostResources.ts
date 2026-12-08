@@ -2,6 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import type {
+  HostDiskSnapshot,
   HostPressure,
   HostPressureAgent,
   HostPressureLevel,
@@ -11,11 +12,14 @@ import type {
 import { CALM_HOST_PRESSURE, HOST_PRESSURE_KINDS, ThreadId } from "@t3tools/contracts";
 import * as AgentScope from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -138,157 +142,10 @@ function darwinAvailableMemory(output: string): number | null {
 }
 
 /** A PSI file's `some` or `full` average over 10 or 60 s, in percent. */
-export function psiAverage(
-  text: string,
-  kind: "some" | "full",
-  window: "avg10" | "avg60",
-): number | null {
+function psiAverage(text: string, kind: "some" | "full", window: "avg10" | "avg60"): number | null {
   const value = new RegExp(`^${kind} .*\\b${window}=(\\d+(?:\\.\\d+)?)`, "m").exec(text)?.[1];
   return value === undefined ? null : Number(value);
 }
-
-export interface BlockDeviceSample {
-  readonly busyMs: number;
-  readonly inFlight: boolean;
-}
-
-export interface BlockReading {
-  readonly at: number;
-  readonly devices: ReadonlyMap<string, BlockDeviceSample> | null;
-}
-
-/**
- * `/proc/diskstats` over whole devices (partitions repeat theirs): an upper bound on each
- * device's milliseconds with I/O in flight. Before Linux 6.10 `io_ticks` drops time when a
- * request starts beside a running one, so completed-request time stands in: looser, never below.
- */
-export function blockDeviceActivity(
-  diskstats: string,
-  devices: ReadonlySet<string>,
-  kernelRelease: string,
-): ReadonlyMap<string, BlockDeviceSample> | null {
-  const [major = 0, minor = 0] = kernelRelease.split(".").map((part) => Number.parseInt(part, 10));
-  const busyField = major > 6 || (major === 6 && minor >= 10) ? 12 : 13;
-  const result = new Map<string, BlockDeviceSample>();
-  for (const line of diskstats.split("\n")) {
-    const fields = line.trim().split(/\s+/);
-    const name = fields[2] ?? "";
-    const requests = Number(fields[11]);
-    const busyMs = Number(fields[busyField]);
-    if (!devices.has(name) || !Number.isFinite(requests) || !Number.isFinite(busyMs)) {
-      continue;
-    }
-    result.set(name, { busyMs, inFlight: requests > 0 });
-  }
-  return result.size > 0 ? result : null;
-}
-
-/**
- * Upper bound, in percent, on the share of the readings' span that local block devices had I/O
- * in flight. Disjoint busy devices add up within each interval, capped at the interval length.
- * Null when readings cannot bound the span (unreadable stats or a counter reset).
- */
-export function blockBusyPercent(readings: ReadonlyArray<BlockReading>): number | null {
-  const first = readings[0];
-  const last = readings.at(-1);
-  if (!first || !last || last.at <= first.at) return null;
-  let busyMs = 0;
-  for (let index = 0; index < readings.length; index++) {
-    const reading = readings[index]!;
-    if (reading.devices === null) return null;
-    if (index === 0) continue;
-    const before = readings[index - 1]!;
-    if (before.devices === null) return null;
-    const elapsed = reading.at - before.at;
-    if (elapsed <= 0) continue;
-    let intervalBusyMs = 0;
-    for (const [name, current] of reading.devices) {
-      const earlier = before.devices.get(name);
-      if (earlier === undefined) {
-        if (current.inFlight) intervalBusyMs += elapsed;
-        continue;
-      }
-      if (current.busyMs < earlier.busyMs) return null;
-      // Neither counter moves while a lone request hangs, so staying in flight fills the interval.
-      intervalBusyMs +=
-        earlier.inFlight && current.inFlight
-          ? elapsed
-          : Math.min(elapsed, current.busyMs - earlier.busyMs);
-    }
-    busyMs += Math.min(elapsed, intervalBusyMs);
-  }
-  return Math.min(100, (busyMs / (last.at - first.at)) * 100);
-}
-
-// Types on an anonymous device (major 0) whose waits still end at a block device, or nowhere.
-const LOCAL_ANONYMOUS_FILESYSTEMS = new Set([
-  "autofs",
-  "bcachefs",
-  "binder",
-  "binfmt_misc",
-  "bpf",
-  "btrfs",
-  "cgroup",
-  "cgroup2",
-  "configfs",
-  "debugfs",
-  "devpts",
-  "devtmpfs",
-  "ecryptfs",
-  "efivarfs",
-  "fuse.lxcfs",
-  // Passes documents through from other mounts, which are judged by their own rows.
-  "fuse.portal",
-  "fusectl",
-  "hugetlbfs",
-  "mqueue",
-  "nfsd",
-  "nsfs",
-  "overlay",
-  "proc",
-  "pstore",
-  "ramfs",
-  "rootfs",
-  "rpc_pipefs",
-  "securityfs",
-  "selinuxfs",
-  "sysfs",
-  "tmpfs",
-  "tracefs",
-  "zfs",
-]);
-
-/**
- * Whether `/proc/self/mountinfo` has a mount whose stalls may never reach a block device
- * (NFS, CIFS, 9p, virtiofs, FUSE). Checked only when the agents slice is unavailable.
- */
-export function mountsOffBlockDevices(mountinfo: string, ownAppDir?: string): boolean {
-  const mounts = mountinfo.split("\n").filter((line) => line.trim() !== "");
-  if (mounts.length === 0) return true;
-  const normalizedAppDir = ownAppDir?.replace(/\/+$/, "") || undefined;
-  for (const line of mounts) {
-    const mount = /^\d+ \d+ (\d+):\d+ \S+ (\S+) .*? - (\S+) /.exec(line);
-    if (!mount) return true;
-    if (mount[1] !== "0") continue;
-    const type = mount[3]!;
-    const mountPoint = mount[2]!.replace(/\\(\d{3})/g, (_, octal: string) =>
-      String.fromCharCode(Number.parseInt(octal, 8)),
-    );
-    // The AppImage this server runs from is a FUSE mount of a local file.
-    if (
-      normalizedAppDir !== undefined &&
-      type.startsWith("fuse.") &&
-      mountPoint === normalizedAppDir
-    ) {
-      continue;
-    }
-    if (!LOCAL_ANONYMOUS_FILESYSTEMS.has(type)) return true;
-  }
-  return false;
-}
-
-const unescapeMountField = (field: string) =>
-  field.replace(/\\(\d{3})/g, (_, octal: string) => String.fromCharCode(Number.parseInt(octal, 8)));
 
 export interface MountDevice {
   /** `major:minor`; anonymous (major 0) for filesystems such as btrfs. */
@@ -357,8 +214,40 @@ export function backingBlockDevices(
   return backing;
 }
 
+/**
+ * Percent of the time between two `/proc/diskstats` readings that the given disks had I/O in
+ * flight (`io_ticks`), summed over disks and capped at 100. Null when the span or a counter is unusable.
+ */
+export function diskBusyPercent(
+  before: string,
+  after: string,
+  disks: ReadonlySet<string>,
+  elapsedMs: number,
+): number | null {
+  const ticks = (diskstats: string) =>
+    new Map(
+      diskstats.split("\n").flatMap((line) => {
+        const fields = line.trim().split(/\s+/);
+        const busyMs = Number(fields[12]);
+        return disks.has(fields[2] ?? "") && Number.isFinite(busyMs)
+          ? [[fields[2]!, busyMs] as const]
+          : [];
+      }),
+    );
+  const earlier = ticks(before);
+  const later = ticks(after);
+  if (elapsedMs <= 0 || later.size === 0) return null;
+  let busyMs = 0;
+  for (const [disk, busy] of later) {
+    const start = earlier.get(disk);
+    if (start === undefined || busy < start) return null;
+    busyMs += busy - start;
+  }
+  return Math.min(100, (busyMs / elapsedMs) * 100);
+}
+
 export interface PressureSample {
-  /** Linux PSI avg10 percentages for memory. */
+  /** Linux PSI avg10 percentages for memory: the host's, or the server cgroup's without the slice. */
   readonly memorySome: number | null;
   readonly memoryFull: number | null;
   readonly agentsMemoryFull: number | null;
@@ -370,11 +259,8 @@ export interface PressureSample {
   readonly cpuSome: number | null;
   readonly ioFull: number | null;
   readonly agentsIoFull: number | null;
-  /**
-   * Upper bound on the share of the last minute block devices had I/O in flight: the disks under
-   * T3's data while the agents slice is read, otherwise every local one.
-   */
-  readonly blockBusy: number | null;
+  /** Share of the time the disks under T3's data had I/O in flight, read beside the agents slice. */
+  readonly t3DiskBusy: number | null;
   /** One-minute load average per CPU, where PSI is missing. */
   readonly loadPerCpu: number | null;
   /** Share of CPU time idle since the previous sample. */
@@ -490,15 +376,12 @@ export function nextPressureLevels(
             sample.cpuIdle,
           )
         : previous.cpu;
-  // Host io PSI also counts waits with no storage at work (e.g. idle io_uring pollers like
-  // Ghostty) and, beside the agents slice, other services' disks, so it is capped by `blockBusy`;
-  // the agents slice still catches stalls on network or FUSE mounts and cgroup io.max limits.
+  // Host io PSI also rises for a disk only other services use, so beside the agents slice it
+  // counts only as far as the disks under T3's data are busy.
   const hostIo =
-    sample.ioFull === null
-      ? null
-      : sample.blockBusy === null
-        ? sample.ioFull
-        : Math.min(sample.ioFull, sample.blockBusy);
+    sample.ioFull === null || sample.agentsIoFull === null || sample.t3DiskBusy === null
+      ? sample.ioFull
+      : Math.min(sample.ioFull, sample.t3DiskBusy);
   const io =
     hostIo !== null || sample.agentsIoFull !== null
       ? worst([
@@ -519,10 +402,9 @@ const EPISODE_GAP_MS = 30_000;
 const MAX_UNREAD_PRESSURE_SAMPLES = 6;
 const HEAVIEST_AGENT_COUNT = 3;
 const CPU_SAMPLE_MAX_AGE_MS = 30_000;
-const BLOCK_BUSY_WINDOW_MS = 60_000;
 
 /** Up to about an eighth coarser, so ordinary growth does not push an update every sample. */
-export function roundCoarsely(bytes: number): number {
+function roundCoarsely(bytes: number): number {
   if (!Number.isFinite(bytes) || bytes <= 0) return 0;
   const step = 2 ** Math.max(20, Math.floor(Math.log2(bytes)) - 3);
   return Math.ceil(bytes / step) * step;
@@ -535,7 +417,7 @@ function roundCores(cores: number): number {
 }
 
 /** Ranked by exact size: rounding first would tie close agents and could drop the largest. */
-export function heaviestAgents(
+function heaviestAgents(
   agents: ReadonlyArray<HostPressureAgent>,
   by: "memory" | "cpu",
 ): ReadonlyArray<HostPressureAgent> {
@@ -553,6 +435,288 @@ export function heaviestAgents(
 }
 
 const CGROUP_ROOT = "/sys/fs/cgroup";
+const MAX_REPORTED_DISKS = 16;
+// Node's default libuv threadpool has 4 workers; cap uncancelable native FS probes at 2 primary
+// (for baseDir + worktreesDir) + 1 optional so stalled mounts never starve pressure checks or `/proc` I/O.
+const MAX_IN_FLIGHT_PRIMARY_PROBES = 2;
+const MAX_IN_FLIGHT_OPTIONAL_PROBES = 1;
+
+export interface DiscoveredMount {
+  readonly mount: string;
+  readonly label?: string;
+  readonly isT3Storage: boolean;
+}
+
+const LINUX_STORAGE_FS_TYPES = new Set([
+  "ext2",
+  "ext3",
+  "ext4",
+  "xfs",
+  "btrfs",
+  "f2fs",
+  "jfs",
+  "reiserfs",
+  "vfat",
+  "exfat",
+  "ntfs",
+  "ntfs3",
+  "fuseblk",
+  "bcachefs",
+  "apfs",
+  "hfs",
+  "hfsplus",
+  "ufs",
+  "nilfs2",
+  "drvfs",
+]);
+
+const LINUX_IGNORED_MOUNT_PREFIXES = [
+  "/boot",
+  "/efi",
+  "/recovery",
+  "/snap",
+  "/dev",
+  "/proc",
+  "/sys",
+  "/run",
+  "/etc",
+  "/usr",
+  "/var/lib/docker",
+  "/var/lib/containers",
+  "/var/lib/kubelet",
+  "/var/lib/snapd",
+  "/var/snap",
+] as const;
+
+const unescapeMountField = (value: string) =>
+  value.replace(/\\([0-7]{3})/g, (_, oct: string) => String.fromCharCode(Number.parseInt(oct, 8)));
+
+const normalizePosixPath = (path: string) =>
+  path.length > 1 && path.endsWith("/") ? path.replace(/\/+$/, "") : path;
+
+const posixPathContains = (parent: string, target: string) => {
+  const base = normalizePosixPath(parent);
+  const child = normalizePosixPath(target);
+  return base === "/" || child === base || child.startsWith(`${base}/`);
+};
+
+const linuxMountDedupKey = (
+  majorMinor: string,
+  fsType: string,
+  mountSource: string,
+  mountPoint: string,
+) => {
+  if (majorMinor && (!majorMinor.startsWith("0:") || fsType === "9p")) return `dev:${majorMinor}`;
+  if (mountSource.startsWith("/dev/")) return `src:${mountSource}`;
+  return `mount:${mountPoint}`;
+};
+
+const prefersMountCandidate = (
+  candidate: { readonly mount: string; readonly root: string },
+  current: { readonly mount: string; readonly root: string },
+) => {
+  if ((candidate.mount === "/") !== (current.mount === "/")) return candidate.mount === "/";
+  if ((candidate.root === "/") !== (current.root === "/")) return candidate.root === "/";
+  if (candidate.mount.length !== current.mount.length) {
+    return candidate.mount.length < current.mount.length;
+  }
+  return candidate.mount < current.mount;
+};
+
+/**
+ * Local storage mounts from Linux `/proc/self/mountinfo`, deduplicated across bind mounts and
+ * btrfs subvolumes. Matches `t3Dirs` before deduplicating so a bind mount such as
+ * `~/.t3 -> /work/.t3` maps back to `/work`.
+ */
+export function parseLinuxMounts(
+  mountInfo: string,
+  t3Dirs: ReadonlyArray<string>,
+): ReadonlyArray<DiscoveredMount> {
+  interface RawLinuxMount {
+    readonly mount: string;
+    readonly root: string;
+    readonly fsType: string;
+    readonly source: string;
+    readonly options: ReadonlyArray<string>;
+    readonly superOptions: ReadonlyArray<string>;
+    readonly key: string;
+  }
+
+  const visibleByMount = new Map<string, RawLinuxMount>();
+  for (const line of mountInfo.split("\n")) {
+    if (!line.trim()) continue;
+    const fields = line.split(" ");
+    const separator = fields.indexOf("-", 6);
+    if (separator === -1) continue;
+    const majorMinor = fields[2] ?? "";
+    const root = unescapeMountField(fields[3] ?? "");
+    const mount = normalizePosixPath(unescapeMountField(fields[4] ?? ""));
+    if (!mount.startsWith("/")) continue;
+    const options = (fields[5] ?? "").split(",");
+    const fsType = fields[separator + 1] ?? "";
+    const source = unescapeMountField(fields[separator + 2] ?? "");
+    const superOptions = (fields[separator + 3] ?? "").split(/[,;]/);
+    visibleByMount.set(mount, {
+      mount,
+      root,
+      fsType,
+      source,
+      options,
+      superOptions,
+      key: linuxMountDedupKey(majorMinor, fsType, source, mount),
+    });
+  }
+  const visible = [...visibleByMount.values()];
+
+  const t3Keys = new Set<string>();
+  for (const dir of t3Dirs) {
+    let deepest: RawLinuxMount | null = null;
+    for (const entry of visible) {
+      if (!posixPathContains(entry.mount, dir)) continue;
+      if (deepest === null || entry.mount.length > deepest.mount.length) deepest = entry;
+    }
+    if (deepest !== null) t3Keys.add(deepest.key);
+  }
+
+  const kept = new Map<string, RawLinuxMount>();
+  for (const entry of visible) {
+    const isWslDrive =
+      entry.fsType === "9p" &&
+      entry.superOptions.includes("aname=drvfs") &&
+      entry.superOptions.some((option) => /^path=[A-Za-z]:\\?$/.test(option));
+    if (!LINUX_STORAGE_FS_TYPES.has(entry.fsType) && !isWslDrive) continue;
+    if (/^\/dev\/(?:loop|zram|ram|sr)\d*/.test(entry.source)) continue;
+    if (entry.options.includes("ro") && entry.mount !== "/") continue;
+    const isT3 = t3Keys.has(entry.key);
+    if (
+      !isT3 &&
+      !posixPathContains("/run/media", entry.mount) &&
+      LINUX_IGNORED_MOUNT_PREFIXES.some((prefix) => posixPathContains(prefix, entry.mount))
+    ) {
+      continue;
+    }
+    const existing = kept.get(entry.key);
+    if (existing === undefined || prefersMountCandidate(entry, existing)) {
+      kept.set(entry.key, entry);
+    }
+  }
+
+  return [...kept.values()].map((entry) => ({
+    mount: entry.mount,
+    isT3Storage: t3Keys.has(entry.key),
+  }));
+}
+
+const darwinMountDedupKey = (device: string, fsType: string) => {
+  if (fsType === "apfs") {
+    const container = /^\/dev\/(disk\d+)s\d+/.exec(device)?.[1];
+    if (container) return `apfs:${container}`;
+  }
+  return device;
+};
+
+/**
+ * Local storage mounts from macOS `/sbin/mount`. Excludes `nobrowse` system/simulator volumes
+ * and read-only disk images, and collapses volumes that share an APFS container.
+ */
+export function parseDarwinMounts(
+  output: string,
+  t3Dirs: ReadonlyArray<string>,
+): ReadonlyArray<DiscoveredMount> {
+  interface RawDarwinMount {
+    readonly device: string;
+    readonly mount: string;
+    readonly fsType: string;
+    readonly flags: ReadonlySet<string>;
+    readonly key: string;
+  }
+
+  const parsed: Array<RawDarwinMount> = [];
+  for (const line of output.split("\n")) {
+    const match = /^(.+?) on (\/.*) \(([^()]+)\)$/.exec(line.trim());
+    if (!match) continue;
+    const device = match[1]!;
+    const mount = normalizePosixPath(match[2]!);
+    const parts = match[3]!.split(",").map((part) => part.trim());
+    const fsType = parts[0] ?? "";
+    const flags = new Set(parts.slice(1));
+    parsed.push({
+      device,
+      mount,
+      fsType,
+      flags,
+      key: darwinMountDedupKey(device, fsType),
+    });
+  }
+
+  const t3Keys = new Set<string>();
+  for (const dir of t3Dirs) {
+    let deepest: RawDarwinMount | null = null;
+    for (const entry of parsed) {
+      if (!posixPathContains(entry.mount, dir)) continue;
+      if (deepest === null || entry.mount.length > deepest.mount.length) deepest = entry;
+    }
+    if (deepest !== null) t3Keys.add(deepest.key);
+  }
+
+  const kept = new Map<string, RawDarwinMount>();
+  for (const entry of parsed) {
+    if (!entry.device.startsWith("/dev/")) continue;
+    if (!entry.flags.has("local")) continue;
+    if (entry.flags.has("nobrowse")) continue;
+    if (entry.flags.has("read-only") && entry.mount !== "/") continue;
+    const isT3 = t3Keys.has(entry.key);
+    if (entry.mount !== "/" && !entry.mount.startsWith("/Volumes/") && !isT3) continue;
+    const existing = kept.get(entry.key);
+    if (
+      existing === undefined ||
+      prefersMountCandidate({ mount: entry.mount, root: "/" }, { mount: existing.mount, root: "/" })
+    ) {
+      kept.set(entry.key, entry);
+    }
+  }
+
+  return [...kept.values()].map((entry) => {
+    const volumeName = entry.mount.startsWith("/Volumes/")
+      ? entry.mount.slice("/Volumes/".length).trim()
+      : "";
+    return {
+      mount: entry.mount,
+      ...(volumeName ? { label: volumeName } : {}),
+      isT3Storage: t3Keys.has(entry.key),
+    };
+  });
+}
+
+const windowsDriveLetter = (path: string) => /^([A-Za-z]):/.exec(path.trim())?.[1]?.toUpperCase();
+
+/** Local fixed drives from PowerShell `[System.IO.DriveInfo]::GetDrives()` TSV output. */
+function parseWindowsDrives(
+  output: string,
+  t3Dirs: ReadonlyArray<string>,
+): ReadonlyArray<DiscoveredMount> {
+  const t3Letters = new Set<string>();
+  for (const dir of t3Dirs) {
+    const letter = windowsDriveLetter(dir);
+    if (letter) t3Letters.add(letter);
+  }
+  const kept = new Map<string, DiscoveredMount>();
+  for (const rawLine of output.split(/\r?\n/)) {
+    if (!rawLine.trim()) continue;
+    const tab = rawLine.indexOf("\t");
+    const rawMount = (tab === -1 ? rawLine : rawLine.slice(0, tab)).trim();
+    const rawLabel = tab === -1 ? "" : rawLine.slice(tab + 1).trim();
+    if (!/^[A-Za-z]:\\?$/.test(rawMount)) continue;
+    const letter = rawMount[0]!.toUpperCase();
+    if (kept.has(letter)) continue;
+    kept.set(letter, {
+      mount: `${letter}:\\`,
+      ...(rawLabel ? { label: rawLabel } : {}),
+      isT3Storage: t3Letters.has(letter),
+    });
+  }
+  return [...kept.values()];
+}
 
 function cgroupNumber(text: string, pattern: RegExp): number | null {
   const value = pattern.exec(text)?.[1];
@@ -562,8 +726,7 @@ function cgroupNumber(text: string, pattern: RegExp): number | null {
 const make = Effect.fn("makeHostResources")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
-  const environment = yield* HostProcess.Environment;
-  const kernelRelease = yield* HostProcess.KernelRelease;
+  const hostEnv = yield* HostProcess.Environment;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
@@ -573,8 +736,11 @@ const make = Effect.fn("makeHostResources")(function* () {
   const lastSampledAt = yield* Ref.make<number | null>(null);
   const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
-  const blockReadings = yield* Ref.make<ReadonlyArray<BlockReading>>([]);
-  const blockReadingsDisks = yield* Ref.make("");
+  const lastDiskReading = yield* Ref.make<{
+    readonly at: number;
+    readonly disks: string;
+    readonly diskstats: string;
+  } | null>(null);
   const lastAgentCpu = yield* Ref.make<{
     readonly at: number;
     readonly usage: ReadonlyMap<string, number>;
@@ -635,40 +801,90 @@ const make = Effect.fn("makeHostResources")(function* () {
     } satisfies CpuReading;
   });
 
-  // libuv cannot cancel a started `statfs`, so a hung mount gets at most one in flight.
-  const pendingStatfs = new Set<string>();
-  const readDiskSpace = (directory: string) =>
-    Effect.promise(() => {
-      if (pendingStatfs.has(directory)) return Promise.resolve(null);
-      pendingStatfs.add(directory);
-      // An unreadable volume is reported as unknown, not as an error.
-      return NodeFSP.statfs(directory)
-        .catch(() => null)
-        .finally(() => pendingStatfs.delete(directory));
-    }).pipe(
-      // A hung network mount must not hold the sample.
-      Effect.timeoutOption("1 second"),
-      Effect.map((stats) =>
-        stats._tag === "Some" && stats.value !== null
-          ? {
-              free: stats.value.bavail * stats.value.bsize,
-              total: stats.value.blocks * stats.value.bsize,
-            }
-          : null,
-      ),
-    );
+  // libuv cannot cancel started `statfs`/`realpath` calls; keep separate bounded budgets for primary
+  // T3 storage (2) and optional discovery (1) so total probes stay below libuv's 4-worker default.
+  type StatfsResult = {
+    readonly blocks: number;
+    readonly bsize: number;
+    readonly bavail: number;
+  } | null;
+  const pendingStatfs = new Map<
+    string,
+    { readonly promise: Promise<StatfsResult>; timedOut: boolean }
+  >();
+  const pendingRealPath = new Set<string>();
+  let inFlightPrimaryProbes = 0;
+  let inFlightOptionalProbes = 0;
 
-  // The volume under the most pressure decides, so a severe small volume is not hidden by a larger one.
-  const diskSpace = Effect.gen(function* () {
-    const previous = (yield* Ref.get(levels)).disk;
-    const volumes = yield* Effect.forEach(
-      [...new Set([config.baseDir, config.worktreesDir])],
-      readDiskSpace,
-      { concurrency: "unbounded" },
+  const readDiskSpace = (directory: string, options?: { readonly optional?: boolean }) => {
+    const optional = options?.optional === true;
+    return Effect.suspend(() => {
+      const existing = pendingStatfs.get(directory);
+      if (existing !== undefined) {
+        if (existing.timedOut) return Effect.succeed(null);
+        return Effect.promise(() => existing.promise).pipe(
+          Effect.timeoutOption("1 second"),
+          Effect.map((stats) => (stats._tag === "Some" ? stats.value : null)),
+        );
+      }
+      if (
+        (optional && pendingRealPath.has(directory)) ||
+        (optional
+          ? inFlightOptionalProbes >= MAX_IN_FLIGHT_OPTIONAL_PROBES
+          : inFlightPrimaryProbes >= MAX_IN_FLIGHT_PRIMARY_PROBES)
+      ) {
+        return Effect.succeed(null);
+      }
+      if (optional) inFlightOptionalProbes++;
+      else inFlightPrimaryProbes++;
+      // An unreadable volume is reported as unknown, not as an error.
+      const entry = {
+        promise: NodeFSP.statfs(directory)
+          .catch(() => null)
+          .finally(() => {
+            pendingStatfs.delete(directory);
+            if (optional) inFlightOptionalProbes--;
+            else inFlightPrimaryProbes--;
+          }),
+        timedOut: false,
+      };
+      pendingStatfs.set(directory, entry);
+      return Effect.promise(() => entry.promise).pipe(
+        // A hung network mount must not hold the sample.
+        Effect.timeoutOption("1 second"),
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            entry.timedOut = true;
+          }),
+        ),
+        Effect.map((stats) => {
+          if (stats._tag === "None") {
+            entry.timedOut = true;
+            return null;
+          }
+          return stats.value;
+        }),
+      );
+    }).pipe(
+      Effect.map((stats) => {
+        if (stats === null) return null;
+        const total = Math.round(stats.blocks * stats.bsize);
+        const free = Math.min(total, Math.max(0, Math.round(stats.bavail * stats.bsize)));
+        if (!Number.isSafeInteger(total) || !Number.isSafeInteger(free) || total < 0 || free < 0) {
+          return null;
+        }
+        return { free, total };
+      }),
     );
-    const rank = (volume: { free: number; total: number }) =>
+  };
+
+  const pickWorstDiskSpace = (
+    previous: HostPressureLevel,
+    volumes: ReadonlyArray<{ readonly free: number; readonly total: number } | null>,
+  ) => {
+    const rank = (volume: { readonly free: number; readonly total: number }) =>
       RANK[diskLevel(previous, volume.free, volume.total)];
-    return volumes.reduce<{ free: number; total: number } | null>(
+    return volumes.reduce<{ readonly free: number; readonly total: number } | null>(
       (chosen, volume) =>
         volume !== null &&
         (chosen === null ||
@@ -678,34 +894,163 @@ const make = Effect.fn("makeHostResources")(function* () {
           : chosen,
       null,
     );
+  };
+
+  const t3DiskDirs = [...new Set([config.baseDir, config.worktreesDir])];
+
+  // The volume under the most pressure decides, so a severe small volume is not hidden by a larger one.
+  const diskSpace = Effect.gen(function* () {
+    const previous = (yield* Ref.get(levels)).disk;
+    const volumes = yield* Effect.forEach(t3DiskDirs, (dir) => readDiskSpace(dir), {
+      concurrency: MAX_IN_FLIGHT_PRIMARY_PROBES,
+    });
+    return pickWorstDiskSpace(previous, volumes);
   });
 
-  const hasIoMax = Effect.fnUntraced(function* (cgroup: string | null) {
-    if (cgroup === null) return false;
-    for (
-      let current = cgroup;
-      current.length >= CGROUP_ROOT.length;
-      current = current.slice(0, current.lastIndexOf("/"))
-    ) {
-      if (/(?:rbps|wbps|riops|wiops)=\d+/.test(yield* readFile(`${current}/io.max`))) return true;
-      if (current === CGROUP_ROOT) break;
+  const resolvedStorageDirs = new Map<string, string>();
+
+  // Resolve symlinked storage dirs (e.g. `~/.t3 -> /work/.t3`) once per discovery TTL before matching mounts.
+  const resolveStorageDir = (directory: string) =>
+    Effect.promise<string | null>(() => {
+      if (
+        pendingRealPath.has(directory) ||
+        pendingStatfs.has(directory) ||
+        inFlightOptionalProbes >= MAX_IN_FLIGHT_OPTIONAL_PROBES
+      ) {
+        return Promise.resolve(null);
+      }
+      pendingRealPath.add(directory);
+      inFlightOptionalProbes++;
+      return NodeFSP.realpath(directory)
+        .catch(() => null)
+        .finally(() => {
+          pendingRealPath.delete(directory);
+          inFlightOptionalProbes--;
+        });
+    }).pipe(
+      Effect.timeoutOption("500 millis"),
+      Effect.map((result) => {
+        if (result._tag === "Some" && result.value !== null) {
+          resolvedStorageDirs.set(directory, result.value);
+          return result.value;
+        }
+        return resolvedStorageDirs.get(directory) ?? directory;
+      }),
+    );
+
+  const discoverSubprocessMounts = Effect.fn("HostResources.discoverMounts")(function* () {
+    const resolvedDirs = yield* Effect.forEach(t3DiskDirs, resolveStorageDir, { concurrency: 1 });
+    if (platform === "darwin") {
+      const output = yield* spawner
+        .string(ChildProcess.make("/sbin/mount", [], { stdin: "ignore", stderr: "ignore" }))
+        .pipe(
+          Effect.timeout("1 second"),
+          Effect.orElseSucceed(() => ""),
+        );
+      return parseDarwinMounts(output, resolvedDirs);
     }
-    return false;
+    if (platform === "win32") {
+      const output = yield* spawner
+        .string(
+          ChildProcess.make(
+            windowsPowerShellPath(hostEnv),
+            [
+              "-NoProfile",
+              "-NonInteractive",
+              "-Command",
+              "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady } | ForEach-Object { \"$($_.Name)`t$($_.VolumeLabel)\" }",
+            ],
+            { stdin: "ignore", stderr: "ignore" },
+          ),
+        )
+        .pipe(
+          Effect.timeout("1500 millis"),
+          Effect.orElseSucceed(() => ""),
+        );
+      return parseWindowsDrives(output, resolvedDirs);
+    }
+    return [] as ReadonlyArray<DiscoveredMount>;
   });
 
-  const readBlockDevices = Effect.fnUntraced(function* (names: ReadonlySet<string>) {
-    const devices =
-      names.size === 0
-        ? null
-        : blockDeviceActivity(yield* readFile("/proc/diskstats"), names, kernelRelease);
-    return {
-      at: yield* Clock.currentTimeMillis,
-      devices,
-    } satisfies BlockReading;
+  // Cache subprocess discovery on macOS/Windows (short TTL when empty so a slow cold start recovers).
+  const subprocessMountCache = yield* Cache.makeWith(
+    (_key: "mounts") => discoverSubprocessMounts(),
+    {
+      capacity: 1,
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) && exit.value.length > 0 && platform === "win32"
+          ? Duration.minutes(5)
+          : Duration.seconds(30),
+    },
+  );
+
+  const discoverMounts = Effect.gen(function* () {
+    if (platform === "linux") {
+      // Read Linux mountinfo fresh so unmounted drives disappear immediately instead of probing their parent.
+      const resolvedDirs = yield* Effect.forEach(t3DiskDirs, resolveStorageDir, { concurrency: 1 });
+      return parseLinuxMounts(yield* readFile("/proc/self/mountinfo"), resolvedDirs);
+    }
+    return yield* Cache.get(subprocessMountCache, "mounts");
+  });
+
+  const sampleDisks = Effect.gen(function* () {
+    const previous = (yield* Ref.get(levels)).disk;
+    const primaryStats = yield* Effect.forEach(t3DiskDirs, (dir) => readDiskSpace(dir), {
+      concurrency: MAX_IN_FLIGHT_PRIMARY_PROBES,
+    });
+    const disk = pickWorstDiskSpace(previous, primaryStats);
+    const statsByPath = new Map(t3DiskDirs.map((dir, index) => [dir, primaryStats[index] ?? null]));
+    let mounts: ReadonlyArray<DiscoveredMount> = [];
+    // Reserve primary slots strictly for `t3DiskDirs`; run all optional discovery and mount probes
+    // (T3-first) under one shared deadline so slow drives never starve pressure checks or the 5 s RPC.
+    yield* Effect.gen(function* () {
+      const discovered = yield* discoverMounts;
+      mounts = [
+        ...discovered.filter((entry) => entry.isT3Storage),
+        ...discovered.filter((entry) => !entry.isT3Storage),
+      ].slice(0, MAX_REPORTED_DISKS);
+      const optionalMounts = mounts
+        .filter((entry) => !statsByPath.has(entry.mount))
+        .map((entry) => entry.mount);
+      yield* Effect.forEach(
+        optionalMounts,
+        (mount) =>
+          readDiskSpace(mount, { optional: true }).pipe(
+            Effect.tap((stats) =>
+              Effect.sync(() => {
+                statsByPath.set(mount, stats);
+              }),
+            ),
+          ),
+        { concurrency: MAX_IN_FLIGHT_OPTIONAL_PROBES, discard: true },
+      );
+    }).pipe(Effect.timeoutOption(platform === "win32" ? "2 seconds" : "1500 millis"));
+    const disks: Array<HostDiskSnapshot> = [];
+    for (const entry of mounts) {
+      const stats = statsByPath.get(entry.mount) ?? null;
+      if (stats === null || stats.total <= 0) continue;
+      disks.push({
+        mount: entry.mount,
+        ...(entry.label ? { label: entry.label } : {}),
+        freeBytes: stats.free,
+        totalBytes: stats.total,
+        ...(entry.isT3Storage ? { isT3Storage: true } : {}),
+      });
+    }
+    disks.sort((left, right) => {
+      const t3Delta = Number(right.isT3Storage === true) - Number(left.isT3Storage === true);
+      if (t3Delta !== 0) return t3Delta;
+      if (right.totalBytes !== left.totalBytes) return right.totalBytes - left.totalBytes;
+      return left.mount.localeCompare(right.mount);
+    });
+    return { disk, disks };
   });
 
   // Null when a directory's device cannot be found, e.g. on ZFS or a network mount.
-  const readT3BlockDevices = Effect.fnUntraced(function* (disks: ReadonlySet<string>) {
+  const readT3BlockDevices = Effect.gen(function* () {
+    const disks = new Set(
+      yield* fs.readDirectory("/sys/block").pipe(Effect.orElseSucceed(() => [])),
+    );
     const mounts = mountDevicesOf(yield* readFile("/proc/self/mountinfo"), [
       config.baseDir,
       config.worktreesDir,
@@ -738,16 +1083,20 @@ const make = Effect.fn("makeHostResources")(function* () {
   const samplePressure = Effect.fnUntraced(function* () {
     const linux = platform === "linux";
     const agents = linux ? yield* agentScope.controlGroups : undefined;
-    const memoryPsi = linux ? yield* readFile("/proc/pressure/memory") : "";
+    // Without the agents slice, agents run in the server's cgroup (the container, in one), and
+    // host PSI also counts other cgroups stalled at their own limits, so that cgroup's PSI counts.
+    const serverCgroupPath = linux && agents === undefined ? yield* serverCgroup : null;
+    const serverMemoryPsi =
+      serverCgroupPath === null ? "" : yield* readFile(`${serverCgroupPath}/memory.pressure`);
+    const memoryPsi = linux ? serverMemoryPsi || (yield* readFile("/proc/pressure/memory")) : "";
     const cpuPsi = linux ? yield* readFile("/proc/pressure/cpu") : "";
-    // `/proc/pressure/io` is host-wide inside a container; the root cgroup reports only it.
-    const ioPsi = linux
-      ? (yield* readFile(`${CGROUP_ROOT}/io.pressure`)) || (yield* readFile("/proc/pressure/io"))
-      : "";
+    const ioPsi = linux ? yield* readFile("/proc/pressure/io") : "";
     const agentsPsi =
-      agents === undefined ? "" : yield* readFile(`${CGROUP_ROOT}${agents.slice}/memory.pressure`);
+      agents === undefined ? "" : yield* readFile(`/sys/fs/cgroup${agents.slice}/memory.pressure`);
     const agentsIoPsi =
-      agents === undefined ? "" : yield* readFile(`${CGROUP_ROOT}${agents.slice}/io.pressure`);
+      agents === undefined ? "" : yield* readFile(`/sys/fs/cgroup${agents.slice}/io.pressure`);
+    const ioFull = psiAverage(ioPsi, "full", "avg60");
+    const agentsIoFull = psiAverage(agentsIoPsi, "full", "avg60");
     const meminfo = agents === undefined ? "" : yield* readFile("/proc/meminfo");
     const memoryAvailable = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
     const memoryTotal = /^MemTotal:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
@@ -757,8 +1106,6 @@ const make = Effect.fn("makeHostResources")(function* () {
         ? yield* nativeTelemetry.memoryPressureLevel.pipe(Effect.orElseSucceed(() => null))
         : null;
     const cpuSome = psiAverage(cpuPsi, "some", "avg60");
-    const ioFull = psiAverage(ioPsi, "full", "avg60");
-    const agentsIoFull = psiAverage(agentsIoPsi, "full", "avg60");
     // Windows reports a zero load average, which would read as calm.
     const loadPerCpu =
       cpuSome === null && platform !== "win32"
@@ -767,17 +1114,10 @@ const make = Effect.fn("makeHostResources")(function* () {
     const previous = yield* Ref.get(levels);
     // Host PSI also counts tasks a cgroup outside T3 holds back at its own cpu.max, so a level it
     // would raise is checked against the CPUs and the quotas the server itself has.
-    const needsCpuCgroup = cpuSome !== null && cpuPsiLevel(previous.cpu, cpuSome) !== "none";
-    const needsIoCgroup = ioFull !== null && agentsIoFull === null;
-    const resolvedCgroup = needsCpuCgroup || needsIoCgroup ? yield* serverCgroup : null;
-    const cgroup = needsCpuCgroup ? resolvedCgroup : undefined;
-    // Without the agents slice, off-block-device mounts or a cgroup io.max throttle can stall T3
-    // while local disks are idle, so only cap host I/O PSI when neither is present.
-    const canCapHostIo =
-      ioFull !== null &&
-      (agentsIoFull !== null ||
-        (!(yield* hasIoMax(resolvedCgroup)) &&
-          !mountsOffBlockDevices(yield* readFile("/proc/self/mountinfo"), environment.APPDIR)));
+    const cgroup =
+      cpuSome !== null && cpuPsiLevel(previous.cpu, cpuSome) !== "none"
+        ? yield* serverCgroup
+        : undefined;
     // Load can far exceed busy CPUs (Linux counts disk waits; a swapping Mac read 9.6 on 8 cores
     // at 85% idle), so it means work waits for a CPU only while the CPUs are nearly all busy.
     let hostCpu =
@@ -793,49 +1133,43 @@ const make = Effect.fn("makeHostResources")(function* () {
           ? yield* readServerCpu(cgroup, { ancestors: true })
           : null;
     let cpuIdle = cpuIdleBetween(yield* Ref.get(lastHostCpu), hostCpu);
-    // Beside the agents slice, host PSI counts only as far as the disks under T3's data are busy:
-    // a job outside T3 saturating its own disk stalls the host, not the agents.
-    const allDisks = canCapHostIo
-      ? new Set(yield* fs.readDirectory("/sys/block").pipe(Effect.orElseSucceed(() => [])))
-      : new Set<string>();
-    const measuredDisks =
-      (canCapHostIo && agentsIoFull !== null ? yield* readT3BlockDevices(allDisks) : null) ??
-      allDisks;
-    const measuredKey = [...measuredDisks].toSorted().join(" ");
-    const sameDisks = (yield* Ref.getAndSet(blockReadingsDisks, measuredKey)) === measuredKey;
-    const firstBlockReading = canCapHostIo ? yield* readBlockDevices(measuredDisks) : null;
-    const keptBlockReadings =
-      firstBlockReading === null || !sameDisks
-        ? []
-        : (yield* Ref.get(blockReadings)).filter(
-            (earlier) => firstBlockReading.at - earlier.at <= BLOCK_BUSY_WINDOW_MS,
-          );
-    const needsCpuFollowup = cgroup !== undefined && cpuIdle === null;
-    const needsIoFollowup =
-      firstBlockReading !== null &&
-      firstBlockReading.devices !== null &&
-      keptBlockReadings.length === 0 &&
-      ioFull !== null &&
-      ioFull >= IO_ELEVATED * EXIT_RATIO;
-    if (needsCpuFollowup || needsIoFollowup) {
+    if (cgroup !== undefined && cpuIdle === null) {
       // No recent reading to compare with, as on the first sample: take a second one now.
-      yield* Effect.sleep("200 millis");
-    }
-    if (needsCpuFollowup) {
       const earlier = hostCpu;
+      yield* Effect.sleep("200 millis");
       hostCpu = yield* readServerCpu(cgroup, { ancestors: true });
       cpuIdle = cpuIdleBetween(earlier, hostCpu);
     }
     yield* Ref.set(lastHostCpu, hostCpu);
-    let blockBusy: number | null = null;
-    if (firstBlockReading !== null) {
-      const nextBlockReadings = needsIoFollowup
-        ? [firstBlockReading, yield* readBlockDevices(measuredDisks)]
-        : [...keptBlockReadings, firstBlockReading];
-      yield* Ref.set(blockReadings, nextBlockReadings);
-      blockBusy = blockBusyPercent(nextBlockReadings);
-    } else {
-      yield* Ref.set(blockReadings, []);
+    const t3Disks =
+      ioFull !== null && agentsIoFull !== null && ioFull >= IO_ELEVATED * EXIT_RATIO
+        ? yield* readT3BlockDevices
+        : null;
+    let t3DiskBusy: number | null = null;
+    if (t3Disks !== null) {
+      const key = [...t3Disks].toSorted().join(" ");
+      const readDisks = Effect.gen(function* () {
+        return {
+          at: yield* Clock.currentTimeMillis,
+          disks: key,
+          diskstats: yield* readFile("/proc/diskstats"),
+        };
+      });
+      let current = yield* readDisks;
+      let earlier = yield* Ref.get(lastDiskReading);
+      if (earlier === null || earlier.disks !== key || current.at - earlier.at > 30_000) {
+        // No recent reading to compare with, as on the first sample: take a second one now.
+        earlier = current;
+        yield* Effect.sleep("200 millis");
+        current = yield* readDisks;
+      }
+      yield* Ref.set(lastDiskReading, current);
+      t3DiskBusy = diskBusyPercent(
+        earlier.diskstats,
+        current.diskstats,
+        t3Disks,
+        current.at - earlier.at,
+      );
     }
     const disk = yield* diskSpace;
     const sample: PressureSample = {
@@ -850,7 +1184,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       cpuSome,
       ioFull,
       agentsIoFull,
-      blockBusy,
+      t3DiskBusy,
       loadPerCpu,
       cpuIdle,
       diskFreeBytes: disk?.free ?? null,
@@ -997,9 +1331,14 @@ const make = Effect.fn("makeHostResources")(function* () {
         );
       availableMemoryBytes = darwinAvailableMemory(output) ?? availableMemoryBytes;
     }
-    const memoryMax = cgroup
-      ? cgroupNumber(yield* readFile(`${cgroup}/memory.max`), /^(\d+)$/m)
-      : null;
+    // Agents in a slice outside the server's cgroup use host memory, not the server's memory.max.
+    const agents = cgroup ? yield* agentScope.controlGroups : undefined;
+    const agentsOutsideServer =
+      agents !== undefined && !`${CGROUP_ROOT}${agents.slice}/`.startsWith(`${cgroup}/`);
+    const memoryMax =
+      cgroup && !agentsOutsideServer
+        ? cgroupNumber(yield* readFile(`${cgroup}/memory.max`), /^(\d+)$/m)
+        : null;
     const memoryCurrent =
       memoryMax === null
         ? null
@@ -1015,7 +1354,7 @@ const make = Effect.fn("makeHostResources")(function* () {
         memoryMax - (memoryCurrent - reclaimable),
       );
     }
-    const disk = yield* diskSpace;
+    const { disk, disks } = yield* sampleDisks;
     return {
       sampledAt: DateTime.toEpochMillis(yield* DateTime.now),
       cpuUtilization,
@@ -1024,6 +1363,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       totalMemoryBytes,
       diskFreeBytes: disk?.free ?? null,
       diskTotalBytes: disk?.total ?? null,
+      ...(disks.length > 0 ? { disks } : {}),
     };
   });
 
