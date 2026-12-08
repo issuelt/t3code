@@ -3,13 +3,18 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { threadSearchSubject } from "@t3tools/client-runtime/state/thread-search";
-import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+import {
+  filterSearchableThreads,
+  threadSearchSubject,
+} from "@t3tools/client-runtime/state/thread-search";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { msg } from "gt-react-native";
 import type { MessageResolver } from "../../i18n/messages";
 import {
   foldSearchQuery,
+  isMessagePhraseMatch,
+  isWholeNameMatch,
+  projectSearchPathTerm,
   PALETTE_SECONDARY_LIMIT,
   PALETTE_THREAD_LIMIT,
   rankSearchGroups,
@@ -48,16 +53,14 @@ export interface CommandPaletteResult extends CommandPaletteItem {
 }
 
 /**
- * Ranks like the web palette: actions, projects, and threads order by their
- * best match, threads by match quality and use. Threads whose messages match
- * come last, in `messageMatchKeys` order, so late server results never move
- * the rows above them.
+ * Whole names and exact message phrases precede weaker matches, as in the web palette.
  */
 export function filterCommandPaletteItems(
   items: ReadonlyArray<CommandPaletteItem>,
   query: string,
   messageMatchKeys: ReadonlyArray<string>,
   now = Date.now(),
+  currentMessageMatches?: ReadonlyMap<string, { readonly quality?: number | undefined }>,
 ): CommandPaletteResult[] {
   const actionsOnly = query.startsWith(">");
   const normalizedQuery = foldSearchQuery(actionsOnly ? query.slice(1) : query);
@@ -80,39 +83,51 @@ export function filterCommandPaletteItems(
     },
   );
   const threadsMatch = groups.some(({ group }) => group === "thread");
-  const ranked = groups.flatMap(({ group, ranked: entries }) =>
-    [...entries]
-      // Stable, so rank order holds otherwise.
-      .sort(
-        (left, right) =>
-          Number(left.item.secondary ?? false) - Number(right.item.secondary ?? false),
-      )
-      .slice(
-        0,
-        group === "thread"
-          ? PALETTE_THREAD_LIMIT
-          : threadsMatch && !actionsOnly
-            ? PALETTE_SECONDARY_LIMIT
-            : entries.length,
-      )
-      .map(({ item, match }): CommandPaletteResult => {
-        // Built only for the rows shown.
-        const matchHint = match.explain?.();
-        return { ...item, titleRanges: match.ranges, ...(matchHint ? { matchHint } : {}) };
-      }),
+  const phraseKeys = new Set(
+    currentMessageMatches
+      ? messageMatchKeys.filter((key) =>
+          isMessagePhraseMatch(currentMessageMatches.get(key)?.quality),
+        )
+      : [],
   );
-  if (actionsOnly) return ranked;
+  const wholeNames: CommandPaletteResult[] = [];
+  const ranked: CommandPaletteResult[] = [];
+  for (const { group, ranked: entries } of groups) {
+    const limit =
+      group === "thread"
+        ? PALETTE_THREAD_LIMIT
+        : threadsMatch && !actionsOnly
+          ? PALETTE_SECONDARY_LIMIT
+          : entries.length;
+    let remaining = limit;
+    for (const { item, match } of [...entries].sort(
+      (left, right) => Number(left.item.secondary ?? false) - Number(right.item.secondary ?? false),
+    )) {
+      if (remaining === 0) break;
+      const wholeName = phraseKeys.size > 0 && isWholeNameMatch(match.quality);
+      if (!wholeName && phraseKeys.has(item.key)) continue;
+      const matchHint = match.explain?.();
+      const result = { ...item, titleRanges: match.ranges, ...(matchHint ? { matchHint } : {}) };
+      (wholeName ? wholeNames : ranked).push(result);
+      remaining -= 1;
+    }
+  }
+  if (actionsOnly || messageMatchKeys.length === 0) return ranked;
 
-  const listed = new Set(ranked.map((item) => item.key));
+  const listed = new Set([...wholeNames, ...ranked].map((item) => item.key));
   const threadByKey = new Map(
     items.filter((item) => item.kind === "thread").map((item) => [item.key, item]),
   );
   // `messageMatchKeys` arrive cut to what the palette shows; see `nextShownOrder`.
-  const fromMessages = messageMatchKeys.flatMap((key) => {
+  const phrases: CommandPaletteResult[] = [];
+  const fromMessages: CommandPaletteResult[] = [];
+  for (const key of messageMatchKeys) {
     const item = threadByKey.get(key);
-    return item && !listed.has(key) ? [{ ...item, fromMessages: true }] : [];
-  });
-  return [...ranked, ...fromMessages];
+    if (item && !listed.has(key)) {
+      (phraseKeys.has(key) ? phrases : fromMessages).push({ ...item, fromMessages: true });
+    }
+  }
+  return [...wholeNames, ...phrases, ...ranked, ...fromMessages];
 }
 
 export function nextPaletteIndex(index: number, direction: -1 | 1, count: number) {
@@ -135,8 +150,6 @@ export function commandPaletteEntityItems(input: {
   readonly environmentLabel: (environmentId: EnvironmentId) => string;
   /** Thread rows match environment names when there are several environments. */
   readonly searchEnvironments: boolean;
-  /** Delegated threads shown under their parent instead of on their own. */
-  readonly delegatedUnderParent: ReadonlySet<string>;
   readonly resolve: MessageResolver;
   readonly openDraft: (project: EnvironmentProject) => void;
   readonly openThread: (thread: EnvironmentThreadShell) => void;
@@ -159,48 +172,41 @@ export function commandPaletteEntityItems(input: {
     : null;
   const projectItems: CommandPaletteItem[] = newThreadProjects
     .filter((project) => project.archivedAt == null)
-    .map((project) => ({
-      key: `project:${scopedProjectKey(project.environmentId, project.id)}`,
-      kind: "project",
-      project,
-      title: project.title,
-      detail: input.resolve(
-        msg`New thread · ${{ environment: input.environmentLabel(project.environmentId) }}`,
-      ),
-      searchTerms: [project.workspaceRoot, "new thread", "project"],
-      run: () => input.openDraft(project),
-    }));
-  const threadItems: CommandPaletteItem[] = input.threads
-    .filter(
-      (thread) =>
-        thread.archivedAt === null &&
-        !isShownUnderParent(
-          { environmentId: thread.environmentId, threadId: thread.id },
-          thread.lineage,
-          input.delegatedUnderParent,
-        ),
-    )
-    .map((thread) => {
-      const project = projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId));
-      const environment = input.environmentLabel(thread.environmentId);
+    .map((project) => {
+      const pathTerm = projectSearchPathTerm(project.workspaceRoot);
       return {
-        key: scopedThreadKey(thread.environmentId, thread.id),
-        kind: "thread",
-        title: thread.title || input.resolve(msg("Untitled thread")),
-        detail: [project?.title, environment].filter(Boolean).join(" · "),
-        searchTerms: [],
-        threadSearch: threadSearchSubject(
-          thread,
-          project?.title,
-          input.searchEnvironments ? environment : null,
+        key: `project:${scopedProjectKey(project.environmentId, project.id)}`,
+        kind: "project",
+        project,
+        title: project.title,
+        detail: input.resolve(
+          msg`New thread · ${{ environment: input.environmentLabel(project.environmentId) }}`,
         ),
-        // Last among threads: picking the thread already open does nothing.
-        ...(thread.environmentId === activeThread?.environmentId && thread.id === activeThread.id
-          ? { secondary: true }
-          : {}),
-        run: () => input.openThread(thread),
+        searchTerms: [...(pathTerm ? [pathTerm] : []), "new thread", "project"],
+        run: () => input.openDraft(project),
       };
     });
+  const threadItems: CommandPaletteItem[] = filterSearchableThreads(input.threads).map((thread) => {
+    const project = projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId));
+    const environment = input.environmentLabel(thread.environmentId);
+    return {
+      key: scopedThreadKey(thread.environmentId, thread.id),
+      kind: "thread",
+      title: thread.title || input.resolve(msg("Untitled thread")),
+      detail: [project?.title, environment].filter(Boolean).join(" · "),
+      searchTerms: [],
+      threadSearch: threadSearchSubject(
+        thread,
+        project?.isScratch ? null : project?.title,
+        input.searchEnvironments ? environment : null,
+      ),
+      // Last among threads: picking the thread already open does nothing.
+      ...(thread.environmentId === activeThread?.environmentId && thread.id === activeThread.id
+        ? { secondary: true }
+        : {}),
+      run: () => input.openThread(thread),
+    };
+  });
   // Recent means used recently: written in or opened, whichever is later.
   threadItems.sort(
     (left, right) =>

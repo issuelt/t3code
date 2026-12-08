@@ -51,7 +51,7 @@ export function composerMenuControlKey(event: KeyboardEvent): "ArrowDown" | "Arr
 
 /**
  * The composer's key handling inside the editor: send shortcuts, the slash/mention menu,
- * prompt history on ArrowUp/ArrowDown, plan-mode toggle, prompt suggestions on Tab, and list continuation.
+ * prompt history on ArrowUp/ArrowDown, plan-mode toggle, accepting prompt suggestions, and list continuation.
  * Returns the editor's key handler; it reads the inputs captured by the render that built it.
  */
 export function composerCommandKeyHandler(input: {
@@ -108,7 +108,7 @@ export function composerCommandKeyHandler(input: {
     dispatchMode: ComposerDispatchMode,
     submissionIntent: ComposerSubmissionIntent,
   ) => void;
-  /** Predicted next prompt that Tab fills into an empty composer; Escape dismisses it. */
+  /** Predicted next prompt that Tab or ArrowRight fills into an empty composer; Escape dismisses it. */
   readonly promptSuggestion: string | null;
   readonly dismissPromptSuggestion: () => void;
 }) {
@@ -253,7 +253,7 @@ export function composerCommandKeyHandler(input: {
     const submissionIntent = composerSubmissionIntentForKey({
       event,
       keybindings,
-      context: getShortcutContext(event.target),
+      context: () => getShortcutContext(event.target),
       isSoftwareKeyboardOpen,
       isDraftThread: routeKind === "draft",
       isRunning: phase === "running" || phase === "connecting",
@@ -263,9 +263,20 @@ export function composerCommandKeyHandler(input: {
     if (key === "Tab" && event.shiftKey && submissionIntent === null) {
       return applyListEdit(event, listOutdentForTab);
     }
-    const { trigger } = resolveActiveComposerTrigger();
-    const menuIsActive = !isLiteralPendingAnswer && trigger !== null;
     const menuControlKey = composerMenuControlKey(event);
+    // Only menu-navigation keys need the pre-edit trigger; ordinary typing updates suggestions post-edit.
+    const trigger =
+      !isLiteralPendingAnswer &&
+      (menuControlKey !== null ||
+        key === "Escape" ||
+        key === "ArrowDown" ||
+        key === "ArrowUp" ||
+        key === "Enter" ||
+        key === "Tab" ||
+        key === "ArrowRight")
+        ? resolveActiveComposerTrigger().trigger
+        : null;
+    const menuIsActive = trigger !== null;
     if (menuControlKey !== null && (!menuIsActive || composerMenuItemsRef.current.length === 0)) {
       return false;
     }
@@ -289,7 +300,8 @@ export function composerCommandKeyHandler(input: {
       const navigationKey = menuControlKey ?? key;
       if (
         (navigationKey === "ArrowDown" || navigationKey === "ArrowUp") &&
-        currentItems.length > 0
+        currentItems.length > 0 &&
+        (menuControlKey !== null || (!event.altKey && !event.metaKey && !event.ctrlKey))
       ) {
         nudgeComposerMenuHighlight(navigationKey);
         return true;
@@ -301,7 +313,7 @@ export function composerCommandKeyHandler(input: {
     }
     const acceptedSuggestion = promptSuggestionToAccept(promptSuggestion, promptRef.current);
     if (
-      key === "Tab" &&
+      (key === "Tab" || key === "ArrowRight") &&
       acceptedSuggestion !== null &&
       !menuIsActive &&
       !event.shiftKey &&

@@ -22,10 +22,12 @@ function editsText(event: KeyboardEvent) {
 
 function readTops(list: HTMLElement) {
   const tops = new Map<HTMLElement, number>();
+  // Include list.offsetTop so hiding the empty state above the list keeps bottom-aligned rows invariant.
+  const listTop = list.offsetTop;
   for (const child of list.children) {
     // Non-row placeholders (such as the empty state) must not make an empty list look populated.
     if (child instanceof HTMLElement && !("sidebarEmptyState" in child.dataset)) {
-      tops.set(child, child.offsetTop);
+      tops.set(child, listTop + child.offsetTop);
     }
   }
   return tops;
