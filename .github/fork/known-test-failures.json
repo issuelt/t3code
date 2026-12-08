@@ -1,12 +1,1 @@
-[
-  {
-    "file": "apps/web/src/components/Sidebar.browser.test.tsx",
-    "test": "numbers the unsent draft at the top before the threads below it",
-    "reason": "Fails on clean upstream when ChatView.browser.test.tsx runs first in the same worker and leaks its drafts."
-  },
-  {
-    "file": "apps/web/src/components/Sidebar.browser.test.tsx",
-    "test": "does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal",
-    "reason": "Fails on clean upstream when ChatView.browser.test.tsx runs first in the same worker and leaks its drafts."
-  }
-]
+[]
