@@ -106,35 +106,6 @@ export function runLauncher(
       );
     NodeFS.writeFileSync(NodePath.join(home, "clock"), "0");
     NodeFS.writeFileSync(NodePath.join(home, "events"), "");
-    const tools = NodePath.join(home, "tools");
-    NodeFS.mkdirSync(tools);
-    for (const command of [
-      "sh",
-      "awk",
-      "cat",
-      "chmod",
-      "cmp",
-      "date",
-      "env",
-      "mkdir",
-      "mv",
-      "rm",
-      "tail",
-      "touch",
-    ]) {
-      const executable = NodeChildProcess.execFileSync(
-        "sh",
-        ["-c", 'command -v "$1"', "sh", command],
-        { encoding: "utf8" },
-      ).trim();
-      NodeFS.symlinkSync(executable, NodePath.join(tools, command));
-    }
-    const realSleep = NodeChildProcess.execFileSync("sh", ["-c", "command -v sleep"], {
-      encoding: "utf8",
-    }).trim();
-    const realPs = NodeChildProcess.execFileSync("sh", ["-c", "command -v ps"], {
-      encoding: "utf8",
-    }).trim();
     const executable = (name: string, body: string) =>
       NodeFS.writeFileSync(NodePath.join(bin, name), `#!/bin/sh\nset -eu\n${body}\n`, {
         mode: 0o755,
@@ -154,7 +125,7 @@ case "\${2:-}" in
     # A started server publishes its runtime record, which the launch waits for.
     # The fake nohup runs in the background, so wait for it instead of racing it.
     if [ -e "$HOME/picked-port" ]; then
-      while [ ! -e "$HOME/started-server" ]; do "$TEST_REAL_SLEEP" 0.01; done
+      while [ ! -e "$HOME/started-server" ]; do /bin/sleep 0.01; done
     fi
     if [ -e "$HOME/started-server" ]; then
       printf 'record %s\\n' "$(cat "$HOME/clock")" >> "$HOME/events"
@@ -216,7 +187,7 @@ if [ -n "$TEST_SERVER_UID$TEST_SERVER_RUID" ] && [ "$*" = "-o ruid= -o uid= -p $
   printf '%s %s\\n' "\${TEST_SERVER_RUID:-$(id -u)}" "\${TEST_SERVER_UID:-$(id -u)}"
   exit 0
 fi
-exec "$TEST_REAL_PS" "$@"`,
+PATH=/usr/bin:/bin exec ps "$@"`,
     );
     if (options.recordedKind) {
       const state = NodePath.join(home, ".t3/ssh-launch/test-target");
@@ -275,9 +246,7 @@ ${script}`,
       env: {
         ...process.env,
         HOME: home,
-        PATH: `${bin}:${tools}`,
-        TEST_REAL_PS: realPs,
-        TEST_REAL_SLEEP: realSleep,
+        PATH: `${bin}:/usr/bin:/bin`,
         TEST_REAL_NODE: process.execPath,
         TEST_CLEAR_MARKER: options.clearMarkerOnReady ? "1" : "0",
         TEST_CLOCK_JUMP: options.clockJump === undefined ? "" : String(options.clockJump),

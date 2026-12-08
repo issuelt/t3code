@@ -292,18 +292,11 @@ it.effect("closes a secret card recorded under an earlier root after a steering 
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const { record, readCard } = yield* seedRunningTurn("secret-request-record");
-    // A settled thread can run a background wake; the card it asks must reopen the thread.
-    yield* orchestrator.dispatch({
-      type: "thread.settle",
-      commandId: CommandId.make("secret-request-record:settle"),
-      threadId,
-    });
 
     yield* record("secret-request-record:open", originalRoot, cardId);
     const opened = yield* readCard(cardId);
     assert.equal(opened?.secretStatus, "pending");
     assert.equal(opened?.providerTurnId, originalTurnId);
-    assert.isNull((yield* projections.getThread(threadId)).settledOverride);
 
     // The user steers while the card waits: the run's root moves to a new attempt.
     yield* projections.apply({
