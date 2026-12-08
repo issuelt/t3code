@@ -287,6 +287,76 @@ export function mountsOffBlockDevices(mountinfo: string, ownAppDir?: string): bo
   return false;
 }
 
+const unescapeMountField = (field: string) =>
+  field.replace(/\\(\d{3})/g, (_, octal: string) => String.fromCharCode(Number.parseInt(octal, 8)));
+
+export interface MountDevice {
+  /** `major:minor`; anonymous (major 0) for filesystems such as btrfs. */
+  readonly device: string;
+  readonly source: string;
+}
+
+/** The mount holding each directory in `/proc/self/mountinfo`; a later mount on a path hides earlier ones. */
+export function mountDevicesOf(
+  mountinfo: string,
+  dirs: ReadonlyArray<string>,
+): ReadonlyArray<MountDevice> {
+  const mounts = mountinfo.split("\n").flatMap((line) => {
+    const mount = /^\d+ \d+ (\d+:\d+) \S+ (\S+) .*? - \S+ (\S+)/.exec(line);
+    return mount
+      ? [
+          {
+            device: mount[1]!,
+            point: unescapeMountField(mount[2]!),
+            source: unescapeMountField(mount[3]!),
+          },
+        ]
+      : [];
+  });
+  const found = new Map<string, MountDevice>();
+  for (const dir of dirs) {
+    const path = dir.replace(/(.)\/+$/, "$1");
+    let deepest: (typeof mounts)[number] | undefined;
+    for (const mount of mounts) {
+      const inside =
+        path === mount.point || path.startsWith(mount.point === "/" ? "/" : `${mount.point}/`);
+      if (inside && (deepest === undefined || mount.point.length >= deepest.point.length)) {
+        deepest = mount;
+      }
+    }
+    if (deepest) found.set(deepest.device, { device: deepest.device, source: deepest.source });
+  }
+  return [...found.values()];
+}
+
+/**
+ * The whole disks in `/sys/block` behind block devices. A partition stands for its disk, and a
+ * dm or md device for the devices in its `slaves/`, so a stacked device is not counted twice.
+ */
+export function backingBlockDevices(
+  names: Iterable<string>,
+  disks: ReadonlySet<string>,
+  slaves: ReadonlyMap<string, ReadonlyArray<string>>,
+): ReadonlySet<string> {
+  const backing = new Set<string>();
+  const seen = new Set<string>();
+  const visit = (name: string) => {
+    const disk = disks.has(name)
+      ? name
+      : [...disks]
+          .filter((candidate) => name.startsWith(candidate))
+          .filter((candidate) => /^p?\d+$/.test(name.slice(candidate.length)))
+          .toSorted((left, right) => right.length - left.length)[0];
+    if (disk === undefined || seen.has(disk)) return;
+    seen.add(disk);
+    const under = slaves.get(disk) ?? [];
+    if (under.length === 0) backing.add(disk);
+    for (const slave of under) visit(slave);
+  };
+  for (const name of names) visit(name);
+  return backing;
+}
+
 export interface PressureSample {
   /** Linux PSI avg10 percentages for memory. */
   readonly memorySome: number | null;
@@ -300,7 +370,10 @@ export interface PressureSample {
   readonly cpuSome: number | null;
   readonly ioFull: number | null;
   readonly agentsIoFull: number | null;
-  /** Upper bound on the share of the last minute local block devices had I/O in flight. */
+  /**
+   * Upper bound on the share of the last minute block devices had I/O in flight: the disks under
+   * T3's data while the agents slice is read, otherwise every local one.
+   */
   readonly blockBusy: number | null;
   /** One-minute load average per CPU, where PSI is missing. */
   readonly loadPerCpu: number | null;
@@ -418,8 +491,8 @@ export function nextPressureLevels(
           )
         : previous.cpu;
   // Host io PSI also counts waits with no storage at work (e.g. idle io_uring pollers like
-  // Ghostty), so host PSI is capped by local block-device busyness; the agents slice still catches
-  // stalls on network or FUSE mounts and cgroup io.max limits.
+  // Ghostty) and, beside the agents slice, other services' disks, so it is capped by `blockBusy`;
+  // the agents slice still catches stalls on network or FUSE mounts and cgroup io.max limits.
   const hostIo =
     sample.ioFull === null
       ? null
@@ -501,6 +574,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
   const blockReadings = yield* Ref.make<ReadonlyArray<BlockReading>>([]);
+  const blockReadingsDisks = yield* Ref.make("");
   const lastAgentCpu = yield* Ref.make<{
     readonly at: number;
     readonly usage: ReadonlyMap<string, number>;
@@ -619,16 +693,45 @@ const make = Effect.fn("makeHostResources")(function* () {
     return false;
   });
 
-  const readBlockDevices = Effect.gen(function* () {
-    const names = yield* fs.readDirectory("/sys/block").pipe(Effect.orElseSucceed(() => []));
+  const readBlockDevices = Effect.fnUntraced(function* (names: ReadonlySet<string>) {
     const devices =
-      names.length === 0
+      names.size === 0
         ? null
-        : blockDeviceActivity(yield* readFile("/proc/diskstats"), new Set(names), kernelRelease);
+        : blockDeviceActivity(yield* readFile("/proc/diskstats"), names, kernelRelease);
     return {
       at: yield* Clock.currentTimeMillis,
       devices,
     } satisfies BlockReading;
+  });
+
+  // Null when a directory's device cannot be found, e.g. on ZFS or a network mount.
+  const readT3BlockDevices = Effect.fnUntraced(function* (disks: ReadonlySet<string>) {
+    const mounts = mountDevicesOf(yield* readFile("/proc/self/mountinfo"), [
+      config.baseDir,
+      config.worktreesDir,
+    ]);
+    const names: Array<string> = [];
+    for (const mount of mounts) {
+      const uevent = yield* readFile(`/sys/dev/block/${mount.device}/uevent`);
+      const name =
+        /^DEVNAME=(\S+)$/m.exec(uevent)?.[1] ??
+        (mount.source.startsWith("/dev/") ? mount.source.slice(5) : undefined);
+      if (name === undefined) return null;
+      names.push(name);
+    }
+    const stacked = yield* Effect.forEach(
+      [...disks].filter((disk) => /^(?:dm-|md)/.test(disk)),
+      (disk) =>
+        fs.readDirectory(`/sys/block/${disk}/slaves`).pipe(
+          Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          Effect.map((under) => [disk, under] as const),
+        ),
+    );
+    const slaves = new Map(stacked);
+    const perMount = names.map((name) => backingBlockDevices([name], disks, slaves));
+    return perMount.length === 0 || perMount.some((backing) => backing.size === 0)
+      ? null
+      : new Set(perMount.flatMap((backing) => [...backing]));
   });
 
   // Untraced: it runs every few seconds while a client listens.
@@ -690,9 +793,19 @@ const make = Effect.fn("makeHostResources")(function* () {
           ? yield* readServerCpu(cgroup, { ancestors: true })
           : null;
     let cpuIdle = cpuIdleBetween(yield* Ref.get(lastHostCpu), hostCpu);
-    const firstBlockReading = canCapHostIo ? yield* readBlockDevices : null;
+    // Beside the agents slice, host PSI counts only as far as the disks under T3's data are busy:
+    // a job outside T3 saturating its own disk stalls the host, not the agents.
+    const allDisks = canCapHostIo
+      ? new Set(yield* fs.readDirectory("/sys/block").pipe(Effect.orElseSucceed(() => [])))
+      : new Set<string>();
+    const measuredDisks =
+      (canCapHostIo && agentsIoFull !== null ? yield* readT3BlockDevices(allDisks) : null) ??
+      allDisks;
+    const measuredKey = [...measuredDisks].toSorted().join(" ");
+    const sameDisks = (yield* Ref.getAndSet(blockReadingsDisks, measuredKey)) === measuredKey;
+    const firstBlockReading = canCapHostIo ? yield* readBlockDevices(measuredDisks) : null;
     const keptBlockReadings =
-      firstBlockReading === null
+      firstBlockReading === null || !sameDisks
         ? []
         : (yield* Ref.get(blockReadings)).filter(
             (earlier) => firstBlockReading.at - earlier.at <= BLOCK_BUSY_WINDOW_MS,
@@ -717,7 +830,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     let blockBusy: number | null = null;
     if (firstBlockReading !== null) {
       const nextBlockReadings = needsIoFollowup
-        ? [firstBlockReading, yield* readBlockDevices]
+        ? [firstBlockReading, yield* readBlockDevices(measuredDisks)]
         : [...keptBlockReadings, firstBlockReading];
       yield* Ref.set(blockReadings, nextBlockReadings);
       blockBusy = blockBusyPercent(nextBlockReadings);
