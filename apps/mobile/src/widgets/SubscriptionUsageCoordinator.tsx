@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { Atom } from "effect/reactivity";
 import { useLocale, useMessages } from "gt-react-native";
 import * as Linking from "expo-linking";
 import { useEffect, useEffectEvent } from "react";
@@ -10,9 +10,7 @@ import { environmentPresentations } from "../state/presentation";
 import { republishAgentActivityWidget } from "./publishAgentActivityWidget";
 import { publishSubscriptionUsage } from "./publishSubscriptionUsage";
 import { buildSubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
-import { withAndroidWidgetSnapshots } from "./androidSubscriptionUsageSnapshot";
-import { resolveWidgetPreferences } from "./subscriptionWidgetPreferences";
-import { mobilePreferencesAtom } from "../state/preferences";
+import { androidWidgetSnapshot } from "./androidWidgetSnapshot";
 import { useSubscriptionUsageWidgetInstalled } from "./subscriptionUsageWidgetPresence";
 import { createWidgetTheme } from "./widgetTheme";
 import type { MessageResolver } from "../i18n/messages";
@@ -30,16 +28,9 @@ function makeSnapshotAtom(resolve: MessageResolver) {
       Platform.OS === "android" ? Infinity : 6,
       resolve,
     );
-    if (Platform.OS !== "android") return snapshot;
-    // Configured Android widgets need the saved preferences; publish nothing until they load.
-    const preferences = get(mobilePreferencesAtom);
-    return AsyncResult.isSuccess(preferences)
-      ? withAndroidWidgetSnapshots(
-          { ...snapshot, androidWidgetUrl: Linking.createURL("settings/usage-widget") },
-          presentations,
-          resolveWidgetPreferences(preferences.value.subscriptionWidgets),
-        )
-      : null;
+    return Platform.OS === "android"
+      ? androidWidgetSnapshot(get, snapshot, presentations)
+      : snapshot;
   }).pipe(Atom.withEquality((a, b) => JSON.stringify(a) === JSON.stringify(b)));
 }
 
