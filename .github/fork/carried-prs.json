@@ -113,12 +113,6 @@
       "reason": "An interrupted session lookup no longer drops the provider session's idle timer"
     },
     {
-      "number": 45024,
-      "takenSha": "f432f5b91baebbc7f9de17c31ae1530599a194ed",
-      "reason": "Connection moves back to LAN right after a T3 Connect connect",
-      "closedUpstream": true
-    },
-    {
       "number": 46362,
       "takenSha": "46dda4786d18492bafc7d219f0f18f987d0a8eca",
       "reason": "Long event replays stream page by page instead of holding every page in memory"

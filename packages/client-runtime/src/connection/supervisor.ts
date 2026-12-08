@@ -249,12 +249,9 @@ function backOffSilentRoute(previous: SilentRoute | undefined, now: bigint): Sil
   const failures = (previous?.failures ?? 0) + 1;
   const delayMs = Math.min(
     SILENT_ROUTE_BACKOFF_MAX_MS,
-    BETTER_ROUTE_CHECK_INTERVAL_MS * 2 ** (failures - 1),
+    BETTER_ROUTE_CHECK_INTERVAL_MS * 2 ** failures,
   );
-  // A check runs a little after its tick, so a deadline half an interval early
-  // still lets the tick it was meant for check the route.
-  const waitMs = delayMs - BETTER_ROUTE_CHECK_INTERVAL_MS / 2;
-  return { failures, until: now + BigInt(waitMs) * 1_000_000n };
+  return { failures, until: now + BigInt(delayMs) * 1_000_000n };
 }
 
 function annotateTarget(target: ConnectionTarget) {
@@ -1246,9 +1243,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       ),
     );
     // Ticks always run: the check skips the preferred route itself, and the
-    // route list can grow while connected (learned routes). The first tick is
-    // immediate, so a LAN that missed its head start by a moment wins it back.
+    // route list can grow while connected (learned routes).
     yield* Stream.tick(Duration.millis(BETTER_ROUTE_CHECK_INTERVAL_MS)).pipe(
+      Stream.drop(1),
       Stream.runForEach(() => requestBetterRouteCheck(lease)),
       Effect.forkScoped,
     );

@@ -1614,44 +1614,6 @@ describe("EnvironmentSupervisor routes", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect("moves to a LAN route that answered just after its head start", () =>
-    Effect.gen(function* () {
-      const lanChecks = yield* Ref.make(0);
-      const checkingLan = yield* Deferred.make<void>();
-      const harness = yield* makeHarness({
-        checkRoute: (route) =>
-          route.target._tag === "BearerConnectionTarget"
-            ? Ref.updateAndGet(lanChecks, (count) => count + 1).pipe(
-                Effect.flatMap((count) =>
-                  count === 1
-                    ? Deferred.succeed(checkingLan, undefined).pipe(
-                        Effect.andThen(Effect.sleep("800 millis")),
-                        Effect.as("answered" as const),
-                      )
-                    : Effect.succeed("answered" as const),
-                ),
-              )
-            : Effect.succeed("unchecked"),
-        prepare: (_attempt, target) =>
-          Effect.sync(() => attempted.push(target._tag)).pipe(Effect.as(preparedFor(target))),
-      });
-      const attempted: Array<string> = [];
-      const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_RELAY_ENTRY, {
-        initiallyDesired: true,
-      }).pipe(Effect.provide(harness.dependencies));
-
-      yield* Deferred.await(checkingLan);
-      yield* TestClock.adjust("500 millis");
-      yield* awaitState(
-        supervisor.state,
-        (state) => state.phase === "connected" && state.generation === 2,
-      );
-      expect(attempted).toEqual(["RelayConnectionTarget", "BearerConnectionTarget"]);
-      expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target._tag).toBe(
-        "BearerConnectionTarget",
-      );
-    }).pipe(Effect.provide(TestClock.layer())),
-  );
   it.effect("still prefers a LAN route that responds within its head start", () =>
     Effect.gen(function* () {
       const checkingLan = yield* Deferred.make<void>();
