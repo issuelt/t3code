@@ -10,6 +10,12 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
     console.log(`[server-compile-cache] Skipping unsupported target ${electronPlatformName}`);
     return;
   }
+  // Upstream packages Windows on Linux, where this hook skips it, so its 80-file Windows
+  // payload limit has no room for one cache file per server chunk on a native build.
+  if (electronPlatformName === "win32") {
+    console.log("[server-compile-cache] Skipping Windows target");
+    return;
+  }
   // Generating the cache runs the bundle, and a PR preview's bundle must never run next to signing secrets.
   if (process.env.T3CODE_DESKTOP_UNTRUSTED_BUNDLE === "true") {
     console.log("[server-compile-cache] Skipping untrusted bundle");
