@@ -1,8 +1,9 @@
 name: Fork Release Platform
 
 # Adds one platform's desktop installer, update feed, and CLI archive to a nightly built
-# without them, such as one built locally while Fork Release is disabled. Uses Fork Release's
-# build steps; macOS builds on the FORK_MAC_RUNNER runner, which signs with the fork certificate.
+# without them, such as a rerun after one platform failed. Uses Fork Release's build steps on
+# GitHub-hosted runners, except macOS, which builds on the FORK_MAC_RUNNER runner (plum) and
+# signs with the fork certificate.
 # Windows builds on hosted Linux through fork-release-windows-build.yml and embeds the draft's
 # Linux CLI archive as the WSL runtime, so upload the Linux assets first.
 # Create the nightly as a draft so no updater offers it half-built, then run this once per
