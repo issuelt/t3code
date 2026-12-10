@@ -1,8 +1,8 @@
 name: Fork Release Platform
 
 # Adds one platform's desktop installer, update feed, and CLI archive to a nightly built
-# without them, such as one built locally while Fork Release is disabled. Uses Fork Release's
-# build steps; macOS builds on the FORK_MAC_RUNNER runner, which signs with the fork certificate.
+# without them, such as a rerun after one platform failed. Uses Fork Release's build steps on
+# GitHub-hosted runners; macOS builds on macos-15 and signs with the fork certificate.
 # Windows builds on hosted Linux through fork-release-windows-build.yml and embeds the draft's
 # Linux CLI archive as the WSL runtime, so upload the Linux assets first.
 # Create the nightly as a draft so no updater offers it half-built, then run this once per
@@ -35,7 +35,6 @@ permissions:
   contents: read
 
 jobs:
-  # Hosted, since the self-hosted Mac runner has no gh.
   resolve:
     runs-on: ubuntu-24.04
     outputs:
@@ -73,7 +72,7 @@ jobs:
     name: Build ${{ inputs.platform }}
     if: inputs.platform == 'mac'
     needs: resolve
-    runs-on: ${{ vars.FORK_MAC_RUNNER || 'macos-15' }}
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - name: Resolve the platform
@@ -97,8 +96,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # A self-hosted runner keeps the last job's checkout and build outputs.
-          find . -mindepth 1 -delete
           git init .
           git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
           git fetch --no-tags --depth=1 origin "$SHA"
@@ -201,8 +198,7 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
-      # The self-hosted runner keeps $RUNNER_TEMP between jobs, so an unlocked
-      # keychain left there would let any later job sign as the fork.
+      # A runner that keeps $RUNNER_TEMP would let a later job sign as the fork.
       - name: Remove fork macOS signing keychain
         if: always()
         run: .github/fork/mac-signing-keychain.sh cleanup

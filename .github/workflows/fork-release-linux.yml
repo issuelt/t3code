@@ -1,10 +1,7 @@
 name: Fork Release Linux
 
-# Linux and Android stages of Fork Release. Callers use this file at @main, so
-# a pull request cannot change its runner choice. That choice reads the github
-# context, which a pull request cannot edit, and the route job below, whose
-# script also comes from main.
-#   stage version: resolves the nightly version, tag, and name on hosted runners.
+# Linux and Android stages of Fork Release. Every job runs on GitHub-hosted runners.
+#   stage version: resolves the nightly version, tag, and name, and on a schedule whether one is due.
 #   stage build: builds the Linux desktop artifact, plus the APK outside PRs.
 #   stage publish: publishes the prerelease and the over-the-air update.
 
@@ -41,6 +38,8 @@ on:
         value: ${{ jobs.version.outputs.tag }}
       name:
         value: ${{ jobs.version.outputs.name }}
+      due:
+        value: ${{ jobs.version.outputs.due }}
 
 permissions:
   contents: read
@@ -64,6 +63,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
       name: ${{ steps.meta.outputs.name }}
+      due: ${{ steps.due.outputs.due != 'false' }}
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
         with:
@@ -71,133 +71,43 @@ jobs:
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
+      # Scheduled runs publish only after six quiet hours and new commits, as upstream's release.yml does.
+      - id: due
+        if: github.event_name == 'schedule'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          retries: 3
+          script: |
+            const { shouldReleaseNightly } = require('./.github/scripts/check-nightly-release.cjs');
+            core.setOutput('due', String(await shouldReleaseNightly({ github, context, core })));
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        if: steps.due.outputs.due != 'false'
         with:
           node-version-file: package.json
           cache: true
           run-install: true
+      # Nightlies built while this workflow was disabled took numbers past its run counter.
       - id: meta
+        if: steps.due.outputs.due != 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          last="$(gh api "repos/$GITHUB_REPOSITORY/tags?per_page=100" --paginate --jq '.[].name' |
+            sed -nE 's/^v.*-nightly\.[0-9]{8}\.([0-9]+)$/\1/p' | sort -n | tail -n 1)"
+          run=$(( ${last:-0} + 1 ))
+          if [ "$GITHUB_RUN_NUMBER" -gt "$run" ]; then run="$GITHUB_RUN_NUMBER"; fi
           node scripts/resolve-nightly-release.ts \
             --date "$(date -u +%Y%m%d)" \
-            --run-number "${{ github.run_number }}" \
+            --run-number "$run" \
             --sha "${{ github.sha }}" \
             --github-output
 
-  # Picks the Blacksmith labels while this month's tally leaves room. An
-  # untrusted event, such as a fork pull request, skips every step, so every
-  # output stays empty and the jobs run hosted.
-  route:
-    if: inputs.stage == 'build'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      blacksmith_linux: ${{ steps.blacksmith.outputs.blacksmith_linux }}
-      blacksmith_android: ${{ steps.blacksmith.outputs.blacksmith_android }}
-    env:
-      TRUSTED: >-
-        ${{ github.repository == 'issuelt/t3code' && (
-            (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-            ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')
-        ) }}
-    steps:
-      # This file runs from main, so the router comes from main too, never from a pull request.
-      # A plain fetch: actions/checkout without persisted credentials trips on the .repos/ gitlinks.
-      - name: Check out the router from main
-        if: env.TRUSTED == 'true'
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          git init -q .
-          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git fetch -q --no-tags --depth=1 origin refs/heads/main
-          git sparse-checkout set --no-cone '/.github/scripts/'
-          git -c checkout.workers=0 checkout -q --detach FETCH_HEAD
-      - name: Decide Blacksmith
-        id: blacksmith
-        if: env.TRUSTED == 'true'
-        continue-on-error: true
-        env:
-          BLACKSMITH_ROUTING: ${{ vars.BLACKSMITH_ROUTING }}
-          # Pull requests build only Linux.
-          BLACKSMITH_RESERVE_KINDS: ${{ github.event_name == 'pull_request' && 'linux' || 'linux android' }}
-          BLACKSMITH_KINDS: ${{ github.event_name == 'pull_request' && 'linux' || 'linux android' }}
-          BLACKSMITH_LINUX_LABEL: ${{ vars.BLACKSMITH_LINUX_LABEL }}
-          BLACKSMITH_ANDROID_LABEL: ${{ vars.BLACKSMITH_ANDROID_LABEL }}
-          GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/route-blacksmith.sh
-
-  # GitHub has no queue timeout for a job. If desktop-linux or android waits 5
-  # minutes for a Blacksmith runner, this cancels the run, and
-  # blacksmith-rerun.yml reruns it with that label left hosted.
-  watchdog:
-    needs: route
-    if: >-
-      ${{ !cancelled() && inputs.stage == 'build'
-        && (needs.route.outputs.blacksmith_linux != '' || needs.route.outputs.blacksmith_android != '') }}
-    runs-on: ubuntu-24.04
-    # 5 minutes of queue, polls every 20 seconds, and up to 3 failed polls.
-    timeout-minutes: 10
-    # A watchdog that cannot run must not fail a green run, even outside its steps.
-    continue-on-error: true
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      # The script comes from main, like the router, never from a pull request.
-      - name: Check out the watchdog from main
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          git init -q .
-          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git fetch -q --no-tags --depth=1 origin refs/heads/main
-          git sparse-checkout set --no-cone '/.github/scripts/'
-          git -c checkout.workers=0 checkout -q --detach FETCH_HEAD
-      - name: Wait for every Blacksmith job to get a runner
-        id: watch
-        # A failed watch cancels nothing and must not turn a green run red.
-        continue-on-error: true
-        env:
-          BLACKSMITH_LABELS: ${{ format('{0} {1}', needs.route.outputs.blacksmith_linux, needs.route.outputs.blacksmith_android) }}
-          GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/blacksmith-watchdog.cjs watch stalled
-      # blacksmith-rerun.yml reruns a cancelled run only when this artifact exists.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        id: marker
-        if: steps.watch.outputs.stalled == 'true'
-        continue-on-error: true
-        with:
-          # Each watchdog has its own name, so two that stall together cannot overwrite each other.
-          name: blacksmith-stalled-attempt-${{ github.run_attempt }}-linux
-          path: stalled/blacksmith-stalled.json
-          if-no-files-found: error
-          retention-days: 2
-      # A run with no marker would stay cancelled, so a failed upload cancels nothing.
-      - name: Cancel the run
-        if: steps.marker.outcome == 'success'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/blacksmith-watchdog.cjs cancel
-
   desktop-linux:
-    needs: route
-    if: ${{ !cancelled() && inputs.stage == 'build' }}
+    if: inputs.stage == 'build'
     name: Build linux-x64
-    # route-blacksmith.sh reserves this many minutes for the job.
     timeout-minutes: 60
-    runs-on: >-
-      ${{ fromJSON(
-        github.repository == 'issuelt/t3code' && (
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-          ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')
-        )
-        && needs.route.outputs.blacksmith_linux != '' && format('"{0}"', needs.route.outputs.blacksmith_linux)
-        || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
     env:
       VERSION: ${{ inputs.version }}
     steps:
@@ -293,18 +203,9 @@ jobs:
           retention-days: 5
 
   android:
-    needs: route
-    if: ${{ !cancelled() && inputs.stage == 'build' && github.event_name != 'pull_request' }}
-    # route-blacksmith.sh reserves this many minutes for the job.
+    if: inputs.stage == 'build' && github.event_name != 'pull_request'
     timeout-minutes: 90
-    runs-on: >-
-      ${{ fromJSON(
-        github.repository == 'issuelt/t3code' && (
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-          ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')
-        )
-        && needs.route.outputs.blacksmith_android != '' && format('"{0}"', needs.route.outputs.blacksmith_android)
-        || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
     env:
       APP_VARIANT: preview
       T3CODE_MOBILE_UPDATE_CHANNEL: fork
@@ -371,7 +272,6 @@ jobs:
           path: release-android/*.apk
           if-no-files-found: error
 
-  # Stays hosted: it holds contents: write.
   publish:
     if: inputs.stage == 'publish' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
