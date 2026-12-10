@@ -2,7 +2,7 @@ name: Fork Release Platform
 
 # Adds one platform's desktop installer, update feed, and CLI archive to a nightly built
 # without them, such as a rerun after one platform failed. Uses Fork Release's build steps on
-# GitHub-hosted runners; macOS builds on macos-15 and signs with the fork certificate.
+# GitHub-hosted runners; macOS builds on macos-26 and signs with the fork certificate.
 # Windows builds on hosted Linux through fork-release-windows-build.yml and embeds the draft's
 # Linux CLI archive as the WSL runtime, so upload the Linux assets first.
 # Create the nightly as a draft so no updater offers it half-built, then run this once per
@@ -72,7 +72,7 @@ jobs:
     name: Build ${{ inputs.platform }}
     if: inputs.platform == 'mac'
     needs: resolve
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - name: Resolve the platform

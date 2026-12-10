@@ -9,7 +9,7 @@ name: Fork Release
 # nightly is due. Dispatch with -f publish=false to build every platform without publishing.
 # Linux and Android stages live in fork-release-linux.yml. Windows builds on hosted Linux and
 # runs its native checks on hosted Windows (fork-release-windows-build.yml), as upstream
-# builds it on Linux. macOS builds on hosted macos-15 and signs with the fork certificate.
+# builds it on Linux. macOS builds on hosted macos-26 and signs with the fork certificate.
 
 on:
   push:
@@ -58,7 +58,7 @@ jobs:
           - platform: mac
             target: dmg
             arch: arm64
-            runner: macos-15
+            runner: macos-26
             rust_target: aarch64-apple-darwin
             resource_key: darwin-arm64
     steps:
