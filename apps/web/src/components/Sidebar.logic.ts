@@ -1536,7 +1536,7 @@ export function resolveHomeThreadRefs(input: {
     ),
   ].toSorted((left, right) => rank(left) - rank(right));
   return environmentIds.flatMap((environmentId) => {
-    const threadId = input.serverConfigs.get(environmentId)?.settings.home.threadId ?? null;
+    const threadId = input.serverConfigs.get(environmentId)?.settings?.home?.threadId ?? null;
     return threadId === null ? [] : [scopeThreadRef(environmentId, threadId)];
   });
 }

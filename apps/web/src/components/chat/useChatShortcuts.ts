@@ -18,6 +18,7 @@ import {
   TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
 } from "./composerFocusRedirect";
 import { COMPOSER_SHORTCUT_COMMANDS, composerShortcutCommands } from "./composerShortcuts";
+import { composerMenuControlKey } from "./composerCommandKey";
 
 /** Returning false lets the key through, except for cycling while a terminal owns focus. */
 export type ChatShortcutHandler = (context: {
@@ -156,7 +157,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     };
 
     if (
-      event.ctrlKey &&
+      composerMenuControlKey(event) !== null &&
       getShortcutContext().composerFocus &&
       input.composerRef.current?.handleMenuNavigationKey(event)
     ) {
