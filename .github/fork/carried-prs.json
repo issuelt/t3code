@@ -119,9 +119,9 @@
     },
     {
       "number": 47616,
-      "takenSha": "163635ddfbe99a1ab46efcdfb6c23ccd80f4dbf3",
+      "takenSha": "cb588a26d5c5d8011ae3de2d462f629cfe6f1676",
       "reason": "Queued-message commands read only the runs they act on",
-      "note": "Upstream #47544 rewrote the queued-run.start and queue.resume read, so the fork takes upstream's there and carries only the edit, reorder, cancel and steer reads. cb588a26d5 only merges upstream main into the PR and resolves a control-reads test conflict; the fork resolved that merge itself."
+      "note": "cb588a26d5 only merges upstream main and keeps #47544's queue.resume and queued-run.start handler, as the fork already did."
     }
   ]
 }
