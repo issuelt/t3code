@@ -24,6 +24,12 @@ on:
         required: true
         type: choice
         options: [mac, win]
+      # Builds the dispatched branch with the tag's version and uploads nothing, to test a change
+      # to the build: gh workflow run fork-release-platform.yml --ref <branch> -f dry_run=true ...
+      dry_run:
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -41,6 +47,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]] || { echo "Not a nightly tag: $TAG" >&2; exit 1; }
@@ -48,6 +55,7 @@ jobs:
           sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null ||
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "$TAG does not name a commit; create the draft with --target <sha>" >&2; exit 1; }
+          [[ "$DRY_RUN" == true ]] && sha="$GITHUB_SHA"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
@@ -203,7 +211,7 @@ jobs:
   upload:
     needs: [build, build-win]
     # One of the two build jobs is skipped.
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && !inputs.dry_run }}
     runs-on: ubuntu-24.04
     # Each platform's run rewrites SHA256SUMS, so uploads to one nightly take turns.
     concurrency:
