@@ -135,7 +135,8 @@ build() {
 }
 
 verify() {
-  local out="$1" version="$2"
+  local out version="$2"
+  out="$(cd "$1" && pwd)"
   tar -C "$out/verify" -xf "$out/verify/unpacked.tar"
   node "$out/verify/verify-windows-desktop-artifact.mjs" \
     --app-dir "$(cygpath -w "$out/verify/$UNPACKED_DIR")" --arch "$ARCH" --build-version "$version" --verbose
