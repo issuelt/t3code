@@ -3,13 +3,15 @@ name: Fork Release
 # Publishes the fork's desktop builds and Android APK as nightly-channel prereleases on this
 # repository, which installed fork builds poll through electron-updater, then ships the
 # Android over-the-air update. Upstream's release.yml needs Blacksmith runners and org
-# secrets, so it stays disabled here, and every job here runs on GitHub-hosted runners.
+# secrets, so it stays disabled here.
 # Pull requests only build Linux as a packaging canary. A push to main or a dispatch builds
 # every platform and publishes; the schedule publishes when upstream's six-hour gate says a
 # nightly is due. Dispatch with -f publish=false to build every platform without publishing.
 # Linux and Android stages live in fork-release-linux.yml. Windows builds on hosted Linux and
 # runs its native checks on hosted Windows (fork-release-windows-build.yml), as upstream
-# builds it on Linux. macOS builds on hosted macos-15 and signs with the fork certificate.
+# builds it on Linux. macOS builds on the self-hosted runner the FORK_MAC_RUNNER variable names
+# (plum), since hosted Apple Silicon runners often never pick the job up; unset it for macos-15.
+# Every other job is GitHub-hosted, and none uses Blacksmith.
 
 on:
   push:
@@ -49,7 +51,7 @@ jobs:
     if: github.event_name != 'pull_request' && needs.version.outputs.due == 'true'
     needs: version
     name: Build ${{ matrix.platform }}-${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ vars.FORK_MAC_RUNNER || matrix.runner }}
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -66,6 +68,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # A self-hosted runner keeps the last job's checkout and build outputs.
+          find . -mindepth 1 -delete
           git init .
           git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
           git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
@@ -168,7 +172,8 @@ jobs:
           path: release-publish/*
           if-no-files-found: error
 
-      # A runner that keeps $RUNNER_TEMP would let a later job sign as the fork.
+      # The self-hosted runner keeps $RUNNER_TEMP between jobs, so an unlocked
+      # keychain left there would let any later job sign as the fork.
       - name: Remove fork macOS signing keychain
         if: always() && matrix.platform == 'mac'
         run: .github/fork/mac-signing-keychain.sh cleanup
