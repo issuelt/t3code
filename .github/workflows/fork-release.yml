@@ -217,5 +217,6 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       tag: ${{ needs.version.outputs.tag }}
       name: ${{ needs.version.outputs.name }}
+      runtime_version: ${{ needs.linux.outputs.runtime_version }}
     secrets:
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
