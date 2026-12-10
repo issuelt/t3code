@@ -36,6 +36,7 @@ it("topology polling reads the cache and refreshes it without synchronous IPC", 
     fullscreenElement: null,
     documentElement: { style: { setProperty: () => {} } },
   });
+  vi.stubGlobal("__T3CODE_BUILD_CONNECT_CONFIG__", null);
   await import("./preload.ts");
   const bridge = exposed.get("desktopBridge") as DesktopBridge;
   sendSync.mockClear();
