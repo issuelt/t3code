@@ -122,6 +122,51 @@
       "takenSha": "cb588a26d5c5d8011ae3de2d462f629cfe6f1676",
       "reason": "Queued-message commands read only the runs they act on",
       "note": "cb588a26d5 only merges upstream main and keeps #47544's queue.resume and queued-run.start handler, as the fork already did."
+    },
+    {
+      "number": 51275,
+      "takenSha": "86b7d15ecddff0e35b5f979cfcb325df325488a3",
+      "reason": "MCP sign-in finishes when the browser already completed it"
+    },
+    {
+      "number": 51483,
+      "takenSha": "5bf814b0b150cc66755b7287285b43845f6411f0",
+      "reason": "Space scrolls rendered Markdown previews instead of typing into chat"
+    },
+    {
+      "number": 51765,
+      "takenSha": "0ab70295df63f220c62084cc9b95c79aaeff20c9",
+      "reason": "Skin-tone and ZWJ emoji stay one glyph in the terminal"
+    },
+    {
+      "number": 51782,
+      "takenSha": "99dcdb6ace2a394d0d764f06496926e0e4939b24",
+      "reason": "Pinning environments from two tabs no longer drops one of the pins"
+    },
+    {
+      "number": 52351,
+      "takenSha": "f3ef341947be703e4425636ef1ada5d8c421191d",
+      "reason": "Servers on any 127.x address open projects in local editors"
+    },
+    {
+      "number": 52355,
+      "takenSha": "befe5f324999d65dce8168a22fd788fe08f270b7",
+      "reason": ".localhost servers take attachments up to the local size limit"
+    },
+    {
+      "number": 52356,
+      "takenSha": "cb87edd73112398bf1f3e9b58b8c8b557130fab1",
+      "reason": "A late update for an earlier Claude turn no longer cancels idle compaction"
+    },
+    {
+      "number": 52362,
+      "takenSha": "a8c36323357e5e98155363c3c3d9c84bed116c4d",
+      "reason": "A browser tab whose session was revoked shows pairing instead of reconnecting forever"
+    },
+    {
+      "number": 52402,
+      "takenSha": "4509e07badf7f7a74ec3d660c7b53e8f1cb1f77a",
+      "reason": "Pasting a $skill or @mention against a word keeps it as typed"
     }
   ]
 }
