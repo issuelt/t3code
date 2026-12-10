@@ -7,9 +7,9 @@ name: Fork Release
 # Pull requests only build Linux as a packaging canary; main builds every
 # platform before it publishes. Linux and Android stages live in
 # fork-release-linux.yml, which picks Blacksmith for trusted events.
-# Windows uses the Blacksmith label from the version stage while this month's
-# Blacksmith tally leaves room. macOS builds on the self-hosted runner that
-# the FORK_MAC_RUNNER variable names (plum, set up in ymln's dotfiles), since
+# Windows builds on hosted Linux and runs its native checks on hosted Windows
+# (fork-release-windows-build.yml), as upstream builds it on Linux. macOS
+# builds on the self-hosted runner that the FORK_MAC_RUNNER variable names (plum, set up in ymln's dotfiles), since
 # hosted Apple Silicon runners often never pick the job up; unset the variable
 # to go back to hosted.
 
@@ -44,14 +44,10 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: version
     name: Build ${{ matrix.platform }}-${{ matrix.arch }}
-    # The version stage writes blacksmith_windows only for trusted events, from a validated variable.
     runs-on: >-
-      ${{ matrix.platform == 'win' && github.repository == 'issuelt/t3code' && github.ref == 'refs/heads/main'
-        && needs.version.outputs.blacksmith_windows
-        || matrix.platform == 'mac' && github.repository == 'issuelt/t3code' && github.ref == 'refs/heads/main'
+      ${{ github.repository == 'issuelt/t3code' && github.ref == 'refs/heads/main'
         && vars.FORK_MAC_RUNNER || matrix.runner }}
-    # route-blacksmith.sh reserves Windows's 60 minutes; macOS keeps the default.
-    timeout-minutes: ${{ matrix.timeout_minutes || 360 }}
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -62,13 +58,6 @@ jobs:
             runner: macos-15
             rust_target: aarch64-apple-darwin
             resource_key: darwin-arm64
-          - platform: win
-            target: nsis
-            arch: x64
-            runner: windows-2025
-            timeout_minutes: 60
-            rust_target: x86_64-pc-windows-msvc
-            resource_key: win32-x64
     steps:
       - name: Checkout
         shell: bash
@@ -85,25 +74,12 @@ jobs:
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
-          cache: ${{ matrix.platform != 'win' }}
+          cache: true
           run-install: false
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: stable
-
-      - name: Install Spectre-mitigated MSVC libs
-        if: matrix.platform == 'win'
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $installPath = & $vswhere -products * -latest -property installationPath
-          $setupExe = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
-          $proc = Start-Process -FilePath $setupExe `
-            -ArgumentList "modify", "--installPath", "`"$installPath`"", "--add", `
-            "Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre", "--quiet", "--norestart" `
-            -Wait -PassThru -NoNewWindow
-          if ($null -eq $proc -or $proc.ExitCode -ne 0) { exit 1 }
 
       # Squirrel.Mac installs an update only if it satisfies the running app's
       # designated requirement, which pins this certificate. Ad hoc signatures
@@ -158,7 +134,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          binary_name="t3-resource-monitor${{ matrix.platform == 'win' && '.exe' || '' }}"
+          binary_name="t3-resource-monitor"
           monitor_dir="$RUNNER_TEMP/cli-resource-monitor"
           mkdir -p "$monitor_dir/${{ matrix.resource_key }}"
           cp "native/resource-monitor/target/${{ matrix.rust_target }}/release/$binary_name" "$monitor_dir/${{ matrix.resource_key }}/$binary_name"
@@ -179,7 +155,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           mkdir -p release-publish
-          for file in release-cli/* release/*.dmg release/*.zip release/*.AppImage release/*.deb release/*.exe release/*.blockmap release/*.yml; do
+          for file in release-cli/* release/*.dmg release/*.zip release/*.AppImage release/*.deb release/*.blockmap release/*.yml; do
             [[ "$file" == */builder-debug.yml ]] && continue
             cp "$file" release-publish/
           done
@@ -197,59 +173,16 @@ jobs:
         if: always() && matrix.platform == 'mac'
         run: .github/fork/mac-signing-keychain.sh cleanup
 
-  # GitHub has no queue timeout for a job. If the Windows build waits 5 minutes
-  # for a Blacksmith runner, this cancels the run, and blacksmith-rerun.yml
-  # reruns it with the label left hosted.
-  watchdog-windows:
-    if: >-
-      ${{ github.event_name != 'pull_request' && github.repository == 'issuelt/t3code'
-        && github.ref == 'refs/heads/main' && needs.version.outputs.blacksmith_windows != '' }}
-    needs: version
-    runs-on: ubuntu-24.04
-    # 5 minutes of queue, polls every 20 seconds, and up to 3 failed polls.
-    timeout-minutes: 10
-    # A watchdog that cannot run must not fail a green run, even outside its steps.
-    continue-on-error: true
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      # The script comes from main, like the router, never from a pull request.
-      - name: Check out the watchdog from main
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          git init -q .
-          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git fetch -q --no-tags --depth=1 origin refs/heads/main
-          git sparse-checkout set --no-cone '/.github/scripts/'
-          git -c checkout.workers=0 checkout -q --detach FETCH_HEAD
-      - name: Wait for every Blacksmith job to get a runner
-        id: watch
-        # A failed watch cancels nothing and must not turn a green run red.
-        continue-on-error: true
-        env:
-          BLACKSMITH_LABELS: ${{ needs.version.outputs.blacksmith_windows }}
-          GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/blacksmith-watchdog.cjs watch stalled
-      # blacksmith-rerun.yml reruns a cancelled run only when this artifact exists.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        id: marker
-        if: steps.watch.outputs.stalled == 'true'
-        continue-on-error: true
-        with:
-          # Each watchdog has its own name, so two that stall together cannot overwrite each other.
-          name: blacksmith-stalled-attempt-${{ github.run_attempt }}-windows
-          path: stalled/blacksmith-stalled.json
-          if-no-files-found: error
-          retention-days: 2
-      # A run with no marker would stay cancelled, so a failed upload cancels nothing.
-      - name: Cancel the run
-        if: steps.marker.outcome == 'success'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/blacksmith-watchdog.cjs cancel
+  # Waits for the Linux job, whose CLI archive the Windows app embeds as its WSL runtime.
+  desktop-win:
+    if: github.event_name != 'pull_request'
+    needs: [version, linux]
+    uses: ./.github/workflows/fork-release-windows-build.yml
+    with:
+      ref: ${{ github.sha }}
+      version: ${{ needs.version.outputs.version }}
+      artifact: desktop-win-x64
+      wsl_runtime_artifact: desktop-linux-x64
 
   linux:
     needs: version
@@ -269,7 +202,7 @@ jobs:
 
   publish:
     if: github.event_name != 'pull_request'
-    needs: [version, desktop, linux]
+    needs: [version, desktop, desktop-win, linux]
     uses: issuelt/t3code/.github/workflows/fork-release-linux.yml@main
     # The same ceilings as the version call.
     permissions:

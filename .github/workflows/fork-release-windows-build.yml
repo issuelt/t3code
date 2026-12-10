@@ -1,0 +1,145 @@
+name: Fork Release Windows Build
+
+# Builds the unsigned Windows x64 installer, update feed and CLI archive on a hosted Linux runner,
+# as upstream's release-desktop.yml does on Blacksmith, then runs the native checks on hosted
+# Windows. .github/fork/windows-build.sh holds the steps, so a local Docker build matches this one.
+# The fork has no Windows signing certificate, so nothing is signed.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      # The upload name; Fork Release's publish stage collects every desktop-* artifact.
+      artifact:
+        required: true
+        type: string
+      # The same-arch Linux CLI archive becomes the WSL runtime, from one of these sources.
+      wsl_runtime_artifact:
+        required: false
+        type: string
+        default: ""
+      wsl_runtime_tag:
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Windows x64 on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "$REF"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: false
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install cargo-xwin
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-xwin@0.23.1
+
+      - name: Install dependencies
+        run: vp install
+
+      - name: Download WSL runtime from the build's Linux job
+        if: inputs.wsl_runtime_artifact != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: ${{ inputs.wsl_runtime_artifact }}
+          path: wsl-runtime
+
+      - name: Download WSL runtime from the release
+        if: inputs.wsl_runtime_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.wsl_runtime_tag }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 't3-*-linux-x64.tar.gz' --dir wsl-runtime
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          wsl=()
+          if [[ -n "${{ inputs.wsl_runtime_artifact }}${{ inputs.wsl_runtime_tag }}" ]]; then
+            wsl=("$PWD/wsl-runtime/t3-$VERSION-linux-x64.tar.gz")
+          fi
+          bash .github/fork/windows-build.sh build "$VERSION" out ${wsl[@]+"${wsl[@]}"}
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ${{ inputs.artifact }}
+          path: out/assets/*
+          if-no-files-found: error
+          retention-days: 2
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: verify-win-x64
+          path: out/verify/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Runs what the Linux host could not: the packaged natives and the CLI.
+  verify:
+    name: Verify on Windows
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Check out the build script
+        shell: bash
+        env:
+          REF: ${{ inputs.ref }}
+          # Git Bash would rewrite the sparse-checkout pattern into a Windows path.
+          MSYS_NO_PATHCONV: "1"
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch -q --no-tags --depth=1 origin "$REF"
+          git sparse-checkout set --no-cone '/.github/fork/'
+          git -c checkout.workers=0 checkout -q --detach FETCH_HEAD
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: ${{ inputs.artifact }}
+          path: out/assets
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: verify-win-x64
+          path: out/verify
+
+      - name: Verify packaged natives and CLI archive
+        shell: bash
+        run: bash .github/fork/windows-build.sh verify out "${{ inputs.version }}"

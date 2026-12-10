@@ -4,8 +4,7 @@ name: Fork Release Linux
 # a pull request cannot change its runner choice. That choice reads the github
 # context, which a pull request cannot edit, and the route job below, whose
 # script also comes from main.
-#   stage version: resolves the nightly version, tag, and name, and the Windows
-#     Blacksmith label, on hosted runners.
+#   stage version: resolves the nightly version, tag, and name on hosted runners.
 #   stage build: builds the Linux desktop artifact, plus the APK outside PRs.
 #   stage publish: publishes the prerelease and the over-the-air update.
 
@@ -42,8 +41,6 @@ on:
         value: ${{ jobs.version.outputs.tag }}
       name:
         value: ${{ jobs.version.outputs.name }}
-      blacksmith_windows:
-        value: ${{ jobs.route-windows.outputs.blacksmith_windows }}
 
 permissions:
   contents: read
@@ -87,51 +84,6 @@ jobs:
             --sha "${{ github.sha }}" \
             --github-output
 
-  # Fork Release's Windows build reads this; pull requests build no Windows.
-  # An untrusted event skips every step, so the output stays empty and Windows runs hosted.
-  route-windows:
-    if: inputs.stage == 'version' && github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      blacksmith_windows: ${{ steps.blacksmith.outputs.blacksmith_windows }}
-    env:
-      TRUSTED: >-
-        ${{ github.repository == 'issuelt/t3code' && (
-            (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-            ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')
-        ) }}
-    steps:
-      # This file runs from main, so the router comes from main too, never from a pull request.
-      # A plain fetch: actions/checkout without persisted credentials trips on the .repos/ gitlinks.
-      - name: Check out the router from main
-        if: env.TRUSTED == 'true'
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          git init -q .
-          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git fetch -q --no-tags --depth=1 origin refs/heads/main
-          git sparse-checkout set --no-cone '/.github/scripts/'
-          git -c checkout.workers=0 checkout -q --detach FETCH_HEAD
-      - name: Decide Blacksmith
-        id: blacksmith
-        if: env.TRUSTED == 'true'
-        continue-on-error: true
-        env:
-          BLACKSMITH_ROUTING: ${{ vars.BLACKSMITH_ROUTING }}
-          # Reserves the build stage's Linux and Android jobs too, with the same list the route job passes.
-          BLACKSMITH_RESERVE_KINDS: linux android windows
-          BLACKSMITH_KINDS: windows
-          BLACKSMITH_LINUX_LABEL: ${{ vars.BLACKSMITH_LINUX_LABEL }}
-          BLACKSMITH_ANDROID_LABEL: ${{ vars.BLACKSMITH_ANDROID_LABEL }}
-          BLACKSMITH_WINDOWS_LABEL: ${{ vars.BLACKSMITH_WINDOWS_LABEL }}
-          GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/route-blacksmith.sh
-
   # Picks the Blacksmith labels while this month's tally leaves room. An
   # untrusted event, such as a fork pull request, skips every step, so every
   # output stays empty and the jobs run hosted.
@@ -170,12 +122,11 @@ jobs:
         continue-on-error: true
         env:
           BLACKSMITH_ROUTING: ${{ vars.BLACKSMITH_ROUTING }}
-          # Outside pull requests, route-windows reserved the same three kinds. Pull requests build only Linux.
-          BLACKSMITH_RESERVE_KINDS: ${{ github.event_name == 'pull_request' && 'linux' || 'linux android windows' }}
+          # Pull requests build only Linux.
+          BLACKSMITH_RESERVE_KINDS: ${{ github.event_name == 'pull_request' && 'linux' || 'linux android' }}
           BLACKSMITH_KINDS: ${{ github.event_name == 'pull_request' && 'linux' || 'linux android' }}
           BLACKSMITH_LINUX_LABEL: ${{ vars.BLACKSMITH_LINUX_LABEL }}
           BLACKSMITH_ANDROID_LABEL: ${{ vars.BLACKSMITH_ANDROID_LABEL }}
-          BLACKSMITH_WINDOWS_LABEL: ${{ vars.BLACKSMITH_WINDOWS_LABEL }}
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/route-blacksmith.sh
 
