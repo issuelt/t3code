@@ -24,6 +24,11 @@ on:
         required: false
         type: string
         default: ""
+      runtime_version:
+        description: The APK's embedded runtime version, which the over-the-air update must match
+        required: false
+        type: string
+        default: ""
     secrets:
       FORK_ANDROID_KEYSTORE:
         required: false
@@ -40,6 +45,8 @@ on:
         value: ${{ jobs.version.outputs.name }}
       due:
         value: ${{ jobs.version.outputs.due }}
+      runtime_version:
+        value: ${{ jobs.android.outputs.runtime_version }}
 
 permissions:
   contents: read
@@ -207,6 +214,8 @@ jobs:
     if: inputs.stage == 'build' && github.event_name != 'pull_request'
     timeout-minutes: 90
     runs-on: ubuntu-24.04
+    outputs:
+      runtime_version: ${{ steps.runtime.outputs.runtime }}
     env:
       APP_VARIANT: preview
       T3CODE_MOBILE_UPDATE_CHANNEL: fork
@@ -239,6 +248,18 @@ jobs:
       - name: Install dependencies
         run: vp install
 
+      # The runtime version `eas update` gives the over-the-air update. Like EAS Build, compute it
+      # before prebuild and hand it to Gradle: files the build writes would change a later fingerprint.
+      - id: runtime
+        name: Resolve the runtime version
+        working-directory: apps/mobile
+        run: |
+          set -euo pipefail
+          runtime="$(npx expo-updates fingerprint:generate --platform android | sed -n '/^{/,$p' | jq -er '.hash | select(type == "string" and length > 0)')"
+          echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
+          echo "EXPO_UPDATES_FINGERPRINT_OVERRIDE=$runtime" >> "$GITHUB_ENV"
+          echo "Android runtime version: \`$runtime\`" >> "$GITHUB_STEP_SUMMARY"
+
       # Current Android phones are arm64; each extra ABI recompiles every native library.
       - name: Build APK
         working-directory: apps/mobile
@@ -266,6 +287,11 @@ jobs:
           rm "$RUNNER_TEMP/release.p12"
           "$apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt"
           grep -q "SHA-256 digest: 1efbb2ba4b48bd062959684e8bf4b955576e16b907f8853e0490d289a5cf0d22" "$RUNNER_TEMP/certs.txt"
+          embedded="$(unzip -p "$apk" assets/fingerprint)"
+          if [ "$embedded" != "$EXPO_UPDATES_FINGERPRINT_OVERRIDE" ]; then
+            echo "::error::The APK embeds runtime $embedded, but the update runtime is $EXPO_UPDATES_FINGERPRINT_OVERRIDE."
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -346,14 +372,37 @@ jobs:
       - name: Install dependencies
         run: vp install
 
+      # Phones take an update only when its runtime matches the one their APK embeds.
+      - name: Check the runtime version
+        working-directory: apps/mobile
+        env:
+          APK_RUNTIME: ${{ inputs.runtime_version }}
+        run: |
+          set -euo pipefail
+          runtime="$(npx expo-updates fingerprint:generate --platform android | sed -n '/^{/,$p' | jq -er '.hash | select(type == "string" and length > 0)')"
+          if [ "$runtime" != "$APK_RUNTIME" ]; then
+            echo "::error::This update's runtime is $runtime, but the APK embeds '$APK_RUNTIME'."
+            exit 1
+          fi
+
       - name: Publish over-the-air update
         working-directory: apps/mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           NAME: ${{ inputs.name }}
+          APK_RUNTIME: ${{ inputs.runtime_version }}
         run: |
+          set -euo pipefail
           npx --yes eas-cli@27.5.0 update \
             --channel fork \
             --platform android \
             --message "$NAME" \
-            --non-interactive
+            --non-interactive \
+            --json | tee "$RUNNER_TEMP/update.json"
+          update="$(sed -n '/^\[/,$p' "$RUNNER_TEMP/update.json" | jq -c '.[0]')"
+          runtime="$(jq -er .runtimeVersion <<<"$update")"
+          echo "Update group \`$(jq -r .group <<<"$update")\`, runtime \`$runtime\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$runtime" != "$APK_RUNTIME" ]; then
+            echo "::error::EAS published runtime $runtime, but the APK embeds $APK_RUNTIME."
+            exit 1
+          fi
