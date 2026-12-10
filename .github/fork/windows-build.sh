@@ -5,13 +5,14 @@
 # `verify` does that on a Windows host.
 #
 #   windows-build.sh docker <sha> <version> <out-dir> [linux-cli-archive]
-#     On a Docker host (nixbox), builds <sha> in a fresh ubuntu:24.04 container and writes the exe,
-#     blockmap, nightly.yml, win32 CLI zip and verify/ inputs to <out-dir>. Pass the nightly's
-#     t3-<version>-linux-x64.tar.gz to embed it as the WSL runtime, as upstream does.
+#     On a Docker host (nixbox), builds <sha> in a fresh ubuntu:24.04 container. The exe, blockmap,
+#     nightly.yml and win32 CLI zip go to <out-dir>/assets (upload with release-assets.sh add), the
+#     inputs for `verify` to <out-dir>/verify. Pass the nightly's t3-<version>-linux-x64.tar.gz to
+#     embed it as the WSL runtime, as upstream does.
 #   windows-build.sh build <version> <out-dir> [linux-cli-archive]
 #     The same build in the current checkout, with node (engines.node), vp, cargo and clang on PATH.
-#   windows-build.sh verify <verify-dir> <version>
-#     On Windows (Git Bash), runs upstream's native checks against <out-dir>/verify.
+#   windows-build.sh verify <out-dir> <version>
+#     On Windows (Git Bash), runs upstream's native checks against <out-dir>.
 #
 # Env: ARCH (x64, or arm64), GITHUB_REPOSITORY (issuelt/t3code, sets the update feed).
 set -euo pipefail
@@ -60,7 +61,10 @@ bootstrap() {
   node_want="$(node -p 'require("./package.json").engines.node' 2>/dev/null ||
     sed -n 's/.*"node": *"\([0-9.]*\)".*/\1/p' package.json | head -n 1)"
   vp env install "$node_want"
-  node_bin="$(ls -d "$HOME"/.vite-plus/js_runtime/node/"$node_want"/bin "$HOME"/.local/share/vite-plus/js_runtime/node/"$node_want"/bin 2>/dev/null | head -n 1)"
+  for node_bin in "$HOME"/.vite-plus/js_runtime/node/"$node_want"/bin \
+    "$HOME"/.local/share/vite-plus/js_runtime/node/"$node_want"/bin; do
+    [ -x "$node_bin/node" ] && break
+  done
   export PATH="$node_bin:$PATH"
   [ "$(node --version)" = "v$node_want" ]
   vp install
@@ -107,11 +111,12 @@ build() {
   [ -n "$wsl" ] && args+=(--wsl-runtime "$wsl")
   T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR=true vp run dist:desktop:artifact "${args[@]}"
 
-  mkdir -p "$out/verify"
+  rm -rf "$out/assets" "$out/verify"
+  mkdir -p "$out/assets" "$out/verify"
   shopt -s nullglob
   for file in release-cli/* release/*.exe release/*.blockmap release/*.yml; do
     [[ "$file" == */builder-debug.yml ]] && continue
-    cp "$file" "$out/"
+    cp "$file" "$out/assets/"
   done
   # The verify step runs the packaged natives and the CLI on Windows, with bundled scripts.
   local unpacked banner esbuild=scripts/node_modules/.bin/esbuild
@@ -125,16 +130,16 @@ build() {
   "$esbuild" scripts/smoke-cli-archive.ts --bundle --platform=node --format=esm \
     --target=node24 --banner:js="$banner" --outfile="$out/verify/smoke-cli-archive.mjs"
   rm -rf "$tmp"
-  ls -la "$out"
+  ls -la "$out/assets" "$out/verify"
   echo BUILD_OK
 }
 
 verify() {
-  local dir="$1" version="$2"
-  tar -C "$dir" -xf "$dir/unpacked.tar"
-  node "$dir/verify-windows-desktop-artifact.mjs" --app-dir "$(cygpath -w "$dir/$UNPACKED_DIR")" \
-    --arch "$ARCH" --build-version "$version" --verbose
-  node "$dir/smoke-cli-archive.mjs" --archive "$dir"/../t3-*-win32-"$ARCH".zip --expect-version "$version"
+  local out="$1" version="$2"
+  tar -C "$out/verify" -xf "$out/verify/unpacked.tar"
+  node "$out/verify/verify-windows-desktop-artifact.mjs" \
+    --app-dir "$(cygpath -w "$out/verify/$UNPACKED_DIR")" --arch "$ARCH" --build-version "$version" --verbose
+  node "$out/verify/smoke-cli-archive.mjs" --archive "$out"/assets/t3-*-win32-"$ARCH".zip --expect-version "$version"
   echo VERIFY_OK
 }
 

@@ -393,8 +393,8 @@ test("an untrusted event, routing off, no label, or bad kinds makes no API call"
   assert.deepEqual(route({ kinds: "linux macos" }).calls, []);
 });
 
-// Fork Release outside pull requests: route-windows decides Windows, and the
-// build stage's route decides Linux and Android. Both reserve all three.
+// Two calls in one run that each route part of the reserved kinds, the way
+// Fork Release once routed Windows apart from Linux and Android.
 const windowsCall = (used) =>
   route({ kinds: "windows", fixtures: routes({ tally: usage({ used }) }) });
 const buildCall = (used) =>

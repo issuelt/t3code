@@ -3,10 +3,15 @@ name: Fork Release Platform
 # Adds one platform's desktop installer, update feed, and CLI archive to a nightly built
 # without them, such as one built locally while Fork Release is disabled. Uses Fork Release's
 # build steps; macOS builds on the FORK_MAC_RUNNER runner, which signs with the fork certificate.
+# Windows builds on hosted Linux through fork-release-windows-build.yml and embeds the draft's
+# Linux CLI archive as the WSL runtime, so upload the Linux assets first.
 # Create the nightly as a draft so no updater offers it half-built, then run this once per
 # missing platform. The run that completes the nightly publishes it.
 #   gh release create v<version> --draft --prerelease --target <sha> <linux assets> SHA256SUMS
 #   gh workflow run fork-release-platform.yml -R issuelt/t3code -f tag=v<version> -f platform=mac
+# Without Actions, build Windows the same way in Docker on any Linux host, then upload it:
+#   .github/fork/windows-build.sh docker <sha> <version> out t3-<version>-linux-x64.tar.gz
+#   GITHUB_REPOSITORY=issuelt/t3code .github/fork/release-assets.sh add v<version> out/assets
 
 on:
   workflow_dispatch:
@@ -29,6 +34,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.sha.outputs.sha }}
+      version: ${{ steps.sha.outputs.version }}
     steps:
       - name: Resolve the tag
         id: sha
@@ -43,34 +49,40 @@ jobs:
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "$TAG does not name a commit; create the draft with --target <sha>" >&2; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  build-win:
+    if: inputs.platform == 'win'
+    needs: resolve
+    uses: ./.github/workflows/fork-release-windows-build.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
+      version: ${{ needs.resolve.outputs.version }}
+      artifact: desktop-win
+      wsl_runtime_tag: ${{ inputs.tag }}
 
   build:
     name: Build ${{ inputs.platform }}
+    if: inputs.platform == 'mac'
     needs: resolve
-    runs-on: ${{ inputs.platform == 'mac' && (vars.FORK_MAC_RUNNER || 'macos-15') || 'windows-2025' }}
+    runs-on: ${{ vars.FORK_MAC_RUNNER || 'macos-15' }}
     timeout-minutes: 90
     steps:
       - name: Resolve the platform
         shell: bash
         env:
-          TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
           SHA: ${{ needs.resolve.outputs.sha }}
-          PLATFORM: ${{ inputs.platform }}
         run: |
           set -euo pipefail
-          case "$PLATFORM" in
-            mac) set -- dmg arm64 aarch64-apple-darwin darwin-arm64 "" nightly-mac.yml ;;
-            win) set -- nsis x64 x86_64-pc-windows-msvc win32-x64 .exe nightly.yml ;;
-          esac
           {
-            echo "VERSION=${TAG#v}"
+            echo "VERSION=$VERSION"
             echo "SHA=$SHA"
-            echo "TARGET=$1"
-            echo "ARCH=$2"
-            echo "RUST_TARGET=$3"
-            echo "RESOURCE_KEY=$4"
-            echo "EXE_SUFFIX=$5"
-            echo "UPDATE_FEED=$6"
+            echo "TARGET=dmg"
+            echo "ARCH=arm64"
+            echo "RUST_TARGET=aarch64-apple-darwin"
+            echo "RESOURCE_KEY=darwin-arm64"
+            echo "UPDATE_FEED=nightly-mac.yml"
           } >> "$GITHUB_ENV"
 
       - name: Checkout
@@ -88,30 +100,16 @@ jobs:
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
-          cache: ${{ inputs.platform != 'win' }}
+          cache: true
           run-install: false
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: stable
 
-      - name: Install Spectre-mitigated MSVC libs
-        if: inputs.platform == 'win'
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $installPath = & $vswhere -products * -latest -property installationPath
-          $setupExe = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
-          $proc = Start-Process -FilePath $setupExe `
-            -ArgumentList "modify", "--installPath", "`"$installPath`"", "--add", `
-            "Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre", "--quiet", "--norestart" `
-            -Wait -PassThru -NoNewWindow
-          if ($null -eq $proc -or $proc.ExitCode -ne 0) { exit 1 }
-
       # Squirrel.Mac installs an update only if it satisfies the running app's
       # designated requirement, which pins this certificate.
       - name: Import fork macOS signing certificate
-        if: inputs.platform == 'mac'
         env:
           P12: ${{ secrets.FORK_MAC_SIGNING_P12 }}
           P12_PASSWORD: ${{ secrets.FORK_MAC_SIGNING_PASSWORD }}
@@ -132,14 +130,13 @@ jobs:
         shell: bash
         run: |
           vp run dist:desktop:artifact \
-            --platform "${{ inputs.platform }}" \
+            --platform mac \
             --target "$TARGET" \
             --arch "$ARCH" \
             --build-version "$VERSION" \
             --verbose
 
       - name: Verify macOS signature pins the fork certificate
-        if: inputs.platform == 'mac'
         run: |
           set -euo pipefail
           fingerprint="$(openssl x509 -in .github/fork/mac-signing-cert.pem -noout -fingerprint -sha1 | cut -d= -f2 | tr -d : | tr '[:upper:]' '[:lower:]')"
@@ -160,13 +157,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          binary_name="t3-resource-monitor$EXE_SUFFIX"
+          binary_name="t3-resource-monitor"
           monitor_dir="$RUNNER_TEMP/cli-resource-monitor"
           rm -rf "$monitor_dir"
           mkdir -p "$monitor_dir/$RESOURCE_KEY"
           cp "native/resource-monitor/target/$RUST_TARGET/release/$binary_name" "$monitor_dir/$RESOURCE_KEY/$binary_name"
           node scripts/build-cli-archive.ts \
-            --platform "${{ inputs.platform }}" \
+            --platform mac \
             --arch "$ARCH" \
             --version "$VERSION" \
             --resource-monitor-dir "$monitor_dir" \
@@ -182,7 +179,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           mkdir -p release-publish
-          for file in release-cli/* release/*.dmg release/*.zip release/*.exe release/*.blockmap release/*.yml; do
+          for file in release-cli/* release/*.dmg release/*.zip release/*.blockmap release/*.yml; do
             [[ "$file" == */builder-debug.yml ]] && continue
             cp "$file" release-publish/
           done
@@ -191,7 +188,7 @@ jobs:
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: desktop-${{ inputs.platform }}
+          name: desktop-mac
           path: release-publish/*
           if-no-files-found: error
           retention-days: 2
@@ -199,12 +196,14 @@ jobs:
       # The self-hosted runner keeps $RUNNER_TEMP between jobs, so an unlocked
       # keychain left there would let any later job sign as the fork.
       - name: Remove fork macOS signing keychain
-        if: always() && inputs.platform == 'mac'
+        if: always()
         run: .github/fork/mac-signing-keychain.sh cleanup
 
   # Stays on Linux: only this job holds contents: write.
   upload:
-    needs: build
+    needs: [build, build-win]
+    # One of the two build jobs is skipped.
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-24.04
     # Each platform's run rewrites SHA256SUMS, so uploads to one nightly take turns.
     concurrency:
