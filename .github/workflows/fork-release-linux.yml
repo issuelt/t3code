@@ -86,14 +86,15 @@ jobs:
           node-version-file: package.json
           cache: true
           run-install: true
-      # Nightlies built while this workflow was disabled took numbers past its run counter.
+      # Nightlies built while this workflow was disabled took numbers past its run counter. Read
+      # releases, not tags: upstream's nightly tags arrive with every sync and number far higher.
       - id: meta
         if: steps.due.outputs.due != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          last="$(gh api "repos/$GITHUB_REPOSITORY/tags?per_page=100" --paginate --jq '.[].name' |
+          last="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName' |
             sed -nE 's/^v.*-nightly\.[0-9]{8}\.([0-9]+)$/\1/p' | sort -n | tail -n 1)"
           run=$(( ${last:-0} + 1 ))
           if [ "$GITHUB_RUN_NUMBER" -gt "$run" ]; then run="$GITHUB_RUN_NUMBER"; fi
@@ -304,7 +305,9 @@ jobs:
         run: |
           set -euo pipefail
           (cd release-assets && sha256sum t3-*.tar.gz t3-*.zip > SHA256SUMS && cat SHA256SUMS)
-          bash .github/fork/release-assets.sh check "$VERSION" <(ls release-assets) release-assets/SHA256SUMS
+          # check greps the name list once per asset, so it needs a file, not a pipe.
+          ls release-assets > "$RUNNER_TEMP/asset-names"
+          bash .github/fork/release-assets.sh check "$VERSION" "$RUNNER_TEMP/asset-names" release-assets/SHA256SUMS
           gh release create "$TAG" release-assets/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
