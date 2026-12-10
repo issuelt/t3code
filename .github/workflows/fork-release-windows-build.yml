@@ -120,6 +120,8 @@ jobs:
         shell: bash
         env:
           REF: ${{ inputs.ref }}
+          # Git Bash would rewrite the sparse-checkout pattern into a Windows path.
+          MSYS_NO_PATHCONV: "1"
         run: |
           set -euo pipefail
           git init -q .
