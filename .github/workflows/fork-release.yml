@@ -27,11 +27,9 @@ on:
         type: boolean
         default: true
 
-# queue: max keeps every pending main run, so a schedule tick never drops a queued push.
 concurrency:
   group: fork-release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-  queue: max
 
 permissions:
   contents: read
