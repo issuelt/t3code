@@ -52,6 +52,8 @@ export interface WatchedThreadView {
     readonly kind: "approval" | "question" | "failed";
     readonly keys: ReadonlyArray<string>;
   } | null;
+  /** Approvals take priority, but do not resolve an earlier question on a side chat. */
+  readonly waitingQuestions?: readonly string[];
   /** The latest run, once it completed with nothing left running for it. */
   readonly completed: {
     readonly runId: RunId;
@@ -142,6 +144,9 @@ const viewFor = (input: {
         : input.failedRunId !== null
           ? { kind: "failed", keys: [input.failedRunId] }
           : null,
+  ...(input.approvals.length && input.questions.length
+    ? { waitingQuestions: input.questions }
+    : {}),
   completed: input.completed,
   ended: input.ended,
 });
@@ -264,9 +269,8 @@ export function listViews(
 }
 
 /**
- * Compares one environment's live list of listed threads with what was seen before. First
- * sight only sets a baseline, except a launch watch added after start (not in
- * `knownWatchKeys`), which compares with an empty state. A watched thread missing from a
+ * Compares one environment's live list of listed threads with what was seen before. A new manual watch
+ * starts with a baseline. A launch or restored watch reconciles outstanding attention. A watched thread missing from a
  * `complete` list was settled, archived or deleted, and its watch ends.
  */
 export function diffWatchedThreads(input: {
@@ -304,12 +308,24 @@ export function diffWatchedThreads(input: {
       fresh && seen?.launchSeen !== true
         ? UNSEEN
         : (seen ??
-          (watch?.reason === "requested" && input.knownWatchKeys.has(key) ? UNSEEN : undefined));
+          (watch !== undefined &&
+          input.knownWatchKeys.has(key) &&
+          (watch.reason === "requested" || view.attention !== null)
+            ? UNSEEN
+            : undefined));
     const attention = view.attention === null ? null : attentionKeys(view.attention);
     const state: WatchedThreadState = {
       threadId: view.threadId,
       title: view.title,
-      attention,
+      attention:
+        view.waitingQuestions && attention
+          ? [
+              ...attention,
+              ...view.waitingQuestions
+                .map((id) => `question:${id}`)
+                .filter((key) => seen?.attention?.includes(key)),
+            ]
+          : attention,
       completion: view.completed?.runId ?? prior?.completion ?? null,
       ended: view.ended,
       launchSeen: fresh,

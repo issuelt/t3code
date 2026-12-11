@@ -37,6 +37,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { expireActivity } from "./homeDelivery.ts";
 import * as HomeRemoteRequests from "./HomeRemoteRequests.ts";
 import * as HomeService from "./HomeService.ts";
 import {
@@ -188,6 +189,14 @@ const make = Effect.gen(function* () {
               !state.attention?.some((key, i) => old.attention?.[i] !== key)
             )
               continue;
+            // Keep answers final even when a link disappears and its cursor is removed.
+            for (const key of old?.attention ?? []) {
+              if (!state.ended && state.attention?.includes(key)) continue;
+              const kind = key.split(":")[0];
+              if (kind !== "approval" && kind !== "question") continue;
+              yield* sql`UPDATE home_activity SET payload_json=json_set(payload_json,'$.reviewed',1)
+                WHERE id=json_array(${env},${id},${kind},${key})`;
+            }
             const value = yield* encodeCursor(state);
             yield* sql`INSERT OR REPLACE INTO home_watch_cursors(environment_id,thread_id,state) VALUES(${env},${id},${value})`;
           }
@@ -334,6 +343,13 @@ const make = Effect.gen(function* () {
 
   return HomeWatcher.of({
     start: Effect.fn("HomeWatcher.start")(function* () {
+      yield* expireActivity(sql).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not expire Home activity", { cause }),
+        ),
+        Effect.repeat(Schedule.spaced(Duration.hours(1))),
+        Effect.forkScoped,
+      );
       const wake = yield* Queue.sliding<void>(1);
 
       let lookHereNext = true;

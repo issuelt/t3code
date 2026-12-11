@@ -2603,6 +2603,11 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.runId, input.name]),
       },
     }),
+    retryWorkflowStep: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:retry-step",
+      tag: WS_METHODS.workflowsRetryStep,
+      concurrency: workflowRunConcurrency,
+    }),
     resumeWorkflowRun: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:resume",
       tag: WS_METHODS.workflowsResume,

@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isHomeThreadId,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -30,7 +31,12 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
-import { coordinationToolItemTypes, requestResults, restartChain } from "./CoordinationDelivery.ts";
+import {
+  homeFailure,
+  coordinationToolItemTypes,
+  requestResults,
+  restartChain,
+} from "./CoordinationDelivery.ts";
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
@@ -596,7 +602,18 @@ const layerBase: Layer.Layer<
                 id: `coordination-result:${[event.threadId, result.requestMessageId, event.payload.id].map(encodeURIComponent).join(":")}`,
                 commandId: stored.commandId ?? CommandId.make(`coordination-result:${event.id}`),
                 threadId: event.threadId,
-                request: { type: "coordination.result", ...result, text },
+                request: {
+                  type: "coordination.result",
+                  ...result,
+                  ...(event.payload.status === "failed" ? { failed: true } : {}),
+                  text:
+                    event.payload.status === "failed" && isHomeThreadId(result.requester.threadId)
+                      ? homeFailure({
+                          environmentId: result.requester.environmentId,
+                          threadId: event.threadId,
+                        })
+                      : text,
+                },
               }) satisfies EffectOutbox.PendingOrchestrationEffectV2,
           );
           yield* effectOutbox.enqueue(effects);

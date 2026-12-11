@@ -890,6 +890,7 @@ export interface WorkflowDefinition<P = never, A = unknown> {
   readonly version: number;
   readonly payload: Schema.Codec<unknown, unknown>;
   readonly returns: Schema.Codec<unknown, unknown>;
+  readonly retrySafeSteps: readonly string[];
   /** How long a paused run rests before it is resumed by itself, per pause in a row. */
   readonly resumeAfter: ReadonlyArray<Duration.Input>;
   readonly triggers: ReadonlyArray<ScheduleTrigger | WebhookTrigger | OpenedTrigger>;
@@ -1007,6 +1008,9 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
     readonly version: number;
     readonly payload: Schema.Codec<P, PI>;
     readonly returns?: Schema.Codec<A, AI>;
+    /** Ordinary steps safe to repeat even if the last attempt had an effect before it failed.
+     * Keep this guarantee for the lifetime of this version. */
+    readonly retrySafeSteps?: readonly string[];
     readonly resumeAfter?: ReadonlyArray<Duration.Input>;
     /** What starts a run by itself. Each must give what `payload` takes. */
     readonly triggers?: ReadonlyArray<Trigger<P>>;
@@ -1034,6 +1038,7 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
     "version",
     "payload",
     "returns",
+    "retrySafeSteps",
     "resumeAfter",
     "triggers",
     "asks",
@@ -1053,6 +1058,12 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
     checkLimit(`workflow("${name}")'s concurrency`, options.concurrency);
   }
   // Read once now, so a duration that does not parse fails the file and not a paused run later.
+  if (
+    options.retrySafeSteps !== undefined &&
+    (!Array.isArray(options.retrySafeSteps) ||
+      options.retrySafeSteps.some((step) => typeof step !== "string" || !step.trim()))
+  )
+    throw new Error("retrySafeSteps must list nonempty step names.");
   for (const rest of options.resumeAfter ?? [])
     durationOf(`workflow("${name}")'s resumeAfter`, rest);
   checkTriggers(name, options.triggers ?? []);
@@ -1072,6 +1083,7 @@ const definitionOf = <P, PI, A, AI, EndError>(
   // Without a schema the result is whatever JSON the body returned: dropping it would be a
   // surprise, and a value that is not JSON pauses the run with the reason.
   returns: (options.returns ?? ANY_JSON) as Schema.Codec<unknown, unknown>,
+  retrySafeSteps: options.retrySafeSteps ?? [],
   resumeAfter: options.resumeAfter ?? DEFAULT_RESUME_AFTER,
   triggers: options.triggers ?? [],
   asks: checkAskKinds(name, options.asks),

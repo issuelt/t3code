@@ -438,7 +438,11 @@ export type HomeFleetInvokeInput = typeof HomeFleetInvokeInput.Type;
 export const HomeActivityInput = Schema.Struct({
   threadId: ThreadId,
   action: Schema.Union([
-    Schema.Struct({ kind: Schema.Literal("list"), before: Schema.optional(NonNegativeInt) }),
+    Schema.Struct({ kind: Schema.Literal("review"), id: NonNegativeInt }),
+    Schema.Struct({
+      kind: Schema.Literals(["list", "catchUp"]),
+      before: Schema.optional(NonNegativeInt),
+    }),
     Schema.Struct({ kind: Schema.Literal("detail"), id: NonNegativeInt }),
     Schema.Struct({ kind: Schema.Literal("clear") }),
   ]),
@@ -454,6 +458,7 @@ export const HomeActivityResult = Schema.Struct({
       kind: Schema.String,
       time: Schema.String,
       status: Schema.Literals(["saved", "pending", "sent"]),
+      evidence: Schema.optional(Schema.NullOr(Schema.String)),
       text: Schema.NullOr(Schema.String),
     }),
   ),
