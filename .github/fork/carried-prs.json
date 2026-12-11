@@ -167,6 +167,11 @@
       "number": 52402,
       "takenSha": "4509e07badf7f7a74ec3d660c7b53e8f1cb1f77a",
       "reason": "Pasting a $skill or @mention against a word keeps it as typed"
+    },
+    {
+      "number": 53712,
+      "takenSha": "a234b53e241633e7a402f1bd2ab762fe37c31a24",
+      "reason": "Bound the packed ref names cache to the 16 most recently used repositories"
     }
   ]
 }
