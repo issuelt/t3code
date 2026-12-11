@@ -656,7 +656,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   homeSignal: Schema.optional(
     HomeSignal.annotate({
       description:
-        "Only for Home. Identify your source run and a requested final result, a blocker or a decision that needs the user. Omit for progress and routine completions. Use replyToMessageId alone to answer a request.",
+        "Home only. Give your runId for a requested final result, blocker or user decision. Omit for progress, routine completion or replies.",
     }),
   ),
   environmentId: OrchestratorMcpEnvironmentTarget,
@@ -671,14 +671,12 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Start a new provider session without the thread's earlier context, like /clear. Never steers.",
+      description: "New session without prior context (/clear). Never steers.",
     }),
   ),
   outputSchema: Schema.optional(
     Schema.Record(Schema.String, Schema.Json).annotate({
-      description:
-        "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers.",
+      description: "Required result JSON Schema. Read `output` via `t3_thread_wait`. Never steers.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),

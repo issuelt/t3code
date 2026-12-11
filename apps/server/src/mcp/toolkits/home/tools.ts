@@ -21,7 +21,7 @@ const shared = {
 const EnvironmentListTool = Tool.make("t3_environment_list", {
   ...shared,
   description:
-    "List the environments this thread can act in. Other threads see only their own. Home also sees every linked environment, and acts there as Home only through a full-access link. To reach an unlisted machine, call t3_environment_link with a hint from the user's words.",
+    "List accessible environments (normally just yours). Only Home sees linked ones and needs full access to act as Home there. For unlisted machines use t3_environment_link with a hint from the user.",
   success: Schema.Struct({
     currentEnvironmentId: EnvironmentId,
     environments: Schema.Array(
@@ -40,7 +40,7 @@ const EnvironmentListTool = Tool.make("t3_environment_list", {
 const ThreadWatchTool = Tool.make("t3_thread_watch", {
   ...shared,
   description:
-    "Home only. Choose which threads wake Home. watch/unwatch one thread (threadId, optional environmentId), or watch_all/unwatch_all for every thread in every environment. Only watch on a specific thread reports a clean completion. Launched threads and watch_all report failures, questions and approvals. A watch ends when its thread is settled or archived. Returns what Home now watches.",
+    "Home only. watch/unwatch by threadId and optional environmentId. watch_all/unwatch_all covers all environments. Only explicit watches report success. Launched threads and watch_all report failures, questions and approvals. Watches end on settle or archive. Returns current watches.",
   parameters: Schema.Struct({
     action: Schema.Literals(["watch", "unwatch", "watch_all", "unwatch_all"]),
     environmentId: Schema.optional(EnvironmentId),
