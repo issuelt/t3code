@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off - Cooldown snapshots cross a JSON boundary as ISO timestamps.
 /**
  * Shared in-memory limit-cooldown state, read by candidate selection and the
  * ws snapshot path (`recentlyLimited` / `limitedUntil`). Never persisted: a

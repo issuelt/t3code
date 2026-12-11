@@ -240,9 +240,8 @@ const make = Effect.gen(function* () {
   });
 
   const lookThere = Effect.fn("HomeWatcher.lookThere")(function* (current: Watching) {
-    const named = (yield* links.enabled)
-      ? yield* links.names.pipe(Effect.orElseSucceed(() => []))
-      : [];
+    const named =
+      links.disabled === undefined ? yield* links.names.pipe(Effect.orElseSucceed(() => [])) : [];
     const watched = named.filter(
       (link) => link.environmentId !== hereId && watchesIn(current.home, link.environmentId),
     );

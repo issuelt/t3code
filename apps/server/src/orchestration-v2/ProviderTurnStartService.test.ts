@@ -195,7 +195,7 @@ function startWithMissingWorktree(
         }),
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({}),
         Layer.mock(EventSink.EventSinkV2)({ writeIfRunCurrent }),
-        IdAllocator.layer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
         FileSystem.layerNoop({
           exists: () => Effect.succeed(worktreeExists),
@@ -1533,7 +1533,9 @@ function makeLocalCommandHarness(input: {
     Layer.provide(
       Layer.mergeAll(
         input.home?.history !== undefined
-          ? ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer))
+          ? ContextHandoffService.layer.pipe(
+              Layer.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer))),
+            )
           : Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({
               prepareProviderHandoff,
             }),
@@ -1548,7 +1550,7 @@ function makeLocalCommandHarness(input: {
               return [];
             }),
         }),
-        IdAllocator.layer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
           allocate: () => Effect.succeed(1),
         }),

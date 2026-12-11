@@ -1,3 +1,4 @@
+import { FetchHttpClient } from "effect/http";
 import * as Exit from "effect/Exit";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -64,7 +65,7 @@ import * as ProviderContinuationService from "./ProviderContinuationService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
 const layerPlatformTest = Layer.merge(
-  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
     resolveLink: () => Effect.die("unused title link"),
   }),
@@ -205,7 +206,12 @@ const layerTest = Layer.mergeAll(
 
 // ProviderContinuationService consumes the orchestrator's continuation queue, as in production.
 const layerContinuationWorkerTest = ProviderContinuationService.layer.pipe(
-  Layer.provide(Layer.merge(ProviderContinuationRequests.layer, IdAllocator.layer)),
+  Layer.provide(
+    Layer.merge(
+      ProviderContinuationRequests.layer,
+      IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
+    ),
+  ),
   Layer.provideMerge(layerTest),
 );
 

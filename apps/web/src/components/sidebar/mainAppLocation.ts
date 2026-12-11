@@ -10,17 +10,15 @@ export function isAppModalPage(pathname: string) {
     pathname === "/settings" ||
     pathname.startsWith("/settings/") ||
     pathname === "/usage" ||
-    pathname === "/decisions"
+    pathname === "/decisions" ||
+    pathname === "/usage/"
   );
 }
 
 export function isSidebarUtilityPage(pathname: string) {
   return (
     pathname.startsWith("/projects/") ||
-    pathname === "/pull-requests" ||
-    pathname === "/issues" ||
-    pathname === "/fleet" ||
-    pathname === "/workflows"
+    /^\/(pull-requests|issues|fleet|workflows)\/?$/.test(pathname)
   );
 }
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Fixtures intentionally exercise provider timestamp normalization.
+// oxlint-disable effecttsgo/global-date -- Fixtures intentionally exercise provider timestamp normalization.
 import { describe, expect, it } from "vite-plus/test";
 
 import {

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Fixtures intentionally exercise ISO timestamp boundary values.
+// oxlint-disable effecttsgo/global-date -- Fixtures intentionally exercise ISO timestamp boundary values.
 import { describe, expect, it } from "vite-plus/test";
 
 import {

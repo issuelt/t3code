@@ -51,6 +51,8 @@ Download the nightly desktop app for macOS, Windows, or Linux from [GitHub Relea
 | Nix            | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code`       |
 | Debian, Ubuntu | `.deb` from [Releases](https://github.com/issuelt/t3code/releases) |
 
+If you haven't added the Extras bucket, run `scoop bucket add extras` before installing with Scoop.
+
 ### Command line
 
 This installs the `t3` command. Run `t3` to start the server and open the web app. This fork publishes only nightly builds, so the commands below select the nightly train.

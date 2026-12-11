@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Measures real local HTTP, SSE, and WebSocket sockets.
+// oxlint-disable effecttsgo/node-builtin-import -- Measures real local HTTP, SSE, and WebSocket sockets.
 import { notHomeLayer } from "../src/home/HomeTestkit.ts";
 import { AutoFallbackCooldownTrackerLive } from "../src/orchestration-v2/autoFallback/CooldownTracker.ts";
 import * as ProviderLoginManager from "../src/provider/ProviderLoginManager.ts";

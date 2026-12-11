@@ -25,7 +25,9 @@ export const layer = McpToolAccess.toLayer(HomeToolkit, {
       const peerLinks = yield* Effect.serviceOption(PeerLinks.PeerLinks);
       // With linked environments off, every call there is refused, so none is listed.
       const linked =
-        !(yield* callerIsHome()) || Option.isNone(peerLinks) || !(yield* peerLinks.value.enabled)
+        !(yield* callerIsHome()) ||
+        Option.isNone(peerLinks) ||
+        peerLinks.value.disabled !== undefined
           ? []
           : yield* peerLinks.value.list.pipe(Effect.orElseSucceed(() => []));
       return {

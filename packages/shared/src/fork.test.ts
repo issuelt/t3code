@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- reads repo files synchronously to cross-check literals.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- reads repo files synchronously to cross-check literals.
 import * as NodeFS from "node:fs";
 
 import { describe, expect, it } from "vite-plus/test";

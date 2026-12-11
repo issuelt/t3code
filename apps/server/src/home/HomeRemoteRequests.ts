@@ -314,6 +314,7 @@ const make = Effect.gen(function* () {
             reason: error.message,
           }).pipe(Effect.andThen(markAnswered([requestMessageId(request)]))),
       ),
+      // oxlint-disable-next-line t3code/no-unbounded-retry -- a linked machine can stay offline until it reconnects or the followers scope closes
       Effect.retry(followRetry),
       Effect.ignoreCause({ log: true }),
     );

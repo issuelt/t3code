@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - This pure boundary helper stores cooldown deadlines as ISO timestamps.
+// oxlint-disable effecttsgo/global-date -- This pure boundary helper stores cooldown deadlines as ISO timestamps.
 /**
  * Pure cooldown bookkeeping: an instance that hit a usage/rate limit is
  * skipped within the failing turn (each instance at most once per turn) and

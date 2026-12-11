@@ -188,7 +188,7 @@ export const refusedAtCompileTime = () => {
   new McpToolAccess.Declaration(unchecked); // oxlint-disable-line eslint/no-new -- This type-contract test checks direct construction.
   // @ts-expect-error a handlers layer built outside McpToolAccess
   McpToolAccess.HandlersLayer.make(Layer.empty);
-  // @effect-diagnostics-next-line anyUnknownInErrorContext:off
+  // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- never-called compile-time probe; the registration's inferred error type is irrelevant
   McpHttpServer.toolkitRegistration(
     ProbeToolkit,
     // @ts-expect-error a handlers layer that skipped `McpToolAccess.toLayer`
@@ -557,7 +557,7 @@ it.effect("Home lists the environments linked to its own", () => {
     ),
     Layer.provide(
       Layer.mock(PeerLinks.PeerLinks)({
-        enabled: Effect.succeed(true),
+        disabled: undefined,
         list: Effect.succeed([
           { environmentId: windows, label: "windows", status: "reachable" } as never,
           { environmentId: box, label: "box", status: "unreachable" } as never,

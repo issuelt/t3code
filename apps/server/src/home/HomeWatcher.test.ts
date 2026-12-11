@@ -95,7 +95,7 @@ it.effect("wakes Home for watched threads here as they change and there as it lo
             getThreadShell: (threadId) => Effect.succeed(shell(threadId)),
           }),
           Layer.mock(PeerLinks.PeerLinks)({
-            enabled: Effect.succeed(true),
+            disabled: undefined,
             names: Effect.succeed([{ environmentId: studio, label: "Studio" }]),
           }),
           Layer.mock(PeerForwarding.PeerForwarding)({

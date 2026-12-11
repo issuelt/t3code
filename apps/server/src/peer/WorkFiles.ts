@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- lstat, link counts and exclusive copies are filesystem boundaries missing from Effect's API.
+// oxlint-disable effecttsgo/node-builtin-import -- lstat, link counts and exclusive copies are filesystem boundaries missing from Effect's API.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
