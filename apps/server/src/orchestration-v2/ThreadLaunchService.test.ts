@@ -1,3 +1,4 @@
+import * as SqlClient from "effect/sql/SqlClient";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -25,6 +26,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   OrchestrationV2ThreadProjectionJson,
+  RunId,
   ScheduledTaskId,
   type ServerProvider,
   ThreadId,
@@ -576,6 +578,104 @@ it.effect("runs a thread-bound automation on the provider the thread uses now", 
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerScheduledTasks)));
 });
 
+it.effect("Home records local and linked sends without creating a message or run", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const { threadId } = yield* launches.launch(
+      launchInput({ command: "create-home", thread: "home:quiet" }),
+    );
+    const senderThreadId = ThreadId.make("worker");
+    const send = (id: string, mode: ThreadManagement.ThreadManagementSendInput["mode"]) =>
+      threads.sendToThread({
+        threadId,
+        projectId,
+        messageId: MessageId.make(id),
+        commandId: CommandId.make(id),
+        ...(id === "local"
+          ? { senderThreadId }
+          : {
+              linkedSender: {
+                environmentId: EnvironmentId.make("elsewhere"),
+                threadId: senderThreadId,
+                title: "Worker",
+              },
+            }),
+        mode,
+        text: "What happened?",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+    const results = yield* Effect.all(
+      [
+        send("local", "auto"),
+        send("linked", "queue"),
+        send("linked", "queue"),
+        send("late", "steer"),
+      ],
+      { concurrency: "unbounded" },
+    );
+    assert.isTrue(results.every((result) => result.delivery === "recorded"));
+    const projection = yield* threads.getThreadProjection(threadId);
+    assert.isEmpty(projection.messages);
+    assert.isEmpty(projection.runs);
+    const sql = yield* SqlClient.SqlClient;
+    assert.lengthOf(yield* sql`SELECT id FROM home_activity WHERE kind='send'`, 3);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("uses one outcome across linked results and automatic replies in either order", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const actor = {
+      environmentId: EnvironmentId.make("remote"),
+      threadId: ThreadId.make("worker"),
+    };
+    for (const first of ["signal", "reply"]) {
+      const { threadId } = yield* launches.launch(
+        launchInput({ command: "create-home-" + first, thread: "home:" + first }),
+      );
+      const requestMessageId = MessageId.make("request-" + first);
+      const runId = RunId.make("run-" + first);
+      yield* threads.registerCoordinationRequest({
+        requesterThreadId: threadId,
+        requestMessageId,
+        responder: actor,
+      });
+      const signal = threads.sendToThread({
+        threadId,
+        projectId,
+        commandId: CommandId.make("signal-" + first),
+        messageId: MessageId.make("signal-" + first),
+        linkedSender: { ...actor, title: "Worker" },
+        mode: "auto",
+        text: "Requested result",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        homeSignal: { kind: "result", environmentId: actor.environmentId, runId },
+      });
+      const reply = threads.deliverCoordinationResult(
+        { threadId, requestMessageId, sourceRunId: runId, text: "Automatic result" },
+        actor,
+      );
+      yield* first === "signal" ? signal : reply;
+      yield* first === "signal" ? reply : signal;
+      const projection = yield* threads.getThreadProjection(threadId);
+      assert.lengthOf(projection.runs, 1);
+      assert.lengthOf(projection.messages, 1);
+      assert.include(
+        projection.messages[0]!.text,
+        first === "signal" ? "Requested result" : "Automatic result",
+      );
+    }
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("retains automation and sender attribution while a message waits in the queue", () => {
   const harness = makeHarness({ runSetup: () => Effect.never });
   return Effect.gen(function* () {
@@ -604,6 +704,7 @@ it.effect("retains automation and sender attribution while a message waits in th
       createdBy: "agent",
       creationSource: "mcp",
     });
+    if (queued.delivery === "recorded") return yield* Effect.die("Expected a run.");
     assert.equal(queued.delivery, "queued");
     const projection = yield* threads.getThreadProjection(launched.threadId);
     const message = projection.messages.find((item) => item.id === queued.message.id);
@@ -623,6 +724,7 @@ it.effect("retains automation and sender attribution while a message waits in th
       createdBy: "agent",
       creationSource: "mcp",
     });
+    if (fresh.delivery === "recorded") return yield* Effect.die("Expected a run.");
     assert.equal(fresh.delivery, "queued");
     assert.isTrue(fresh.run.freshContext);
   }).pipe(Effect.provide(harness.layer));
@@ -687,6 +789,7 @@ it.effect("a run asked for a result stores what its agent submits once it fits t
       createdBy: "agent",
       creationSource: "mcp",
     });
+    if (next.delivery === "recorded") return yield* Effect.die("Expected a run.");
     assert.equal(next.delivery, "queued");
     assert.deepStrictEqual(next.run.outputSchema, outputSchema);
     assert.isUndefined(next.run.output);

@@ -1,5 +1,7 @@
+import * as SqlClient from "effect/sql/SqlClient";
 import { expect, it } from "@effect/vitest";
 import {
+  MessageId,
   EnvironmentId,
   RunId,
   ProjectId,
@@ -9,10 +11,14 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import createTable from "../persistence/ForkMigrations/006_HomeActivity.ts";
+import createDelivery from "../persistence/ForkMigrations/007_HomeDelivery.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { requestResults } from "../orchestration-v2/CoordinationDelivery.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -63,6 +69,9 @@ const makeHome = (
     Layer.provideMerge(
       Layer.mergeAll(
         NodeCrypto.layer,
+        Layer.effectDiscard(createTable.pipe(Effect.andThen(createDelivery))).pipe(
+          Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+        ),
         Layer.mock(HomeRemoteRequests.HomeRemoteRequests)({
           answers: (_environmentId, _threadId, runId) =>
             Effect.succeed(options.answering?.includes(runId) === true),
@@ -88,6 +97,7 @@ const makeHome = (
               ? Effect.fail(new Orchestrator.OrchestratorProjectionError({ threadId }))
               : Effect.succeed({
                   thread: shell(threadId),
+                  runs: [],
                   messages: homeMessages.map((message) => ({
                     ...message,
                     role: "user",
@@ -207,7 +217,7 @@ it.effect("keeps a watch that ends in a batch until the batch is delivered", () 
       HomeService.addWatch(current, {
         environmentId,
         threadId: ThreadId.make("done"),
-        reason: "launched",
+        reason: "requested",
       }),
     );
     const batch = { events: [event("done", "completed"), event("done", "ended")] };
@@ -344,7 +354,8 @@ it.effect(
       });
       expect(sent).toHaveLength(1);
       expect(sent[0]?.text).not.toContain("Thread routine");
-      for (const id of ["intentional", "job", "resumed-job", "blocked", "question", "approval"]) {
+      expect(sent[0]?.text).not.toContain("job");
+      for (const id of ["intentional", "blocked", "question", "approval"]) {
         expect(sent[0]?.text).toContain(`Thread ${id}`);
       }
     }).pipe(Effect.provide(layer));
@@ -356,7 +367,22 @@ it.effect("reports a linked environment's completion unless it answers Home's re
   return Effect.gen(function* () {
     const home = yield* HomeService.HomeService;
     const enabled = yield* home.enable({ modelSelection });
-    yield* home.updateWatches(enabled.threadId, (settings) => ({ ...settings, watchAll: true }));
+    yield* home.updateWatches(enabled.threadId, (settings) => ({
+      ...settings,
+      watchAll: true,
+      watches: [
+        {
+          environmentId: EnvironmentId.make("studio"),
+          threadId: ThreadId.make("job"),
+          reason: "requested",
+        },
+        {
+          environmentId: EnvironmentId.make("studio"),
+          threadId: ThreadId.make("answer"),
+          reason: "requested",
+        },
+      ],
+    }));
     const studio = EnvironmentId.make("studio");
     yield* home.report({
       events: [
@@ -378,7 +404,10 @@ it.effect("skips a completion when the thread already messaged Home during that 
   return Effect.gen(function* () {
     const home = yield* HomeService.HomeService;
     const enabled = yield* home.enable({ modelSelection });
-    yield* home.updateWatches(enabled.threadId, (settings) => ({ ...settings, watchAll: true }));
+    yield* home.updateWatches(enabled.threadId, (settings) => ({
+      ...settings,
+      watches: [{ environmentId, threadId: ThreadId.make("reported"), reason: "requested" }],
+    }));
     homeMessages.push({
       senderThreadId: ThreadId.make("reported"),
       createdAt: "2026-11-07T10:05:00.000Z",
@@ -395,7 +424,17 @@ it.effect("skips a linked thread's completion when it messaged Home over its lin
   return Effect.gen(function* () {
     const home = yield* HomeService.HomeService;
     const enabled = yield* home.enable({ modelSelection });
-    yield* home.updateWatches(enabled.threadId, (settings) => ({ ...settings, watchAll: true }));
+    yield* home.updateWatches(enabled.threadId, (settings) => ({
+      ...settings,
+      watches: [
+        { environmentId, threadId: ThreadId.make("reported"), reason: "requested" },
+        {
+          environmentId: EnvironmentId.make("studio"),
+          threadId: ThreadId.make("reported"),
+          reason: "requested",
+        },
+      ],
+    }));
     const studio = EnvironmentId.make("studio");
     homeMessages.push({
       linkedSender: { environmentId: studio, threadId: ThreadId.make("reported"), title: "Fix" },
@@ -418,7 +457,13 @@ it.effect("skips a completion here when its thread has started another run since
   return Effect.gen(function* () {
     const home = yield* HomeService.HomeService;
     const enabled = yield* home.enable({ modelSelection });
-    yield* home.updateWatches(enabled.threadId, (settings) => ({ ...settings, watchAll: true }));
+    yield* home.updateWatches(enabled.threadId, (settings) => ({
+      ...settings,
+      watches: [
+        { environmentId, threadId: ThreadId.make("resumed"), reason: "requested" },
+        { environmentId, threadId: ThreadId.make("finished"), reason: "requested" },
+      ],
+    }));
     // Both completed run-1 when the watcher looked; a queued message then started run-2 on one.
     latestRuns.set("resumed", RunId.make("run-2"));
     latestRuns.set("finished", RunId.make("run-1"));
@@ -438,7 +483,10 @@ it.effect("still reports a completion after a send from an earlier run", () => {
   return Effect.gen(function* () {
     const home = yield* HomeService.HomeService;
     const enabled = yield* home.enable({ modelSelection });
-    yield* home.updateWatches(enabled.threadId, (settings) => ({ ...settings, watchAll: true }));
+    yield* home.updateWatches(enabled.threadId, (settings) => ({
+      ...settings,
+      watches: [{ environmentId, threadId: ThreadId.make("earlier"), reason: "requested" }],
+    }));
     homeMessages.push(
       { senderThreadId: ThreadId.make("earlier"), createdAt: "2026-11-07T09:55:00.000Z" },
       { senderThreadId: ThreadId.make("someone-else"), createdAt: "2026-11-07T10:05:00.000Z" },
@@ -458,7 +506,10 @@ it.effect(
     return Effect.gen(function* () {
       const home = yield* HomeService.HomeService;
       const enabled = yield* home.enable({ modelSelection });
-      yield* home.updateWatches(enabled.threadId, (settings) => ({ ...settings, watchAll: true }));
+      yield* home.updateWatches(enabled.threadId, (settings) => ({
+        ...settings,
+        watches: [{ environmentId, threadId: ThreadId.make("queued"), reason: "requested" }],
+      }));
       // Run B was queued at 10:00 behind run A. Run A messaged Home at 10:05, then B started at 10:10.
       homeMessages.push({
         senderThreadId: ThreadId.make("queued"),
@@ -478,7 +529,16 @@ it.effect("reports a completion when Home's messages cannot be read", () => {
   return Effect.gen(function* () {
     const home = yield* HomeService.HomeService;
     const enabled = yield* home.enable({ modelSelection });
-    yield* home.updateWatches(enabled.threadId, (settings) => ({ ...settings, watchAll: true }));
+    yield* home.updateWatches(enabled.threadId, (settings) => ({
+      ...settings,
+      watches: [
+        {
+          environmentId,
+          threadId: ThreadId.make("unreadable"),
+          reason: "requested",
+        },
+      ],
+    }));
     homeMessages.push({
       senderThreadId: ThreadId.make("unreadable"),
       createdAt: "2026-11-07T10:05:00.000Z",
@@ -497,7 +557,16 @@ it.effect("reports a completion from an older client that sends no run start", (
   return Effect.gen(function* () {
     const home = yield* HomeService.HomeService;
     const enabled = yield* home.enable({ modelSelection });
-    yield* home.updateWatches(enabled.threadId, (settings) => ({ ...settings, watchAll: true }));
+    yield* home.updateWatches(enabled.threadId, (settings) => ({
+      ...settings,
+      watches: [
+        {
+          environmentId,
+          threadId: ThreadId.make("old-client"),
+          reason: "requested",
+        },
+      ],
+    }));
     homeMessages.push({
       senderThreadId: ThreadId.make("old-client"),
       createdAt: "2026-11-07T10:05:00.000Z",
@@ -506,3 +575,185 @@ it.effect("reports a completion from an older client that sends no run start", (
     expect(sent).toHaveLength(1);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "records routine work and delivers requested outcomes once across retries and fresh Home",
+  () => {
+    const { layer, sent } = makeHome();
+    return Effect.gen(function* () {
+      const home = yield* HomeService.HomeService;
+      const { threadId } = yield* home.enable({ modelSelection });
+      const observed = yield* home.updateWatches(threadId, (settings) => ({
+        ...settings,
+        watchAll: true,
+        watches: [{ environmentId, threadId: ThreadId.make("requested"), reason: "requested" }],
+      }));
+      const routine = { ...event("job", "completed"), runId: RunId.make("r") };
+      const requested = { ...event("requested", "completed"), runId: RunId.make("r") };
+      const report = { events: [routine, requested, requested] };
+      yield* Effect.all([home.report(report), home.report(report)], { concurrency: "unbounded" });
+      yield* home.startFresh();
+      yield* home.report({ events: [requested] });
+      const late = { ...requested, runId: RunId.make("late") };
+      yield* home.report({ observed, events: [late] });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.text.match(/Thread requested/g)).toHaveLength(1);
+      expect(sent[0]?.text).not.toContain("Thread job");
+      const sql = yield* SqlClient.SqlClient;
+      expect(yield* sql`SELECT id FROM home_activity`).toHaveLength(3);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect("returns the latest answer when a send references an older request", () =>
+  Effect.sync(() => {
+    const requester = { environmentId, threadId: ThreadId.make("home:current") };
+    const send = (replyToMessageId?: string) =>
+      requestResults({
+        sourceRunId: RunId.make("current-run"),
+        text: "Final answer B",
+        messages: [{ id: MessageId.make("B"), coordination: { kind: "request", requester } }],
+        toolItems: [
+          {
+            type: "dynamic_tool",
+            status: "completed",
+            ordinal: 9,
+            toolName: "mcp__t3-code__t3_thread_send",
+            input: { ...requester, replyToMessageId },
+          },
+        ],
+      });
+
+    expect(send()).toHaveLength(1);
+    expect(send("B")).toHaveLength(0);
+    expect(send("A")).toHaveLength(1);
+  }),
+);
+it.effect("deduplicates each approval when rediscovered in a different group", () => {
+  const { layer, sent } = makeHome();
+  return Effect.gen(function* () {
+    const home = yield* HomeService.HomeService;
+    const { threadId } = yield* home.enable({ modelSelection });
+    yield* home.updateWatches(threadId, (h) => ({ ...h, watchAll: true }));
+    const approvals = (...keys: string[]) =>
+      home.report({ events: [{ ...event("task", "approval"), attentionKeys: keys }] });
+    yield* approvals("approval:a", "approval:b");
+    yield* approvals("approval:a", "approval:b");
+    yield* approvals("approval:b");
+
+    expect(sent).toHaveLength(1);
+  }).pipe(Effect.provide(layer));
+});
+it.effect("commits the batch before sending even when retries regroup events", () => {
+  const { layer, sent } = makeHome();
+  return Effect.gen(function* () {
+    const home = yield* HomeService.HomeService;
+    const { threadId } = yield* home.enable({ modelSelection });
+    yield* home.updateWatches(threadId, (h) => ({ ...h, watchAll: true }));
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TRIGGER break_save BEFORE INSERT ON home_activity BEGIN SELECT RAISE(ABORT, 'disk fault'); END`;
+    const a = { ...event("task", "failed"), attentionKeys: ["failed:a"] },
+      b = { ...event("task2", "approval"), attentionKeys: ["approval:b"] };
+    const first = yield* Effect.exit(home.report({ events: [a, b] }));
+    expect(first._tag).toBe("Failure");
+    expect(sent).toHaveLength(0);
+    yield* sql`DROP TRIGGER break_save`;
+    yield* home.report({ events: [a] });
+    yield* home.report({ events: [a, b] });
+
+    expect(sent.filter((s) => s.text.includes("Failed"))).toHaveLength(1);
+  }).pipe(Effect.provide(layer));
+});
+it.effect("leaves a failed request to its correlated reply", () => {
+  const { layer, sent } = makeHome({ answering: [RunId.make("r")] });
+  return Effect.gen(function* () {
+    const home = yield* HomeService.HomeService;
+    const { threadId } = yield* home.enable({ modelSelection });
+    yield* home.updateWatches(threadId, (h) => ({
+      ...h,
+      watches: [
+        {
+          environmentId: EnvironmentId.make("peer"),
+          threadId: ThreadId.make("task"),
+          reason: "requested",
+        },
+      ],
+    }));
+    const e = {
+      ...event("task", "completed"),
+      environmentId: EnvironmentId.make("peer"),
+      runId: RunId.make("r"),
+    };
+    yield* home.report({ events: [e] });
+    expect(sent).toHaveLength(0);
+    yield* home.report({
+      events: [{ ...e, kind: "failed", runId: undefined, attentionKeys: ["failed:r"] }],
+    });
+
+    expect(sent).toHaveLength(0);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect(
+  "retries a committed batch with the original command and body after a lost acknowledgement",
+  () => {
+    const { layer, sent } = makeHome();
+    return Effect.gen(function* () {
+      const home = yield* HomeService.HomeService;
+      const { threadId } = yield* home.enable({ modelSelection });
+      yield* home.updateWatches(threadId, (h) => ({ ...h, watchAll: true }));
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TRIGGER lose_ack BEFORE DELETE ON home_pending BEGIN SELECT RAISE(ABORT, 'disk fault'); END`;
+      const a = { ...event("task", "failed"), attentionKeys: ["failed:a"] },
+        b = { ...event("task2", "approval"), attentionKeys: ["approval:b"] };
+      expect((yield* Effect.exit(home.report({ events: [a, b] })))._tag).toBe("Failure");
+      yield* sql`DROP TRIGGER lose_ack`;
+      yield* home.report({ events: [b] });
+      yield* home.report({ events: [a, b] });
+      expect(sent).toHaveLength(2);
+      expect(sent[0]).toEqual(sent[1]);
+      expect(yield* sql`SELECT * FROM home_pending`).toHaveLength(0);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect(
+  "scopes, pages and expires Home activity without reading the body until requested",
+  () => {
+    const { layer, sent } = makeHome();
+    return Effect.gen(function* () {
+      const home = yield* HomeService.HomeService;
+      const { threadId } = yield* home.enable({ modelSelection });
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<21)
+ INSERT INTO home_activity(id,home_thread_id,kind,payload_json) SELECT i,${threadId},'send','{"text":"private","senderThreadId":"worker"}' FROM n`;
+      yield* sql`INSERT INTO home_activity VALUES('old',${threadId},'send','{}',datetime('now','-31 days')),('other','other','send','{}',CURRENT_TIMESTAMP)`;
+      const first = yield* home.activity({ threadId, action: { kind: "list" } });
+      expect(first.items).toHaveLength(20);
+      expect(first.items.every((item) => item.text === null)).toBe(true);
+      const second = yield* home.activity({
+        threadId,
+        action: { kind: "list", before: first.next! },
+      });
+      expect(second.items).toHaveLength(1);
+      expect(second.next).toBeNull();
+      const detail = yield* home.activity({
+        threadId,
+        action: { kind: "detail", id: first.items[0]!.id },
+      });
+      expect(detail.items[0]).toMatchObject({
+        text: "private",
+        threadId: "worker",
+        status: "saved",
+      });
+      expect(
+        (yield* Effect.exit(
+          home.activity({ threadId: ThreadId.make("other"), action: { kind: "clear" } }),
+        ))._tag,
+      ).toBe("Failure");
+      yield* home.activity({ threadId, action: { kind: "clear" } });
+      expect(yield* sql`SELECT id FROM home_activity`).toEqual([{ id: "other" }]);
+      expect(sent).toHaveLength(0);
+    }).pipe(Effect.provide(layer));
+  },
+);

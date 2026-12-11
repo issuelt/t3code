@@ -73,15 +73,15 @@ const page = (
   }) as unknown as OrchestratorMcpThreadReadResult;
 
 /** A completed `t3_thread_send` there to Home's thread here. */
-const sendToHome = (position: number, run: RunId, message: string) => ({
+const sendToHome = (position: number, run: RunId, message: string, replyToMessageId?: string) => ({
   position,
   type: "dynamic_tool",
   runId: run,
   text: JSON.stringify(
     {
       toolName: "mcp__t3-code__t3_thread_send",
-      input: { environmentId: hub, threadId: home, message },
-      output: { threadId: home, delivery: "started" },
+      input: { environmentId: hub, threadId: home, message, replyToMessageId },
+      output: { threadId: home, delivery: replyToMessageId ? "queued" : "recorded" },
     },
     null,
     2,
@@ -272,7 +272,18 @@ it.effect("follows a request still owed an answer again after a restart", () =>
 it.effect("answers the requests Home steered into one run there once, for the latest", () =>
   withDatabase(
     Effect.gen(function* () {
-      const { layer, deliveries, held } = yield* follower({ reply: read("Pinned to version 3.") });
+      const { layer, deliveries, held } = yield* follower({
+        reply: page([
+          sendToHome(1, runId, "Answered only the first request.", requestMessageId),
+          { position: 2, type: "assistant_message", runId, text: "Pinned to version 3." },
+          {
+            position: 3,
+            type: "assistant_message",
+            runId: RunId.make("run-2"),
+            text: "Later reply.",
+          },
+        ]),
+      });
       yield* Effect.gen(function* () {
         const requests = yield* HomeRemoteRequests.HomeRemoteRequests;
         yield* requests.track(request);
@@ -344,15 +355,15 @@ it.effect("reads back to the reply of a run the thread there has since gone past
   ),
 );
 
-it.effect("does not answer again a request whose run there ended by sending Home its answer", () =>
+it.effect("a recorded send does not swallow the requested reply", () =>
   withDatabase(
     Effect.gen(function* () {
       const nextRun = RunId.make("run-2");
       const { layer, deliveries, held } = yield* follower({
         reply: page([
           { position: 0, type: "user_message", runId, text: "Which dependency is pinned?" },
-          sendToHome(1, runId, "Pinned to version 3."),
-          { position: 2, type: "assistant_message", runId, text: "Sent Home the answer." },
+          sendToHome(1, runId, "Checking the version."),
+          { position: 2, type: "assistant_message", runId, text: "Pinned to version 3." },
           { position: 3, type: "user_message", runId: nextRun, text: "Upgrade it." },
           // A report mid-job is not the answer: the run went on working after it.
           sendToHome(4, nextRun, "Upgrading now."),
@@ -364,6 +375,9 @@ it.effect("does not answer again a request whose run there ended by sending Home
         const requests = yield* HomeRemoteRequests.HomeRemoteRequests;
         yield* requests.track(request);
         yield* Deferred.succeed(yield* Queue.take(held), waited({}));
+        expect(yield* Queue.take(deliveries)).toMatchObject({
+          input: { requestMessageId, text: "Pinned to version 3." },
+        });
         yield* requests.track({
           ...request,
           messageId: MessageId.make("message-2"),
@@ -373,12 +387,43 @@ it.effect("does not answer again a request whose run there ended by sending Home
         expect(yield* Queue.take(deliveries)).toMatchObject({
           input: { requestMessageId: "home-request:studio:message-2", text: "Upgraded to 4." },
         });
-        // The run's own send answered the first request, so a restart does not follow it again.
+        // The follower delivered the first reply, so a restart does not follow it again.
         const sql = yield* SqlClient.SqlClient;
         expect(
           yield* sql`SELECT answered FROM home_remote_requests
             WHERE request_message_id = ${requestMessageId}`,
         ).toEqual([{ answered: 1 }]);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  ),
+);
+
+it.effect("a stale linked reply id must not close an unrelated request", () =>
+  withDatabase(
+    Effect.gen(function* () {
+      const stale = sendToHome(1, runId, "answer to earlier request", "home-request:studio:older");
+      const { layer, deliveries, held } = yield* follower({
+        reply: page([
+          stale,
+          { position: 2, type: "assistant_message", runId, text: "Final answer B" },
+          { position: 3, type: "assistant_message", runId: RunId.make("next"), text: "sentinel" },
+        ]),
+      });
+      yield* Effect.gen(function* () {
+        const requests = yield* HomeRemoteRequests.HomeRemoteRequests;
+        yield* requests.track(request);
+        const first = yield* Queue.take(held);
+        yield* requests.track({
+          ...request,
+          messageId: MessageId.make("second"),
+          runId: RunId.make("next"),
+        });
+        const second = yield* Queue.take(held);
+        yield* Deferred.succeed(first, waited({}));
+        yield* Deferred.succeed(second, waited({ runId: RunId.make("next") }));
+        const result = yield* Queue.take(deliveries);
+
+        expect(result.input).toMatchObject({ text: "Final answer B" });
       }).pipe(Effect.provide(layer), Effect.scoped);
     }),
   ),

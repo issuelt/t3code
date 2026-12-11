@@ -453,6 +453,12 @@ const make = Effect.gen(function* () {
             actor,
           )
           .pipe(Effect.mapError(threadManagementFailure));
+        if (result.delivery === "recorded")
+          return {
+            threadId: input.threadId,
+            messageId: result.message.id,
+            delivery: result.delivery,
+          };
         return {
           threadId: input.threadId,
           messageId: result.message.id,
@@ -461,7 +467,7 @@ const make = Effect.gen(function* () {
           delivery: result.delivery,
         };
       }
-      // Home acts for the user: a report to it is delivered, not a request awaiting its answer.
+      // Ordinary Home sends are activity and never expect a reply.
       const requester =
         shell.lineage.relationshipToParent === "subagent" ||
         actor.threadId === input.threadId ||
@@ -488,6 +494,9 @@ const make = Effect.gen(function* () {
           commandId: id,
           threadId: input.threadId,
           ...(local ? { senderThreadId: actor.threadId } : { linkedSender: linkedSender(actor) }),
+          ...(input.homeSignal === undefined
+            ? {}
+            : { homeSignal: { ...input.homeSignal, environmentId: actor.environmentId } }),
           ...(requester === undefined || !local
             ? {}
             : {
@@ -504,6 +513,8 @@ const make = Effect.gen(function* () {
           creationSource: "mcp",
         })
         .pipe(Effect.mapError(threadManagementFailure));
+      if (result.delivery === "recorded")
+        return { threadId: result.message.threadId, messageId, delivery: result.delivery };
       return {
         threadId: input.threadId,
         messageId,

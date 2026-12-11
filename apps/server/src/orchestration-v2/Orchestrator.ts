@@ -92,6 +92,7 @@ import {
   ThreadLinkedPullRequest,
   ThreadId,
   isHomeLaunchedThreadId,
+  isHomeThreadId,
   TurnItemId,
   TrimmedNonEmptyString,
   managedRuntimeModeCeilingMessage,
@@ -8081,6 +8082,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
+    if (
+      isHomeThreadId(command.threadId) &&
+      command.createdBy === "agent" &&
+      command.scheduledTaskId === undefined
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Agent sends to Home must be recorded through thread management.",
+      });
+    }
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,

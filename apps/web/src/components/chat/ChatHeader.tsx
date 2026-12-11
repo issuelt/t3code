@@ -28,6 +28,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
+import { HomeActivity } from "./HomeActivity";
 import { Badge } from "../ui/badge";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { toastManager } from "../ui/toast";
@@ -450,6 +451,12 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {isActiveHome && canOperateThread ? (
+        <HomeActivity
+          key={JSON.stringify([activeThreadRef.environmentId, activeThreadRef.threadId])}
+          threadRef={activeThreadRef}
+        />
+      ) : null}
       {isServerThread && !isActiveHome ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );

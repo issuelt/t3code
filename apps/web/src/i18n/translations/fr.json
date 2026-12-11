@@ -23569,5 +23569,20 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
+  "609195eede9271fb": "Message de l'agent",
+  "a400c4040bb2a105": "Approbation",
+  "cd510d9826cff631": "Question",
+  "e2409a74e480d0c1": "Bloqué",
+  "e6a26e148e451b3e": "Décision",
+  "8bcb2174415df170": "Résultat",
+  "6a0f1dd9b391cec8": "Enregistré uniquement",
+  "0ef255f0245cb251": "Envoyé à Home",
+  "051acc34eaf9d1df": "Activité",
+  "7927d1e839100651": "Activité de Home",
+  "45a9d8aa09897ad1": "Conservation pendant 30 jours. La consultation de l'activité ne l'envoie pas à Home.",
+  "5cd89cfd9ef6a613": "Chargement...",
+  "f3333adac230f15c": "Impossible de charger l'activité.",
+  "f93d3102e1acf283": "Supprimer toute l'activité",
+  "212d5ef426cb4fdd": "Effacer l'activité"
 }

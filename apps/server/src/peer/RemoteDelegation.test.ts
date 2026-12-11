@@ -2799,3 +2799,90 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect("keeps linked Home progress quiet and delivers a decision once over the peer link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const peer = yield* serveBox(thread);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, peer, "full-access");
+      yield* seedParent(a);
+      const threadId = ThreadId.make("home:linked");
+      yield* a.orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("command:create:home"),
+        threadId,
+        projectId: boxProject,
+        title: "Home",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* Ref.set(thread.real, a.threads);
+      const send = (decision: boolean) =>
+        a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId,
+          clientRequestId: decision ? "decision" : "activity",
+          message: decision ? "Choose the target" : "Work in progress",
+          ...(decision ? { homeSignal: { kind: "decision", runId: parentRunId } } : {}),
+        });
+      yield* a.threads.sendToThread({
+        threadId: parentThreadId,
+        projectId: ProjectId.make("project:laptop"),
+        messageId: MessageId.make("user-followup"),
+        commandId: CommandId.make("user-followup"),
+        text: "I am following this here.",
+        mode: "auto",
+        createdBy: "user",
+        creationSource: "web",
+        attachments: [],
+      });
+      const direct = yield* a.call("t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId,
+        clientRequestId: "direct",
+        message: "The user is already here",
+        homeSignal: { kind: "result", runId: parentRunId },
+      });
+      expect(direct.structuredContent).toMatchObject({ delivery: "recorded" });
+      const saved = yield* send(false);
+      expect(saved.isError, JSON.stringify(saved.content)).toBe(false);
+      expect(saved.structuredContent).toMatchObject({ delivery: "recorded" });
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).runs).toHaveLength(0);
+      for (const result of yield* Effect.all([send(true), send(true)], {
+        concurrency: "unbounded",
+      })) {
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      }
+      const projection = yield* a.orchestrator.getThreadProjection(threadId);
+      expect(projection.runs).toHaveLength(1);
+      expect(projection.messages.map((m) => m.text)).toEqual([
+        expect.stringContaining("Choose the target"),
+      ]);
+      const blocker = yield* a.call("t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId,
+        clientRequestId: "blocker",
+        message: "Waiting for a required review",
+        homeSignal: { kind: "blocker", runId: parentRunId },
+      });
+      expect(blocker.isError, JSON.stringify(blocker.content)).toBe(false);
+      expect(
+        (yield* a.orchestrator.getThreadProjection(threadId)).messages.map((m) => m.text),
+      ).toEqual([
+        expect.stringContaining("Choose the target"),
+        expect.stringContaining("Waiting for a required review"),
+      ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

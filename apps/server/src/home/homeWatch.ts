@@ -33,6 +33,7 @@ export const HomeWatchEvent = Schema.Struct({
   title: Schema.String.check(Schema.isMaxLength(300)),
   kind: HomeWatchEventKind,
   runId: Schema.optional(RunId),
+  attentionKeys: Schema.optional(Schema.Array(Schema.String)),
   /**
    * When the completed run started, not when it was queued. Home skips the completion if the
    * thread messaged Home since then, because a send made while the run waited in the queue
@@ -55,7 +56,7 @@ export interface WatchedThreadView {
   readonly completed: {
     readonly runId: RunId;
     readonly startedAt?: string;
-    readonly startedByUser: boolean;
+    readonly userParticipated: boolean;
   } | null;
   readonly ended: boolean;
 }
@@ -155,6 +156,13 @@ const ownRequests = (request: PendingRequest | null) =>
       ? { approvals: [], questions: [request.id] }
       : { approvals: [request.id], questions: [] };
 
+export const userParticipated = (shell: OrchestrationV2ThreadShell) =>
+  shell.latestRunStartedByUser === true ||
+  (shell.latestRunStartedAt != null &&
+    shell.latestUserAuthoredMessageAt != null &&
+    DateTime.toEpochMillis(shell.latestUserAuthoredMessageAt) >=
+      DateTime.toEpochMillis(shell.latestRunStartedAt));
+
 /** Views of this server's listed threads from its shells, subagents and side chats rolled up. */
 export function shellViews(shells: ReadonlyArray<OrchestrationV2ThreadShell>) {
   const threads = shells.map((shell) => ({
@@ -190,7 +198,7 @@ export function shellViews(shells: ReadonlyArray<OrchestrationV2ThreadShell>) {
                 ...(shell.latestRunStartedAt == null
                   ? {}
                   : { startedAt: DateTime.formatIso(shell.latestRunStartedAt) }),
-                startedByUser: shell.latestRunStartedByUser === true,
+                userParticipated: userParticipated(shell),
               }
             : null,
         ended: shell.archivedAt !== null || shell.settledOverride === "settled",
@@ -245,7 +253,8 @@ export function listViews(
             ? {
                 runId: item.latestRunId,
                 ...(item.latestRunStartedAt == null ? {} : { startedAt: item.latestRunStartedAt }),
-                startedByUser: item.latestRunStartedByUser === true,
+                userParticipated:
+                  item.latestRunStartedByUser === true || item.latestRunUserParticipated === true,
               }
             : null,
         ended: item.settled,
@@ -291,7 +300,11 @@ export function diffWatchedThreads(input: {
     const key = homeWatchKey(input.environmentId, view.threadId);
     const fresh = watch?.reason === "launched" && !input.knownWatchKeys.has(key);
     const seen = input.previous.get(view.threadId);
-    const prior = fresh && seen?.launchSeen !== true ? UNSEEN : seen;
+    const prior =
+      fresh && seen?.launchSeen !== true
+        ? UNSEEN
+        : (seen ??
+          (watch?.reason === "requested" && input.knownWatchKeys.has(key) ? UNSEEN : undefined));
     const attention = view.attention === null ? null : attentionKeys(view.attention);
     const state: WatchedThreadState = {
       threadId: view.threadId,
@@ -318,12 +331,16 @@ export function diffWatchedThreads(input: {
       attention !== null &&
       attention.some((request) => !prior.attention?.includes(request))
     ) {
-      events.push({ ...eventBase(state), kind: view.attention.kind });
+      events.push({
+        ...eventBase(state),
+        kind: view.attention.kind,
+        ...(view.attention.kind === "failed" ? { runId: RunId.make(view.attention.keys[0]!) } : {}),
+        attentionKeys: attention.filter((key) => !prior.attention?.includes(key)).toSorted(),
+      });
     } else if (
       view.completed !== null &&
       view.completed.runId !== prior.completion &&
-      // The user already watched a run they started; a run they only steered is still news to Home.
-      !view.completed.startedByUser
+      !view.completed.userParticipated
     ) {
       events.push({
         ...eventBase(state),

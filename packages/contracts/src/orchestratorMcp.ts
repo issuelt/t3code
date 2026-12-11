@@ -485,6 +485,7 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   latestRunStartedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   /** The user typed the message that started the latest run. Absent from linked environments that predate it. */
   latestRunStartedByUser: Schema.optional(Schema.Boolean),
+  latestRunUserParticipated: Schema.optional(Schema.Boolean),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   runtimeMode: RuntimeMode,
@@ -646,7 +647,18 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
+export const HomeSignal = Schema.Struct({
+  kind: Schema.Literals(["result", "blocker", "decision"]),
+  runId: RunId,
+});
+export type HomeSignal = typeof HomeSignal.Type;
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
+  homeSignal: Schema.optional(
+    HomeSignal.annotate({
+      description:
+        "Only for Home. Identify your source run and a requested final result, a blocker or a decision that needs the user. Omit for progress and routine completions. Use replyToMessageId alone to answer a request.",
+    }),
+  ),
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,
@@ -673,17 +685,25 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 
-export const OrchestratorMcpThreadSendResult = Schema.Struct({
+export const HomeActivityReceipt = Schema.Struct({
   threadId: ThreadId,
-  link: Schema.optional(Schema.String),
   messageId: MessageId,
-  runId: RunId,
-  taskId: Schema.optional(NodeId),
-  status: OrchestrationV2RunStatus,
-  delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
-  /** With `steered`: whether the provider has read the message yet. */
-  read: Schema.optional(Schema.Boolean),
+  delivery: Schema.Literal("recorded"),
 });
+export const OrchestratorMcpThreadSendResult = Schema.Union([
+  HomeActivityReceipt,
+  Schema.Struct({
+    threadId: ThreadId,
+    link: Schema.optional(Schema.String),
+    messageId: MessageId,
+    runId: RunId,
+    taskId: Schema.optional(NodeId),
+    status: OrchestrationV2RunStatus,
+    delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+    /** With `steered`: whether the provider has read the message yet. */
+    read: Schema.optional(Schema.Boolean),
+  }),
+]);
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 
 export const OrchestratorMcpThreadWaitInput = Schema.Struct({

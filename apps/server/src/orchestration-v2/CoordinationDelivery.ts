@@ -1,4 +1,5 @@
 import {
+  isHomeThreadId,
   type MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -68,7 +69,11 @@ function finalSendTarget(toolItems: ReadonlyArray<ToolItem>) {
     return undefined;
   }
   if (typeof last.input !== "object" || last.input === null) return undefined;
-  return last.input as { readonly threadId?: unknown; readonly environmentId?: unknown };
+  return last.input as {
+    readonly threadId?: unknown;
+    readonly environmentId?: unknown;
+    readonly replyToMessageId?: unknown;
+  };
 }
 
 /**
@@ -79,11 +84,15 @@ function finalSendTarget(toolItems: ReadonlyArray<ToolItem>) {
 export function answeredBySend(
   toolItems: ReadonlyArray<ToolItem>,
   requester: { readonly environmentId: string; readonly threadId: string },
+  requestMessageId: MessageId,
 ) {
   const target = finalSendTarget(toolItems);
   return (
     target !== undefined &&
     target.threadId === requester.threadId &&
+    (target.replyToMessageId === undefined
+      ? !isHomeThreadId(requester.threadId)
+      : target.replyToMessageId === requestMessageId) &&
     (target.environmentId === undefined || target.environmentId === requester.environmentId)
   );
 }
@@ -119,7 +128,10 @@ export function requestResults(input: {
     });
   }
   return [...latestByRequester.values()]
-    .filter(({ requester }) => !answeredBySend(input.toolItems, requester))
+    .filter(
+      ({ requester, requestMessageId }) =>
+        !answeredBySend(input.toolItems, requester, requestMessageId),
+    )
     .map(({ requester, requestMessageId }) => ({
       requester,
       requestMessageId,

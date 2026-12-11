@@ -398,6 +398,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
           },
         },
       });
+      if (request.delivery === "recorded") return yield* Effect.die("Expected a run.");
       yield* orchestrator.resumeQueuedRuns;
       const commandId = CommandId.make("stop-coordination");
       yield* threads.interruptThread({ projectId, threadId: source, commandId });
@@ -457,6 +458,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
           },
         },
       });
+      if (request.delivery === "recorded") return yield* Effect.die("Expected a run.");
       yield* orchestrator.resumeQueuedRuns;
       yield* threads.interruptThread({
         projectId,
@@ -544,6 +546,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
           createdBy: "user",
           creationSource: "web",
         });
+        if (job.delivery === "recorded") return yield* Effect.die("Expected a run.");
         yield* (yield* ThreadManagement.ThreadManagementService).registerCoordinationRequest({
           requesterThreadId: requester,
           responder: { environmentId, threadId: source },

@@ -254,6 +254,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.providerLoginCancel]: AuthProvidersManageScope,
   [WS_METHODS.homeEnable]: AuthOrchestrationOperateScope,
   [WS_METHODS.homeDisable]: AuthOrchestrationOperateScope,
+  [WS_METHODS.homeActivity]: AuthOrchestrationOperateScope,
   [WS_METHODS.homeStartFresh]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
   [WS_METHODS.subscribePreviewEvents]: AuthOrchestrationReadScope,

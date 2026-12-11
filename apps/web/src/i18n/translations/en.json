@@ -23162,5 +23162,20 @@
   "8a7fde7c3ead39fc": "Review guide ready",
   "6d7f7e9d1c304fbf": "Review guide failed",
   "3c0251c48f1b09b1": "Open guide",
-  "f105ebba00bd4f07": "Could not start a review guide"
+  "f105ebba00bd4f07": "Could not start a review guide",
+  "609195eede9271fb": "Agent message",
+  "a400c4040bb2a105": "Approval",
+  "cd510d9826cff631": "Question",
+  "e2409a74e480d0c1": "Blocked",
+  "e6a26e148e451b3e": "Decision",
+  "8bcb2174415df170": "Result",
+  "6a0f1dd9b391cec8": "Saved only",
+  "0ef255f0245cb251": "Sent to Home",
+  "051acc34eaf9d1df": "Activity",
+  "7927d1e839100651": "Home activity",
+  "45a9d8aa09897ad1": "Kept for 30 days. Reading activity does not send it to Home.",
+  "5cd89cfd9ef6a613": "Loading...",
+  "f3333adac230f15c": "Could not load activity.",
+  "f93d3102e1acf283": "Delete all activity",
+  "212d5ef426cb4fdd": "Clear activity"
 }

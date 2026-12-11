@@ -1,3 +1,4 @@
+import { userParticipated } from "../home/homeWatch.ts";
 import {
   CommandId,
   type ServerSettings as ServerSettingsValue,
@@ -1186,6 +1187,7 @@ export function listItemFromShell(
     latestRunStartedAt:
       shell.latestRunStartedAt == null ? null : DateTime.formatIso(shell.latestRunStartedAt),
     latestRunStartedByUser: shell.latestRunStartedByUser === true,
+    latestRunUserParticipated: userParticipated(shell),
     providerInstanceId: shell.modelSelection.instanceId,
     model: shell.modelSelection.model,
     runtimeMode: shell.runtimeMode,
@@ -4212,7 +4214,12 @@ const make = Effect.gen(function* () {
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       yield* assertSendableThread(target.thread, parent?.thread.id);
 
-      // Home acts for the user: a report to it is delivered, not a request awaiting its answer.
+      const ownerSend =
+        isHomeThreadId(input.threadId) &&
+        parent === undefined &&
+        scope.client?.ownerThreadSend === true &&
+        !scope.client.linked;
+      // Ordinary Home sends are activity and never expect a reply.
       const requester =
         parent !== undefined &&
         parent.thread.id !== input.threadId &&
@@ -4240,6 +4247,12 @@ const make = Effect.gen(function* () {
             { environmentId: scope.environmentId, threadId: parent.thread.id },
           )
           .pipe(Effect.mapError(threadManagementFailure));
+        if (result.delivery === "recorded")
+          return {
+            threadId: input.threadId,
+            messageId: result.message.id,
+            delivery: result.delivery,
+          };
         return {
           threadId: input.threadId,
           link: threadLinkFor(scope, input.threadId),
@@ -4281,7 +4294,15 @@ const make = Effect.gen(function* () {
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-          createdBy: "agent",
+          ...(input.homeSignal === undefined
+            ? {}
+            : {
+                homeSignal: {
+                  ...input.homeSignal,
+                  environmentId: scope.client?.senderThread?.environmentId ?? scope.environmentId,
+                },
+              }),
+          createdBy: ownerSend ? "user" : "agent",
           creationSource: "mcp",
         })
         .pipe(
@@ -4297,10 +4318,13 @@ const make = Effect.gen(function* () {
                   ),
           ),
         );
+      if (result.delivery === "recorded")
+        return { threadId: result.message.threadId, messageId, delivery: result.delivery };
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
-        messageId,
+        messageId:
+          input.homeSignal && isHomeThreadId(input.threadId) ? result.message.id : messageId,
         runId: result.run.id,
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,

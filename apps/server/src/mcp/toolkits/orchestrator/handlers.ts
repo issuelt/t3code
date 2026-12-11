@@ -260,6 +260,7 @@ const handlers = {
     (input, environmentId, sent) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (sent.delivery === "recorded") return sent;
         // Home's request there answers back here: the other side cannot reach this one.
         if (scope.thread !== undefined && (yield* callerIsHome())) {
           if (input.replyToMessageId === undefined && !isHomeThreadId(input.threadId)) {

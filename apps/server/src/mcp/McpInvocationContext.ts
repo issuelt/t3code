@@ -38,6 +38,7 @@ export interface McpThreadCaller {
 }
 
 export interface McpClientCaller {
+  readonly ownerThreadSend?: boolean;
   readonly sessionId: string;
   readonly label: string;
   readonly access: AuthMcpClientAccess;

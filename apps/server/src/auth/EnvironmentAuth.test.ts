@@ -421,6 +421,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
+    it.effect("only the local owner send session carries human attribution", () =>
+      Effect.gen(function* () {
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        for (const [peerLink, ownerThreadSend] of [
+          [true, true],
+          [false, false],
+          [false, true],
+        ] as const) {
+          const { token } = yield* auth.issueMcpClientSession({
+            label: "Owner CLI",
+            access: "auto",
+            peerLink,
+            ownerThreadSend,
+            client: requestMetadata,
+          });
+          const client = yield* auth.authenticateMcpClient(makeBearerRequest(token));
+          expect(client.ownerThreadSend === true).toBe(ownerThreadSend && !peerLink);
+        }
+      }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "127.0.0.1" }))),
+    );
+
     it.effect("renews a peer link's session while it is used, and no other MCP client's", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
