@@ -1,7 +1,9 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -52,6 +54,7 @@ const USAGE_OUTPUT = {
   },
 };
 
+const ACCOUNT_FINGERPRINT = "6d65c151f9a9f4c3c3180e9fc7c82800132eef4d0dbd10bf6b2de7efb4165753";
 const USER_HOME = "/t3-test-user-home";
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -89,18 +92,20 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
 
 // The fake agy is a POSIX shell script.
 describe("Antigravity usage limits", () => {
-  it.layer(NodeServices.layer)((it) => {
+  it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))((it) => {
     it.effect("reads `agy usage --json` with the instance's sign-in", () =>
       Effect.gen(function* () {
         if (yield* HostProcess.isWindows) return;
         const limits = yield* probeWith({
           script: [
-            `[ "$1 $2" = "usage --json" ] || exit 9`,
             `[ "$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")" = instance-token ] || exit 8`,
+            `if [ "$1 $2" = "login --status" ]; then echo 'Signed in as Test@Example.com (Google OAuth).'; exit 0; fi`,
+            `[ "$1 $2" = "usage --json" ] || exit 9`,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
         });
         expect(limits.unavailable).toBeUndefined();
+        expect(limits.credentialFingerprint).toBe(ACCOUNT_FINGERPRINT);
         expect(limits.windows).toEqual([
           {
             id: "gemini-5h",
@@ -136,10 +141,12 @@ describe("Antigravity usage limits", () => {
           signedIn: false,
           script: [
             `[ "$HOME" = ${USER_HOME} ] || { echo 'Error: Please sign in to view account usage.' >&2; exit 1; }`,
+            `if [ "$1 $2" = "login --status" ]; then echo 'Signed in as test@example.com (Google OAuth).'; exit 0; fi`,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
         });
         expect(limits.unavailable).toBeUndefined();
+        expect(limits.credentialFingerprint).toBe(ACCOUNT_FINGERPRINT);
         expect(limits.windows).toHaveLength(3);
       }).pipe(Effect.scoped),
     );
@@ -180,6 +187,7 @@ describe("Antigravity usage limits", () => {
         const limits = yield* probeWith({
           script: `printf '%s' ${shellQuote(JSON.stringify(payload))}`,
         });
+        expect(limits.credentialFingerprint).toBeUndefined();
         expect(limits.windows.map((window) => [window.id, window.label])).toEqual([
           ["gemini-5h", "Gemini Models · 5-hour"],
           ["gemini-weekly", "Gemini Models · Weekly"],

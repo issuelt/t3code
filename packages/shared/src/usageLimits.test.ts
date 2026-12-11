@@ -216,6 +216,38 @@ describe("pools", () => {
   };
   const laptop = { entry: { target: { label: "Laptop" } } };
 
+  it("shows one Antigravity account and its full refills across three environments", () => {
+    const native = provider({
+      driver: ProviderDriverKind.make("antigravity"),
+      instanceId: ProviderInstanceId.make("antigravity"),
+      usageLimits: {
+        checkedAt,
+        credentialFingerprint: "same-google-account",
+        windows: [
+          { ...window, id: "gemini-5h", usedPercent: 27 },
+          { ...weekly, id: "gemini-weekly", usedPercent: 97 },
+        ],
+      },
+    });
+    const accounts = collectLimitAccounts(
+      new Map(
+        ["Laptop", "Desktop", "Server"].map((label) => [
+          EnvironmentId.make(label),
+          { entry: { target: { label } }, serverConfig: { providers: [native] } },
+        ]),
+      ),
+    );
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]?.environments).toHaveLength(3);
+    const [pool] = collectLimitPools(accounts, now);
+    expect(
+      pool?.windows.map(({ id, resets }) => [id, resets.map((r) => r.restoresPercent)]),
+    ).toEqual([
+      ["gemini-5h", [27]],
+      ["gemini-weekly", [97]],
+    ]);
+  });
+
   it("merges one account reported natively on two environments and by a hub into one entry", () => {
     const native = provider({
       driver: claude,

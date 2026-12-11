@@ -8,6 +8,8 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { sortUsageWindows } from "@t3tools/shared/usageLimits";
+import * as Digest from "effect/crypto/Digest";
+import * as Hex from "effect/encoding/Hex";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -18,7 +20,7 @@ import type * as Scope from "effect/Scope";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import {
   clampPercent,
   makeUnavailableUsageLimits,
@@ -124,6 +126,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     Scope.Scope
   >;
 }) {
+  const digest = yield* Digest.Digest;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -182,28 +185,51 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       hasToken ? usageHome : undefined,
       caBundlePath,
     );
-    const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
-      env,
+    const run = Effect.fnUntraced(function* (args: string[], maxStdoutBytes: number) {
+      const resolved = yield* resolveSpawnCommand(executable.executablePath, args, { env });
+      return yield* spawnAndCollect(
+        executable.executablePath,
+        ChildProcess.make(resolved.command, resolved.args, {
+          cwd: usageHome,
+          env,
+          extendEnv: false,
+          shell: resolved.shell,
+          stdin: "ignore",
+        }),
+        { maxStdoutBytes },
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
     });
-    const child = yield* spawner.spawn(
-      ChildProcess.make(resolved.command, resolved.args, {
-        cwd: usageHome,
-        env,
-        extendEnv: false,
-        shell: resolved.shell,
-        stdin: "ignore",
-      }),
-    );
-    const [stdout, stderr, exitCode] = yield* Effect.all(
+    const [usage, status] = yield* Effect.all(
       [
-        collectUint8StreamText({ stream: child.stdout, maxBytes: 256 * 1024 }),
-        collectUint8StreamText({ stream: child.stderr, maxBytes: 16 * 1024 }),
-        child.exitCode,
+        run(["usage", "--json"], 256 * 1024),
+        input.authMethod === "oauth-personal"
+          ? run(["login", "--status"], 4096).pipe(
+              Effect.timeout("3 seconds"),
+              Effect.orElseSucceed(() => undefined),
+            )
+          : Effect.undefined,
       ],
       { concurrency: "unbounded" },
     );
-    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
-    if (/please sign in/i.test(stderr.text)) {
+    if (usage.code === 0) {
+      const limits = antigravityUsageOutputToLimits(usage.stdout, checkedAt);
+      const email =
+        status?.code === 0
+          ? /^Signed in as ([^\s@()]+@[^\s@()]+) \(Google OAuth\)\.$/u.exec(
+              status.stdout.trim(),
+            )?.[1]
+          : undefined;
+      if (!email || limits.unavailable) return limits;
+      return yield* digest
+        .digest(Digest.sha256, new TextEncoder().encode(`antigravity\0${email.toLowerCase()}`))
+        .pipe(
+          Effect.match({
+            onSuccess: (bytes) => ({ ...limits, credentialFingerprint: Hex.encode(bytes) }),
+            onFailure: () => limits,
+          }),
+        );
+    }
+    if (/please sign in/i.test(usage.stderr)) {
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
@@ -211,7 +237,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       });
     }
     // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
-    if (/unexpected argument "usage"/.test(stderr.text)) {
+    if (/unexpected argument "usage"/.test(usage.stderr)) {
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
@@ -219,7 +245,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       });
     }
     return yield* Effect.logWarning("Antigravity usage read failed.", {
-      exitCode: Number(exitCode),
+      exitCode: usage.code,
     }).pipe(
       Effect.as(
         makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message: FAILED_MESSAGE }),
