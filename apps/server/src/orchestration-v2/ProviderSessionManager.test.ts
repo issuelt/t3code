@@ -834,9 +834,7 @@ function layerTest(input: {
   const layerProviderEventIngestorTest = ProviderEventIngestor.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-          getInstance: () => Effect.undefined,
-        }),
+        ProviderInstanceRegistry.layerEmpty,
         layerConfiguredEventSink,
         IdAllocator.layer,
         layerTestStores,
@@ -5586,8 +5584,7 @@ it.effect(
       const listeningThreads = yield* Ref.make<ReadonlySet<ThreadId>>(new Set());
       const probes = yield* Queue.unbounded<boolean>();
       const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
-      const portDiscoveryLayer = Layer.mock(PortScanner.PortDiscovery)({
-        trackAgent: () => () => undefined,
+      const portDiscoveryLayer = PortScanner.layerTestWith({
         hasAgentServerForThreads: (threadIds) =>
           Ref.get(listeningThreads).pipe(
             Effect.map((active) => [...threadIds].some((id) => active.has(id))),
@@ -5672,8 +5669,7 @@ it.effect(
       const listeningThreads = yield* Ref.make<ReadonlySet<ThreadId>>(new Set());
       const probes = yield* Queue.unbounded<boolean>();
       const unloads = yield* Queue.unbounded<string>();
-      const portDiscoveryLayer = Layer.mock(PortScanner.PortDiscovery)({
-        trackAgent: () => () => undefined,
+      const portDiscoveryLayer = PortScanner.layerTestWith({
         hasAgentServerForThreads: (threadIds) =>
           Ref.get(listeningThreads).pipe(
             Effect.map((active) => [...threadIds].some((id) => active.has(id))),
