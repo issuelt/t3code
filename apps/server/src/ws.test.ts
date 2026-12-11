@@ -4819,6 +4819,7 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
 const workflowTags = [
   WS_METHODS.workflowsGet,
   WS_METHODS.workflowsAnswer,
+  WS_METHODS.workflowsRetryStep,
   WS_METHODS.workflowsResume,
   WS_METHODS.workflowsCancel,
 ] as const;
@@ -5035,12 +5036,19 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
       client[WS_METHODS.workflowsAnswer]({ runId: "run-1", name: "approve", choice: "yes" }).pipe(
         Effect.flip,
       ),
+      client[WS_METHODS.workflowsRetryStep]({
+        runId: "run-1",
+        name: "fetch",
+        attempts: 1,
+        pauses: 1,
+        updatedAt: "then",
+      }).pipe(Effect.flip),
       client[WS_METHODS.workflowsResume]({ runId: "run-1" }).pipe(Effect.flip),
       client[WS_METHODS.workflowsCancel]({ runId: "run-1" }).pipe(Effect.flip),
     ]);
     assert.deepEqual(
       refused.map((error) => error._tag),
-      Array.from({ length: 3 }, () => "EnvironmentAuthorizationError"),
+      Array.from({ length: 4 }, () => "EnvironmentAuthorizationError"),
     );
     assert.deepEqual(calls, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),

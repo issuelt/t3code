@@ -270,6 +270,29 @@ const make = Effect.gen(function* () {
             );
             return { items: [], next: null };
           }
+          if (action.kind === "review") {
+            yield* sql`UPDATE home_activity SET payload_json=json_set(payload_json,'$.reviewed',1)
+              WHERE home_thread_id=${threadId} AND sequence=${action.id}
+              AND kind IN ('decision','blocker','result','completed','failed')`.pipe(
+              Effect.mapError(storageError),
+            );
+            return { items: [], next: null };
+          }
+          const catchUp =
+            action.kind === "catchUp"
+              ? sql`
+            a.command_id IS NOT NULL AND a.kind <> 'send'
+            AND json_extract(a.payload_json,'$.reviewed') IS NULL
+            AND (a.kind NOT IN ('approval','question') OR NOT EXISTS (
+              SELECT 1 FROM home_watch_cursors c
+              WHERE c.environment_id=json_extract(a.payload_json,'$.environmentId')
+              AND c.thread_id=json_extract(a.payload_json,'$.threadId')
+              AND (json_extract(c.state,'$.ended') OR NOT EXISTS (
+                SELECT 1 FROM json_each(c.state,'$.attention')
+                WHERE value=json_extract(a.payload_json,'$.attentionKeys[0]')
+              ))
+            ))`
+              : sql`1`;
           const detail = action.kind === "detail";
           const range = detail
             ? sql`a.sequence=${action.id}`
@@ -283,12 +306,14 @@ const make = Effect.gen(function* () {
         coalesce(json_extract(a.payload_json,'$.linkedSender.threadId'),json_extract(a.payload_json,'$.senderThreadId'),json_extract(a.payload_json,'$.threadId')) AS threadId,
         coalesce(json_extract(a.payload_json,'$.linkedSender.environmentId'),json_extract(a.payload_json,'$.environmentId')) AS environmentId,
         coalesce(json_extract(a.payload_json,'$.linkedSender.title'),json_extract(a.payload_json,'$.title')) AS title,
+        CASE WHEN ${detail ? 1 : 0} THEN coalesce(json_extract(a.payload_json,'$.attentionKeys[0]'),
+          json_extract(a.payload_json,'$.runId'),json_extract(a.payload_json,'$.requestMessageId'),a.id) END AS evidence,
         CASE WHEN p.command_id IS NOT NULL THEN 'pending' WHEN a.command_id IS NOT NULL THEN 'sent' ELSE 'saved' END AS status,
         CASE WHEN ${detail ? 1 : 0} THEN coalesce(json_extract(a.payload_json,'$.text'),
           json_extract(a.payload_json,'$.runId'),json_extract(a.payload_json,'$.attentionKeys[0]')) END AS text
         FROM home_activity a
         LEFT JOIN home_pending p ON p.command_id=a.command_id
-        WHERE a.home_thread_id=${threadId} AND ${range} ORDER BY a.sequence DESC LIMIT 21`.pipe(
+        WHERE a.home_thread_id=${threadId} AND ${range} AND ${catchUp} ORDER BY a.sequence DESC LIMIT 21`.pipe(
             Effect.mapError(storageError),
           );
           return { items: rows.slice(0, 20), next: rows.length > 20 ? rows[19]!.id : null };

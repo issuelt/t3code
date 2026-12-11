@@ -666,10 +666,17 @@ it.effect("uses one outcome across linked results and automatic replies in eithe
       yield* first === "signal" ? signal : reply;
       yield* first === "signal" ? reply : signal;
       const sql = yield* SqlClient.SqlClient;
-      const [activity] = yield* sql<{
-        command_id: string | null;
-      }>`SELECT command_id FROM home_activity WHERE home_thread_id=${threadId}`;
-      assert.equal(activity?.command_id, first === "signal" ? "signal-signal" : null);
+      yield* reply;
+      const activity = yield* sql<{
+        text: string;
+      }>`SELECT json_extract(payload_json,'$.text') AS text FROM home_activity WHERE home_thread_id=${threadId} AND command_id IS NOT NULL`;
+      assert.deepStrictEqual(
+        activity.map((row) => row.text),
+        [first === "signal" ? "Requested result" : "Automatic result"],
+      );
+      yield* sql`DELETE FROM home_activity WHERE home_thread_id=${threadId}`;
+      yield* reply;
+      assert.isEmpty(yield* sql`SELECT id FROM home_activity WHERE home_thread_id=${threadId}`);
       const projection = yield* threads.getThreadProjection(threadId);
       assert.lengthOf(projection.runs, 1);
       assert.lengthOf(projection.messages, 1);

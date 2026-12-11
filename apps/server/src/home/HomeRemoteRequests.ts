@@ -277,6 +277,7 @@ const make = Effect.gen(function* () {
           threadId: request.requesterThreadId,
           requestMessageId: MessageId.make(latest),
           sourceRunId: runId,
+          ...(waited.status === "failed" ? { failed: true } : {}),
           text,
         },
         { environmentId: request.environmentId, threadId: request.threadId },

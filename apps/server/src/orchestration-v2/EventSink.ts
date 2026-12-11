@@ -555,6 +555,7 @@ const layerBase: Layer.Layer<
                 request: {
                   type: "coordination.result",
                   ...result,
+                  ...(event.payload.status === "failed" ? { failed: true } : {}),
                   text:
                     event.payload.status === "failed" && isHomeThreadId(result.requester.threadId)
                       ? homeFailure({

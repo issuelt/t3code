@@ -203,6 +203,9 @@ describe("diffWatchedThreads over this server's shells", () => {
     expect(run(approval.next, shellViews([shell("a"), child]), home).events).toEqual([]);
     const question = run(first.next, shellViews([shell("a"), side]), home);
     expect(question.events).toMatchObject([{ threadId: "a", kind: "question" }]);
+    const both = run(question.next, shellViews([shell("a"), side, child]), home);
+    expect(both.next.get(ThreadId.make("a"))?.attention).toContain("question:a-side@side-question");
+    expect(run(both.next, shellViews([shell("a"), side]), home).events).toEqual([]);
   });
 
   it("skips completions the user started or steered", () => {

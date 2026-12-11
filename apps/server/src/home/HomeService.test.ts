@@ -719,6 +719,40 @@ it.effect(
 );
 
 it.effect(
+  "catch-up keeps offline evidence scoped by host and ignores answered or reviewed items",
+  () => {
+    const { layer, sent } = makeHome();
+    return Effect.gen(function* () {
+      const home = yield* HomeService.HomeService;
+      const { threadId } = yield* home.enable({ modelSelection });
+      const sql = yield* SqlClient.SqlClient;
+      const read = () => home.activity({ threadId, action: { kind: "catchUp" } });
+      for (const host of ["one", "two", "one"]) {
+        yield* sql`INSERT OR IGNORE INTO home_activity(id,home_thread_id,kind,payload_json,command_id)
+ VALUES(${host},${threadId},'approval',json_object('threadId','worker','environmentId',${host},'attentionKeys',json_array('approval:request')),'dispatch')`;
+      }
+      yield* sql`INSERT INTO home_watch_cursors VALUES('one','worker','{"attention":["approval:next"]}')`;
+      yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json,command_id)
+ VALUES('failure',${threadId},'failed','{"runId":"run-A"}','command'),('loser',${threadId},'result','{}',null)`;
+      yield* sql`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<25)
+ INSERT INTO home_activity(id,home_thread_id,kind,payload_json) SELECT i,${threadId},'send','{}' FROM n`;
+      const [failure, approval] = (yield* read()).items;
+      expect((yield* read()).items.map((i) => i.environmentId)).toEqual([null, "two"]);
+      for (const id of [approval!.id, failure!.id, failure!.id])
+        yield* home.activity({ threadId, action: { kind: "review", id } });
+      expect((yield* read()).items).toEqual([approval]);
+      expect(
+        (yield* home.activity({ threadId, action: { kind: "detail", id: failure!.id } })).items[0]
+          ?.text,
+      ).toBe("run-A");
+      yield* sql`INSERT INTO home_watch_cursors VALUES('two','worker','{"attention":null}')`;
+      expect((yield* read()).items).toEqual([]);
+      expect(sent).toHaveLength(0);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect(
   "scopes, pages and expires Home activity without reading the body until requested",
   () => {
     const { layer, sent } = makeHome();

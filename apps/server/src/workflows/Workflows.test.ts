@@ -131,6 +131,7 @@ const definitions = (
     workflow(
       "flaky",
       {
+        retrySafeSteps: ["flaky"],
         version: 1,
         payload: Schema.Struct({ id: Schema.String, settle: Schema.optional(Schema.Boolean) }),
         returns: Schema.String,
@@ -1180,9 +1181,33 @@ it.effect(
           // It says when it tries again by itself, which is after it paused.
           assert.isTrue(paused.resumesAt !== null && paused.resumesAt > paused.updatedAt);
 
-          yield* workflows.resume(runId);
+          const step = (yield* workflows.get(runId)).steps.find((step) => step.canRetry)!;
+          assert.equal(step.name, "flaky");
+          const retry = {
+            runId,
+            name: step.name,
+            attempts: step.attempts,
+            pauses: paused.pauses,
+            updatedAt: paused.updatedAt,
+          };
+          assert.equal(
+            (yield* Effect.flip(workflows.resume(runId, { ...retry, name: "before" })))._tag,
+            "WorkflowInputError",
+          );
+          const races = yield* Effect.all(
+            [
+              Effect.exit(workflows.resume(runId, retry)),
+              Effect.exit(workflows.resume(runId, retry)),
+            ],
+            { concurrency: "unbounded" },
+          );
+          assert.equal(races.filter((r) => r._tag === "Success").length, 1);
           const pausedAgain = yield* workflows.waitFor(runId, (run) => run.pauses === 2);
           assert.equal(pausedAgain.status, "paused");
+          assert.equal(
+            (yield* Effect.flip(workflows.resume(runId, retry)))._tag,
+            "WorkflowInputError",
+          );
           return runId;
         }),
       );
@@ -1191,8 +1216,16 @@ it.effect(
       yield* boot(
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
-          assert.equal((yield* workflows.get(runId)).run.status, "paused");
-          yield* workflows.resume(runId);
+          const { run, steps: pausedSteps } = yield* workflows.get(runId);
+          assert.equal(run.status, "paused");
+          const target = pausedSteps.find((step) => step.canRetry)!;
+          yield* workflows.resume(runId, {
+            runId,
+            name: target.name,
+            attempts: target.attempts,
+            pauses: run.pauses,
+            updatedAt: run.updatedAt,
+          });
           const done = yield* workflows.waitFor(runId, status("completed"));
           assert.equal(done.result, "done on attempt 1");
           assert.equal(done.pauses, 0);
@@ -1260,7 +1293,21 @@ it.effect("a signal to a paused run is kept for the resume and does not run the 
         const { runId } = yield* workflows.start("sibling", {}, { idempotencyKey: "sib" });
         yield* workflows.waitFor(runId, (run) => run.status === "waiting" && run.detail === "sib");
         yield* Deferred.succeed(latch.bad, undefined);
-        yield* workflows.waitFor(runId, status("paused"));
+        const paused = yield* workflows.waitFor(runId, status("paused"));
+        const steps = (yield* workflows.get(runId)).steps;
+        assert.isFalse(steps.some((step) => step.canRetry));
+        assert.equal(
+          (yield* Effect.flip(
+            workflows.resume(runId, {
+              runId,
+              name: "bad",
+              attempts: 1,
+              pauses: paused.pauses,
+              updatedAt: paused.updatedAt,
+            }),
+          ))._tag,
+          "WorkflowInputError",
+        );
         assert.equal(
           yield* workflows.signal({ runId, wait: "sib" }, "x", { id: "sib-x" }),
           "delivered",

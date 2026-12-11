@@ -23030,5 +23030,13 @@
   "5cd89cfd9ef6a613": "Loading...",
   "f3333adac230f15c": "Could not load activity.",
   "f93d3102e1acf283": "Delete all activity",
-  "212d5ef426cb4fdd": "Clear activity"
+  "212d5ef426cb4fdd": "Clear activity",
+  "c289f80c6683019f": "Catch up",
+  "63f99fc392fb3ffa": "All activity",
+  "989b1deb920c1f70": "Mark reviewed",
+  "8ca5e1369f390424": "More items in Workflows",
+  "496f4b9a48eba645": "Completed",
+  "1168d0b54232a485": "Failed",
+  "9552174d0c557f66": "Retry failed step",
+  "fc940214d4d774c4": "Could not retry this step."
 }

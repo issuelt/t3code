@@ -189,6 +189,14 @@ const make = Effect.gen(function* () {
               !state.attention?.some((key, i) => old.attention?.[i] !== key)
             )
               continue;
+            // Keep answers final even when a link disappears and its cursor is removed.
+            for (const key of old?.attention ?? []) {
+              if (!state.ended && state.attention?.includes(key)) continue;
+              const kind = key.split(":")[0];
+              if (kind !== "approval" && kind !== "question") continue;
+              yield* sql`UPDATE home_activity SET payload_json=json_set(payload_json,'$.reviewed',1)
+                WHERE id=json_array(${env},${id},${kind},${key})`;
+            }
             const value = yield* encodeCursor(state);
             yield* sql`INSERT OR REPLACE INTO home_watch_cursors(environment_id,thread_id,state) VALUES(${env},${id},${value})`;
           }

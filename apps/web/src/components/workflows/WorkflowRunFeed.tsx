@@ -1940,14 +1940,14 @@ function DecisionLink({
   );
 }
 
-function WorkflowQuestionCard({
+export function WorkflowQuestionCard({
   environmentId,
   question,
   onOpenThread,
 }: {
   readonly environmentId: EnvironmentId;
   readonly question: WorkflowQuestion;
-  readonly onOpenThread: (thread: WorkflowThreadTarget) => void;
+  readonly onOpenThread?: (thread: WorkflowThreadTarget) => void;
 }) {
   const gt = useGT();
   const view = readWorkflowQuestion(question);
@@ -2057,7 +2057,7 @@ function WorkflowQuestionCard({
               <T>Add a reason</T>
             </button>
           ) : null}
-          {question.thread === null || !reachable ? null : (
+          {question.thread === null || !reachable || !onOpenThread ? null : (
             <button
               type="button"
               className="cursor-pointer hover:text-foreground"

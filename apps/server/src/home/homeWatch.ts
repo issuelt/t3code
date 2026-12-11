@@ -52,6 +52,8 @@ export interface WatchedThreadView {
     readonly kind: "approval" | "question" | "failed";
     readonly keys: ReadonlyArray<string>;
   } | null;
+  /** Approvals take priority, but do not resolve an earlier question on a side chat. */
+  readonly waitingQuestions?: readonly string[];
   /** The latest run, once it completed with nothing left running for it. */
   readonly completed: {
     readonly runId: RunId;
@@ -142,6 +144,9 @@ const viewFor = (input: {
         : input.failedRunId !== null
           ? { kind: "failed", keys: [input.failedRunId] }
           : null,
+  ...(input.approvals.length && input.questions.length
+    ? { waitingQuestions: input.questions }
+    : {}),
   completed: input.completed,
   ended: input.ended,
 });
@@ -312,7 +317,15 @@ export function diffWatchedThreads(input: {
     const state: WatchedThreadState = {
       threadId: view.threadId,
       title: view.title,
-      attention,
+      attention:
+        view.waitingQuestions && attention
+          ? [
+              ...attention,
+              ...view.waitingQuestions
+                .map((id) => `question:${id}`)
+                .filter((key) => seen?.attention?.includes(key)),
+            ]
+          : attention,
       completion: view.completed?.runId ?? prior?.completion ?? null,
       ended: view.ended,
       launchSeen: fresh,

@@ -177,6 +177,7 @@ export const layerExecutor: Layer.Layer<
               threadId: request.requester.threadId,
               requestMessageId: request.requestMessageId,
               sourceRunId: request.sourceRunId,
+              ...(request.failed ? { failed: true } : {}),
               text: request.text,
             };
             return Effect.gen(function* () {

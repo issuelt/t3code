@@ -766,15 +766,35 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     placesTaken(given),
   );
 
-  /** With `pause`, the sweep's own resume, which only resumes that pause and not a later one. */
+  const retryTarget = (row: WorkflowStore.RunRow, steps: readonly WorkflowStore.StepRow[]) => {
+    if (row.status !== "paused" || row.ended_at !== null || Number(row.held) === 1) return;
+    const safe = definitionByTag.get(row.engine_tag)?.retrySafeSteps;
+    const incomplete = steps.filter((step) => step.status !== "completed");
+    const target = incomplete[0];
+    if (
+      incomplete.length === 1 &&
+      target?.kind === "step" &&
+      target.status === "failed" &&
+      Array.isArray(safe) &&
+      safe.includes(target.name)
+    )
+      return target;
+  };
+  const staleRetry = () =>
+    new WorkflowInputError({ problem: "This failed step is no longer available for retry." });
   const resumeRun = Effect.fn("WorkflowEngine.resumeRun")(function* (
     runId: string,
     pause?: WorkflowStore.RunRow,
+    targeted = false,
   ) {
     const row = yield* requireRun(runId);
     const engine = byTag.get(row.engine_tag);
     if (engine === undefined) {
       return yield* new WorkflowNotRegisteredError({ workflow: row.engine_tag });
+    }
+    if (pause && (row.status !== "paused" || resuming.has(runId))) {
+      if (targeted) return yield* staleRetry();
+      return;
     }
     if (row.ended_at !== null) return;
     resuming.add(runId);
@@ -808,12 +828,29 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }).pipe(Effect.ensuring(Effect.sync(() => resuming.delete(runId))));
     if (resumed === "queued") return yield* placesFreed;
     // Read once `resuming` is clear, so a wake held back meanwhile is among them.
+    if (!resumed && targeted) return yield* staleRetry();
     if (!resumed) return;
     for (const wait of yield* store.waitsClaimed(runId)) {
       yield* send(wait, WorkflowStore.jsonValue(wait.woke_json ?? "null") as typeof Woke.Type);
     }
   });
-  const resume: Workflows["Service"]["resume"] = (runId) => resumeRun(runId);
+  const resume: Workflows["Service"]["resume"] = Effect.fn("WorkflowEngine.resume")(
+    function* (runId, expected) {
+      if (!expected) return yield* resumeRun(runId);
+      const row = yield* requireRun(runId);
+      const target = retryTarget(row, yield* store.steps(runId));
+      if (
+        !target ||
+        expected.runId !== runId ||
+        expected.name !== target.name ||
+        expected.attempts !== Number(target.attempts) ||
+        expected.pauses !== Number(row.pauses) ||
+        expected.updatedAt !== row.updated_at
+      )
+        return yield* staleRetry();
+      yield* resumeRun(runId, row, true);
+    },
+  );
 
   /** A run the engine holds as failed while its row says it goes on: paused, after all. */
   const reconcile = Effect.fn("WorkflowEngine.reconcile")(function* (row: WorkflowStore.RunRow) {
@@ -1521,6 +1558,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     get: Effect.fn("Workflows.get")(function* (runId) {
       const row = yield* requireRun(runId);
       const steps = yield* store.steps(runId);
+      const retry = retryTarget(row, steps);
       const children = yield* store.children(runId, "all", "preview");
       return {
         run: toRun(row),
@@ -1528,6 +1566,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         questions: yield* questionsOf(yield* store.requestsOf([runId])),
         ...(children.length === 0 ? {} : { children: children.map(toRun) }),
         steps: steps.map((step) => ({
+          ...(retry === step ? { canRetry: true } : {}),
           name: step.name,
           kind: step.kind,
           status: step.status,

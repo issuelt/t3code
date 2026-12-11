@@ -254,6 +254,7 @@ it.effect("follows a request still owed an answer again after a restart", () =>
         // A run that ended without a reply answers with how it ended.
         Effect.map(({ input }) =>
           expect(input).toEqual({
+            failed: true,
             threadId: home,
             requestMessageId,
             sourceRunId: runId,
@@ -440,6 +441,7 @@ it.effect("reports terminal failure with a source link even if the last reply wa
         const requests = yield* HomeRemoteRequests.HomeRemoteRequests;
         yield* requests.track(request);
         const { input } = yield* Queue.take(deliveries);
+        expect(input.failed).toBe(true);
         expect(input.text).toContain("Worker failed.");
         expect(input.text).toContain("studio/worker");
         expect(input.text).not.toContain("starting");

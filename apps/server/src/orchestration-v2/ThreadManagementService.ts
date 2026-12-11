@@ -194,6 +194,7 @@ export interface CoordinationResultInput {
   readonly threadId: ThreadId;
   readonly requestMessageId: MessageId;
   readonly sourceRunId?: RunId | undefined;
+  readonly failed?: boolean;
   readonly text: string;
 }
 
@@ -1312,7 +1313,7 @@ const make = Effect.gen(function* () {
         if (claimed !== id)
           return { delivery: "recorded" as const, message: { id: MessageId.make(claimed) } };
       }
-      return yield* dispatchMessage({
+      const result = yield* dispatchMessage({
         projectId: thread.projectId,
         commandId: id,
         threadId: input.threadId,
@@ -1334,6 +1335,36 @@ const make = Effect.gen(function* () {
         createdBy: "system",
         creationSource: "server",
       });
+      if (isHomeThreadId(input.threadId)) {
+        const payload = encodeActivity({
+          ...actor,
+          runId:
+            result.message.coordination?.kind === "response"
+              ? result.message.coordination.sourceRunId
+              : input.sourceRunId,
+          text: result.message.text,
+          requestMessageId: input.requestMessageId,
+        });
+        // Keep a receipt after activity expires or is cleared, so redelivery cannot restore it.
+        yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const indexed =
+                yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${"activity:" + id},${id}) ON CONFLICT DO NOTHING RETURNING id`;
+              if (indexed.length)
+                yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json,command_id)
+            VALUES (${id},${input.threadId},${input.failed ? "failed" : "result"},${payload},${id})
+            ON CONFLICT(id) DO NOTHING`;
+            }),
+          )
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ThreadManagementCoordinationError({ ...input, reason: "storage", cause }),
+            ),
+          );
+      }
+      return result;
     },
   );
 

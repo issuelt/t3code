@@ -40,6 +40,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     requester: Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId }),
     requestMessageId: MessageId,
     sourceRunId: RunId,
+    failed: Schema.optional(Schema.Boolean),
     text: Schema.String,
   }),
   Schema.Struct({
