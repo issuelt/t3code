@@ -157,6 +157,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       executablePath,
       [
         "#!/bin/sh",
+        'if [ "$1" = "login" ] && [ "$2" = "--status" ]; then echo "Signed in as person@example.com (Google OAuth)."; exit 0; fi',
         usageStdout === undefined
           ? `if [ "$1" = "usage" ]; then echo 'Error: unexpected argument "usage".' >&2; exit 1; fi`
           : `if [ "$1" = "usage" ]; then printf '%s\\n' ${shellQuote(usageStdout)}; exit 0; fi`,
@@ -370,8 +371,10 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     for (const launch of launches) {
       yield* launch.handle.exitCode.pipe(Effect.ignore);
       expect(yield* launch.handle.isRunning).toBe(false);
-      // `agy usage` keeps its home so later reads reuse the copied token.
-      if (launch.cwd && launch.args[0] !== "usage")
+      // Both account probes share the usage home so later reads reuse the copied token.
+      if (launch.args[0] === "login" && launch.args[1] === "--status") {
+        expect(launch.cwd).toBe(launches.find((item) => item.args[0] === "usage")?.cwd);
+      } else if (launch.cwd && launch.args[0] !== "usage")
         expect(yield* fs.exists(launch.cwd)).toBe(false);
     }
   });

@@ -1106,10 +1106,12 @@ const make = Effect.fn("makeHostResources")(function* () {
       : "";
     const agentsPsi =
       agents === undefined ? "" : yield* readFile(`/sys/fs/cgroup${agents.slice}/memory.pressure`);
-    const agentsIoPsi =
-      agents === undefined ? "" : yield* readFile(`/sys/fs/cgroup${agents.slice}/io.pressure`);
     const ioFull = psiAverage(ioPsi, "full", "avg60");
-    const agentsIoFull = psiAverage(agentsIoPsi, "full", "avg60");
+    const agentsIoFull = agents === undefined ? null : ioFull;
+    const hostIoFull =
+      agentsIoFull === null
+        ? null
+        : psiAverage(yield* readFile("/proc/pressure/io"), "full", "avg60");
     const meminfo = agents === undefined ? "" : yield* readFile("/proc/meminfo");
     const memoryAvailable = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
     const memoryTotal = /^MemTotal:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
@@ -1155,7 +1157,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     }
     yield* Ref.set(lastHostCpu, hostCpu);
     const t3Disks =
-      ioFull !== null && agentsIoFull !== null && ioFull >= IO_ELEVATED * EXIT_RATIO
+      hostIoFull !== null && hostIoFull >= IO_ELEVATED * EXIT_RATIO
         ? yield* readT3BlockDevices
         : null;
     let t3DiskBusy: number | null = null;
@@ -1195,7 +1197,7 @@ const make = Effect.fn("makeHostResources")(function* () {
           : Number(memoryAvailable) / Number(memoryTotal),
       darwinMemoryLevel,
       cpuSome,
-      ioFull,
+      ioFull: t3DiskBusy === null ? ioFull : hostIoFull,
       agentsIoFull,
       t3DiskBusy,
       loadPerCpu,
