@@ -4210,10 +4210,7 @@ const make = Effect.gen(function* () {
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
 
       const ownerSend =
-        isHomeThreadId(input.threadId) &&
-        parent === undefined &&
-        scope.client?.ownerThreadSend === true &&
-        !scope.client.linked;
+        parent === undefined && scope.client?.ownerThreadSend === true && !scope.client.linked;
       // Ordinary Home sends are activity and never expect a reply.
       const requester =
         parent !== undefined &&

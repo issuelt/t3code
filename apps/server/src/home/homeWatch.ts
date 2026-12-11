@@ -264,9 +264,8 @@ export function listViews(
 }
 
 /**
- * Compares one environment's live list of listed threads with what was seen before. First
- * sight only sets a baseline, except a launch watch added after start (not in
- * `knownWatchKeys`), which compares with an empty state. A watched thread missing from a
+ * Compares one environment's live list of listed threads with what was seen before. A new manual watch
+ * starts with a baseline. A launch or restored watch reconciles outstanding attention. A watched thread missing from a
  * `complete` list was settled, archived or deleted, and its watch ends.
  */
 export function diffWatchedThreads(input: {
@@ -304,7 +303,11 @@ export function diffWatchedThreads(input: {
       fresh && seen?.launchSeen !== true
         ? UNSEEN
         : (seen ??
-          (watch?.reason === "requested" && input.knownWatchKeys.has(key) ? UNSEEN : undefined));
+          (watch !== undefined &&
+          input.knownWatchKeys.has(key) &&
+          (watch.reason === "requested" || view.attention !== null)
+            ? UNSEEN
+            : undefined));
     const attention = view.attention === null ? null : attentionKeys(view.attention);
     const state: WatchedThreadState = {
       threadId: view.threadId,

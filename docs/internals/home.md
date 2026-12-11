@@ -76,11 +76,18 @@ the run's last reply into Home's thread as a coordination result, as a request
 here is answered. The record survives a restart. The other environment labels
 the message with Home's link and records no request of its own.
 
-A message an agent sends to Home is a report, never a request. Home registers no
-return for it, and it arrives with `mode: "auto"` so it steers Home's running
-turn, the same dispatch as `mode: "steer"`, and starts a turn when Home is idle. Results for Home's own requests arrive the
-same way. A run that answers several requests from one thread returns one result
-(`orchestration-v2/CoordinationDelivery.ts`).
+An ordinary agent send to Home is saved in Activity without waking Home. A
+structured `homeSignal` identifies a blocker, a user decision or a requested
+result. A local agent can answer a request with `replyToMessageId`. Across
+a one-way link the hub follows the source run instead. On failure the result
+identifies the failed worker even if it already wrote progress. A run that
+answers several requests from one thread returns one result for the latest
+request (`orchestration-v2/CoordinationDelivery.ts`).
+
+Both peers need the Home activity protocol introduced in the fork at
+`aa4d72cef0` for quiet sends and structured signals. Older senders cannot
+decode a `recorded` receipt and older receivers discard the signal field.
+There is no automatic downgrade.
 
 A report that arrives while Home's turn is active but cannot take a steer yet (still
 starting, or compacting) is held as a queued run. `home/HomeDeliveryReactor.ts` steers it

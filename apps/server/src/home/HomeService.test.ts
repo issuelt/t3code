@@ -13,6 +13,7 @@ import {
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import createTable from "../persistence/ForkMigrations/006_HomeActivity.ts";
+import createIdentity from "../persistence/ForkMigrations/008_HomeActivityIdentity.ts";
 import createDelivery from "../persistence/ForkMigrations/007_HomeDelivery.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -69,9 +70,9 @@ const makeHome = (
     Layer.provideMerge(
       Layer.mergeAll(
         NodeCrypto.layer,
-        Layer.effectDiscard(createTable.pipe(Effect.andThen(createDelivery))).pipe(
-          Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
-        ),
+        Layer.effectDiscard(
+          createTable.pipe(Effect.andThen(createDelivery), Effect.andThen(createIdentity)),
+        ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
         Layer.mock(HomeRemoteRequests.HomeRemoteRequests)({
           answers: (_environmentId, _threadId, runId) =>
             Effect.succeed(options.answering?.includes(runId) === true),
@@ -727,7 +728,7 @@ it.effect(
       const sql = yield* SqlClient.SqlClient;
       yield* sql`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<21)
  INSERT INTO home_activity(id,home_thread_id,kind,payload_json) SELECT i,${threadId},'send','{"text":"private","senderThreadId":"worker"}' FROM n`;
-      yield* sql`INSERT INTO home_activity VALUES('old',${threadId},'send','{}',datetime('now','-31 days')),('other','other','send','{}',CURRENT_TIMESTAMP)`;
+      yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json,recorded_at) VALUES('old',${threadId},'send','{}',datetime('now','-31 days')),('other','other','send','{}',CURRENT_TIMESTAMP)`;
       const first = yield* home.activity({ threadId, action: { kind: "list" } });
       expect(first.items).toHaveLength(20);
       expect(first.items.every((item) => item.text === null)).toBe(true);
@@ -757,3 +758,39 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect(
+  "keeps individual approval details distinct and invalidates cleared rows across clients",
+  () => {
+    const { layer } = makeHome();
+    return Effect.gen(function* () {
+      const home = yield* HomeService.HomeService;
+      const { threadId } = yield* home.enable({ modelSelection });
+      yield* home.updateWatches(threadId, (h) => ({ ...h, watchAll: true }));
+      yield* home.report({
+        events: [{ ...event("first", "approval"), attentionKeys: ["approval:a", "approval:b"] }],
+      });
+      const rows = (yield* home.activity({ threadId, action: { kind: "list" } })).items;
+      const detail = (id: number) => home.activity({ threadId, action: { kind: "detail", id } });
+      const items = yield* Effect.forEach(rows, (row) => detail(row.id));
+      expect(items.map((page) => page.items[0]?.text)).toEqual(["approval:b", "approval:a"]);
+      yield* home.activity({ threadId, action: { kind: "clear" } });
+      yield* home.report({
+        events: [{ ...event("second", "question"), attentionKeys: ["question:c"] }],
+      });
+      for (const row of rows) expect((yield* detail(row.id)).items).toHaveLength(0);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect("expires old activity on disable", () => {
+  const { layer } = makeHome();
+  return Effect.gen(function* () {
+    const home = yield* HomeService.HomeService;
+    const { threadId } = yield* home.enable({ modelSelection });
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json,recorded_at) VALUES('expired',${threadId},'send','{}',datetime('now','-31 days'))`;
+    yield* home.disable;
+    expect(yield* sql`SELECT id FROM home_activity`).toHaveLength(0);
+  }).pipe(Effect.provide(layer));
+});

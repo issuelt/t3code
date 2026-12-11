@@ -1,4 +1,6 @@
 import {
+  type EnvironmentId,
+  type ThreadId,
   isHomeThreadId,
   type MessageId,
   type OrchestrationV2ConversationMessage,
@@ -6,6 +8,7 @@ import {
   type OrchestrationV2TurnItem,
   RunId,
 } from "@t3tools/contracts";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Schema from "effect/Schema";
 
@@ -153,4 +156,12 @@ export function isCoordinationRun(
           message.coordination.owner === "coordination"),
     )
   );
+}
+
+// A worker can finish an assistant message and then fail. Its last text is not the outcome.
+export function homeFailure(source: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  return `Worker failed. See ${formatThreadLink(source, "source thread")} for details.`;
 }

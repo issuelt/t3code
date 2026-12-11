@@ -37,6 +37,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { expireActivity } from "./homeDelivery.ts";
 import * as HomeRemoteRequests from "./HomeRemoteRequests.ts";
 import * as HomeService from "./HomeService.ts";
 import {
@@ -335,6 +336,13 @@ const make = Effect.gen(function* () {
 
   return HomeWatcher.of({
     start: Effect.fn("HomeWatcher.start")(function* () {
+      yield* expireActivity(sql).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not expire Home activity", { cause }),
+        ),
+        Effect.repeat(Schedule.spaced(Duration.hours(1))),
+        Effect.forkScoped,
+      );
       const wake = yield* Queue.sliding<void>(1);
 
       let lookHereNext = true;

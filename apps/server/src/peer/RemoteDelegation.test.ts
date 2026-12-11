@@ -2902,11 +2902,13 @@ it.effect("keeps linked Home progress quiet and delivers a decision once over th
       expect(saved.isError, JSON.stringify(saved.content)).toBe(false);
       expect(saved.structuredContent).toMatchObject({ delivery: "recorded" });
       expect((yield* a.orchestrator.getThreadProjection(threadId)).runs).toHaveLength(0);
-      for (const result of yield* Effect.all([send(true), send(true)], {
+      const [first, retry] = yield* Effect.all([send(true), send(true)], {
         concurrency: "unbounded",
-      })) {
-        expect(result.isError, JSON.stringify(result.content)).toBe(false);
-      }
+      });
+      expect(first.isError, JSON.stringify(first.content)).toBe(false);
+      expect(first.structuredContent).toMatchObject({ runId: expect.any(String) });
+      expect(retry.structuredContent).toEqual(first.structuredContent);
+      expect((yield* send(true)).structuredContent).toEqual(first.structuredContent);
       const projection = yield* a.orchestrator.getThreadProjection(threadId);
       expect(projection.runs).toHaveLength(1);
       expect(projection.messages.map((m) => m.text)).toEqual([

@@ -100,7 +100,7 @@ const follower = (there: {
 }) =>
   Effect.gen(function* () {
     const deliveries = yield* Queue.unbounded<{
-      readonly input: unknown;
+      readonly input: ThreadManagement.CoordinationResultInput;
       readonly actor: unknown;
     }>();
     const held = yield* Queue.unbounded<Deferred.Deferred<OrchestratorMcpThreadWaitResult>>();
@@ -257,7 +257,7 @@ it.effect("follows a request still owed an answer again after a restart", () =>
             threadId: home,
             requestMessageId,
             sourceRunId: runId,
-            text: "failed",
+            text: expect.stringContaining("Worker failed."),
           }),
         ),
         Effect.provide(after.layer),
@@ -424,6 +424,26 @@ it.effect("a stale linked reply id must not close an unrelated request", () =>
         const result = yield* Queue.take(deliveries);
 
         expect(result.input).toMatchObject({ text: "Final answer B" });
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  ),
+);
+
+it.effect("reports terminal failure with a source link even if the last reply was progress", () =>
+  withDatabase(
+    Effect.gen(function* () {
+      const { layer, deliveries } = yield* follower({
+        waits: [waited({ status: "failed" })],
+        reply: read("Only starting the build."),
+      });
+      yield* Effect.gen(function* () {
+        const requests = yield* HomeRemoteRequests.HomeRemoteRequests;
+        yield* requests.track(request);
+        const { input } = yield* Queue.take(deliveries);
+        expect(input.text).toContain("Worker failed.");
+        expect(input.text).toContain("studio/worker");
+        expect(input.text).not.toContain("starting");
+        expect(yield* requests.answers(studio, worker, runId)).toBe(true);
       }).pipe(Effect.provide(layer), Effect.scoped);
     }),
   ),

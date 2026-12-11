@@ -272,21 +272,23 @@ const make = Effect.gen(function* () {
           }
           const detail = action.kind === "detail";
           const range = detail
-            ? sql`a.rowid=${action.id}`
+            ? sql`a.sequence=${action.id}`
             : action.before === undefined
               ? sql`1`
-              : sql`a.rowid<${action.before}`;
-          const rows = yield* sql<HomeActivityResult["items"][number]>`SELECT a.rowid AS id,a.kind,
+              : sql`a.sequence<${action.before}`;
+          const rows = yield* sql<
+            HomeActivityResult["items"][number]
+          >`SELECT a.sequence AS id,a.kind,
         strftime('%Y-%m-%dT%H:%M:%SZ',a.recorded_at) AS time,
         coalesce(json_extract(a.payload_json,'$.linkedSender.threadId'),json_extract(a.payload_json,'$.senderThreadId'),json_extract(a.payload_json,'$.threadId')) AS threadId,
         coalesce(json_extract(a.payload_json,'$.linkedSender.environmentId'),json_extract(a.payload_json,'$.environmentId')) AS environmentId,
         coalesce(json_extract(a.payload_json,'$.linkedSender.title'),json_extract(a.payload_json,'$.title')) AS title,
-        CASE WHEN p.command_id IS NOT NULL THEN 'pending' WHEN k.id IS NOT NULL THEN 'sent' ELSE 'saved' END AS status,
+        CASE WHEN p.command_id IS NOT NULL THEN 'pending' WHEN a.command_id IS NOT NULL THEN 'sent' ELSE 'saved' END AS status,
         CASE WHEN ${detail ? 1 : 0} THEN coalesce(json_extract(a.payload_json,'$.text'),
           json_extract(a.payload_json,'$.runId'),json_extract(a.payload_json,'$.attentionKeys[0]')) END AS text
-        FROM home_activity a LEFT JOIN home_delivery_keys k ON k.id=json_extract(a.payload_json,'$.deliveryKey')
-        LEFT JOIN home_pending p ON p.command_id=k.command_id
-        WHERE a.home_thread_id=${threadId} AND ${range} ORDER BY a.rowid DESC LIMIT 21`.pipe(
+        FROM home_activity a
+        LEFT JOIN home_pending p ON p.command_id=a.command_id
+        WHERE a.home_thread_id=${threadId} AND ${range} ORDER BY a.sequence DESC LIMIT 21`.pipe(
             Effect.mapError(storageError),
           );
           return { items: rows.slice(0, 20), next: rows.length > 20 ? rows[19]!.id : null };
@@ -311,6 +313,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const { threadId } = yield* readHome;
         yield* writeHome(DEFAULT_HOME_SETTINGS);
+        yield* expireActivity(sql).pipe(Effect.mapError(storageError));
         yield* sql`DELETE FROM home_watch_cursors`.pipe(Effect.mapError(storageError));
         yield* sql`DELETE FROM home_pending`.pipe(Effect.mapError(storageError));
         if (threadId !== null) yield* stopFormerHome(threadId);
@@ -480,8 +483,10 @@ const make = Effect.gen(function* () {
           if (home.threadId === null) return;
           const replaced = home.threadId !== homeThreadId;
           const watched = new Set(home.watches.map(watchKey));
-          const pending = new Map<string, HomeWatchEvent>();
-          yield* expireActivity(sql).pipe(Effect.mapError(storageError));
+          const pending = new Map<
+            string,
+            { event: HomeWatchEvent; attentionKey: string | undefined }
+          >();
           yield* flush(home.threadId);
           for (const event of events) {
             if (
@@ -495,7 +500,11 @@ const make = Effect.gen(function* () {
             ];
             for (const identity of identities) {
               const key = encodeJson([event.environmentId, event.threadId, event.kind, identity]);
-              if (!pending.has(key)) pending.set(key, event);
+              if (!pending.has(key))
+                pending.set(key, {
+                  event,
+                  attentionKey: event.attentionKeys ? identity : undefined,
+                });
             }
           }
           if (pending.size > 0) {
@@ -506,7 +515,7 @@ const make = Effect.gen(function* () {
             );
             for (const row of seen) pending.delete(row.id);
           }
-          const candidates = [...new Set(pending.values())].filter(
+          const candidates = [...new Set(Array.from(pending.values(), (row) => row.event))].filter(
             (event) =>
               !answering.has(event) &&
               (event.kind !== "completed" ||
@@ -526,19 +535,21 @@ const make = Effect.gen(function* () {
               .withTransaction(
                 Effect.gen(function* () {
                   const batch = new Set<HomeWatchEvent>();
-                  for (const [id, event] of pending) {
+                  for (const [id, { event, attentionKey }] of pending) {
                     const key =
                       (event.kind === "completed" || event.kind === "failed") &&
                       event.runId !== undefined
                         ? outcomeKey(destination, event, event.runId)
                         : encodeJson([destination, id]);
+                    let included = false;
                     if (eligible.has(event)) {
                       const claimed =
                         yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${key},${command}) ON CONFLICT DO NOTHING RETURNING id`;
-                      if (claimed.length > 0) batch.add(event);
+                      included = claimed.length > 0;
+                      if (included) batch.add(event);
                     }
-                    yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json)
-                  VALUES(${id},${destination},${event.kind},${encodeJson({ ...event, deliveryKey: key })}) ON CONFLICT DO NOTHING`;
+                    yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json,command_id)
+                  VALUES(${id},${destination},${event.kind},${encodeJson({ ...event, attentionKeys: attentionKey === undefined ? undefined : [attentionKey] })},${included ? command : null}) ON CONFLICT DO NOTHING`;
                   }
                   if (batch.size > 0)
                     yield* sql`INSERT INTO home_pending(command_id,home_thread_id,text) VALUES(${command},${destination},${formatWatchReport([...batch])})`;

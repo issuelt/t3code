@@ -27,6 +27,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import {
+  homeFailure,
   answeredBySend,
   coordinationToolItemTypes,
 } from "../orchestration-v2/CoordinationDelivery.ts";
@@ -300,7 +301,10 @@ const make = Effect.gen(function* () {
       timeoutMs: 45_000,
     });
     if (waited.timedOut || !isTerminal(waited.status)) return false;
-    const reply = yield* replyText(scope, request, waited);
+    const reply =
+      waited.status === "failed"
+        ? () => homeFailure(request)
+        : yield* replyText(scope, request, waited);
     yield* delivering.withPermits(1)(answer(request, waited, reply));
     return true;
   });

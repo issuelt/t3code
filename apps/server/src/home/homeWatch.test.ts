@@ -141,11 +141,20 @@ describe("diffWatchedThreads over this server's shells", () => {
     expect(run(settled.next, shellViews([]), home).events).toEqual([]);
   });
 
-  it("reports the first state of a thread Home launched after it started", () => {
+  it("reconciles unresolved launch attention with no cursor, including after restart", () => {
     const asking = shellViews([shell("a", { pendingRuntimeRequest: request("p") })]);
     const launched = run(new Map(), asking, watching("a"), new Set());
     expect(launched.events).toMatchObject([{ threadId: "a", kind: "approval" }]);
-    expect(run(new Map(), asking, watching("a")).events).toEqual([]);
+    expect(run(new Map(), asking, watching("a")).events).toEqual(launched.events);
+    for (const view of [
+      shell("a", { pendingRuntimeRequest: request("q", "user_input") }),
+      shell("a", { status: "failed", activityRunStatus: null }),
+    ]) {
+      const views = shellViews([view]);
+      const first = run(new Map(), views, watching("a"));
+      expect(first.events).toHaveLength(1);
+      expect(run(first.next, views, watching("a")).events).toEqual([]);
+    }
   });
 
   it("ends a start-up watch whose thread is already gone, but waits for a new launch's thread", () => {
