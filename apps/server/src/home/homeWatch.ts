@@ -300,7 +300,11 @@ export function diffWatchedThreads(input: {
     const key = homeWatchKey(input.environmentId, view.threadId);
     const fresh = watch?.reason === "launched" && !input.knownWatchKeys.has(key);
     const seen = input.previous.get(view.threadId);
-    const prior = fresh && seen?.launchSeen !== true ? UNSEEN : seen;
+    const prior =
+      fresh && seen?.launchSeen !== true
+        ? UNSEEN
+        : (seen ??
+          (watch?.reason === "requested" && input.knownWatchKeys.has(key) ? UNSEEN : undefined));
     const attention = view.attention === null ? null : attentionKeys(view.attention);
     const state: WatchedThreadState = {
       threadId: view.threadId,
@@ -330,6 +334,7 @@ export function diffWatchedThreads(input: {
       events.push({
         ...eventBase(state),
         kind: view.attention.kind,
+        ...(view.attention.kind === "failed" ? { runId: RunId.make(view.attention.keys[0]!) } : {}),
         attentionKeys: attention.filter((key) => !prior.attention?.includes(key)).toSorted(),
       });
     } else if (

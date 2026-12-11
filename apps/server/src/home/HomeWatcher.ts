@@ -5,7 +5,8 @@
  * list is read on every `LinkedLookTicks` tick, every 15 seconds.
  */
 import {
-  type EnvironmentId,
+  EnvironmentId,
+  RunId,
   FleetRequestsListResult,
   type HomeSettings,
   type HomeWatch,
@@ -17,6 +18,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -125,11 +127,24 @@ const watchesIn = (home: HomeSettings, environmentId: EnvironmentId) =>
 interface Watching {
   readonly home: HomeSettings;
   readonly homeThreadId: ThreadId;
-  /** Watches Home had when it was first seen on: those only set a baseline. */
+  /** Existing watches reconcile events missed while the server was offline. */
   readonly known: ReadonlySet<string>;
 }
 
+const cursor = Schema.fromJsonString(
+  Schema.Struct({
+    threadId: ThreadId,
+    title: Schema.String,
+    attention: Schema.NullOr(Schema.Array(Schema.String)),
+    completion: Schema.NullOr(RunId),
+    ended: Schema.Boolean,
+    launchSeen: Schema.Boolean,
+  }),
+);
+const decodeCursor = Schema.decodeUnknownEffect(cursor);
+const encodeCursor = Schema.encodeEffect(cursor);
 const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const settings = yield* ServerSettings.ServerSettingsService;
   const home = yield* HomeService.HomeService;
@@ -143,24 +158,64 @@ const make = Effect.gen(function* () {
   // What each environment's watched threads showed last, and what each waiting thread there
   // listed until it changes. Both are forgotten when Home is turned off.
   const previous = new Map<EnvironmentId, ReadonlyMap<ThreadId, WatchedThreadState>>();
+  const stored = yield* sql<{
+    environment_id: string;
+    state: string;
+  }>`SELECT environment_id,state FROM home_watch_cursors`.pipe(Effect.orDie);
+  const restored = new Map<EnvironmentId, Map<ThreadId, WatchedThreadState>>();
+  for (const row of stored) {
+    const id = EnvironmentId.make(row.environment_id);
+    const state = yield* decodeCursor(row.state).pipe(Effect.orDie);
+    const states = restored.get(id) ?? new Map<ThreadId, WatchedThreadState>();
+    states.set(state.threadId, state);
+    restored.set(id, states);
+  }
+  for (const [id, states] of restored) previous.set(id, states);
+  restored.clear();
+  const persist = Effect.fn("HomeWatcher.persist")(function* (before: typeof previous) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        for (const [env, states] of previous) {
+          for (const [id, state] of states) {
+            const old = before.get(env)?.get(id);
+            if (
+              old &&
+              old.completion === state.completion &&
+              old.ended === state.ended &&
+              old.launchSeen === state.launchSeen &&
+              old.title === state.title &&
+              old.attention?.length === state.attention?.length &&
+              !state.attention?.some((key, i) => old.attention?.[i] !== key)
+            )
+              continue;
+            const value = yield* encodeCursor(state);
+            yield* sql`INSERT OR REPLACE INTO home_watch_cursors(environment_id,thread_id,state) VALUES(${env},${id},${value})`;
+          }
+        }
+        for (const [env, states] of before)
+          for (const id of states.keys()) {
+            if (!previous.get(env)?.has(id))
+              yield* sql`DELETE FROM home_watch_cursors WHERE environment_id=${env} AND thread_id=${id}`;
+          }
+      }),
+    );
+  });
   const listedRequests = new Map<string, { readonly updatedAt: string } & ListedRequests>();
   let known: ReadonlySet<string> | undefined;
 
   /** Home and its watches, or None while Home is off. */
   const watching = Effect.gen(function* () {
-    const current = yield* settings.getSettings.pipe(
-      Effect.map((value) => value.home),
-      Effect.orElseSucceed(() => null),
-    );
-    if (current === null || current.threadId === null) {
+    const current = (yield* settings.getSettings).home;
+    if (current.threadId === null) {
       previous.clear();
       listedRequests.clear();
       known = undefined;
       return Option.none<Watching>();
     }
-    known ??= new Set(
+    const active = new Set(
       current.watches.map((watch) => homeWatchKey(watch.environmentId, watch.threadId)),
     );
+    known = known === undefined ? active : new Set([...known].filter((key) => active.has(key)));
     return Option.some<Watching>({ home: current, homeThreadId: current.threadId, known });
   });
 
@@ -274,14 +329,14 @@ const make = Effect.gen(function* () {
 
   const report = (events: ReadonlyArray<HomeWatchEvent>, observed: HomeSettings) =>
     home.report({ events, observed }).pipe(
-      Effect.retry({ schedule: Schedule.spaced(Duration.seconds(5)), times: 11 }),
       Effect.tapError((cause) => Effect.logWarning("Home could not be woken", { cause })),
-      Effect.ignore,
+      Effect.retry({ schedule: Schedule.spaced(Duration.seconds(5)) }),
     );
 
   return HomeWatcher.of({
     start: Effect.fn("HomeWatcher.start")(function* () {
       const wake = yield* Queue.sliding<void>(1);
+
       let lookHereNext = true;
       let lookThereNext = true;
       const ask = (here: boolean, there: boolean) =>
@@ -326,11 +381,16 @@ const make = Effect.gen(function* () {
         lookThereNext = false;
         const current = yield* watching;
         if (Option.isNone(current)) return;
+        const before = new Map(previous);
         const events = [
           ...(here ? yield* lookHere(current.value) : []),
           ...(there ? yield* lookThere(current.value) : []),
         ];
-        if (events.length > 0) yield* report(events, current.value.home);
+        // A signal can leave pending work after a transient dispatch failure with no new events.
+        if (events.length > 0 || there) yield* report(events, current.value.home);
+        yield* persist(before).pipe(
+          Effect.retry({ schedule: Schedule.spaced(Duration.seconds(5)) }),
+        );
       }).pipe(
         Effect.catchCause((cause) => Effect.logWarning("Home's watch missed a look", { cause })),
         Effect.forever,

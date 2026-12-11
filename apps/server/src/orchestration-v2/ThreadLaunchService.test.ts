@@ -26,6 +26,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   OrchestrationV2ThreadProjectionJson,
+  RunId,
   ScheduledTaskId,
   type ServerProvider,
   ThreadId,
@@ -622,6 +623,56 @@ it.effect("Home records local and linked sends without creating a message or run
     assert.isEmpty(projection.runs);
     const sql = yield* SqlClient.SqlClient;
     assert.lengthOf(yield* sql`SELECT id FROM home_activity WHERE kind='send'`, 3);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("uses one outcome across linked results and automatic replies in either order", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const actor = {
+      environmentId: EnvironmentId.make("remote"),
+      threadId: ThreadId.make("worker"),
+    };
+    for (const first of ["signal", "reply"]) {
+      const { threadId } = yield* launches.launch(
+        launchInput({ command: "create-home-" + first, thread: "home:" + first }),
+      );
+      const requestMessageId = MessageId.make("request-" + first);
+      const runId = RunId.make("run-" + first);
+      yield* threads.registerCoordinationRequest({
+        requesterThreadId: threadId,
+        requestMessageId,
+        responder: actor,
+      });
+      const signal = threads.sendToThread({
+        threadId,
+        projectId,
+        commandId: CommandId.make("signal-" + first),
+        messageId: MessageId.make("signal-" + first),
+        linkedSender: { ...actor, title: "Worker" },
+        mode: "auto",
+        text: "Requested result",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        homeSignal: { kind: "result", environmentId: actor.environmentId, runId },
+      });
+      const reply = threads.deliverCoordinationResult(
+        { threadId, requestMessageId, sourceRunId: runId, text: "Automatic result" },
+        actor,
+      );
+      yield* first === "signal" ? signal : reply;
+      yield* first === "signal" ? reply : signal;
+      const projection = yield* threads.getThreadProjection(threadId);
+      assert.lengthOf(projection.runs, 1);
+      assert.lengthOf(projection.messages, 1);
+      assert.include(
+        projection.messages[0]!.text,
+        first === "signal" ? "Requested result" : "Automatic result",
+      );
+    }
   }).pipe(Effect.provide(harness.layer));
 });
 

@@ -375,3 +375,23 @@ describe("diffWatchedThreads over a linked environment's thread list", () => {
     }
   });
 });
+
+it("reconciles offline outcomes on the first look at an existing watch", () => {
+  const home = {
+    ...watching("a"),
+    watches: watching("a").watches.map((w) => ({ ...w, reason: "requested" as const })),
+  };
+  const baseline = run(new Map(), shellViews([shell("a")]), home);
+  const samples = [
+    completed("a", "done"),
+    shell("a", { status: "failed", activityRunStatus: null }),
+    shell("a", { pendingRuntimeRequest: request("q") }),
+  ];
+  const count = (
+    prev: ReadonlyMap<ThreadId, WatchedThreadState>,
+    view: OrchestrationV2ThreadShell,
+  ) => run(prev, shellViews([view]), home).events.length;
+
+  expect(samples.map((s) => count(baseline.next, s))).toEqual([1, 1, 1]);
+  expect(samples.map((s) => count(new Map(), s))).toEqual([1, 1, 1]);
+});

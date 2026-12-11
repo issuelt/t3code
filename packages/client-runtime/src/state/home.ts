@@ -14,6 +14,10 @@ export function createHomeEnvironmentAtoms<R, E>(
     key: ({ environmentId }: { environmentId: string }) => environmentId,
   };
   return {
+    activity: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:home:activity",
+      tag: WS_METHODS.homeActivity,
+    }),
     enable: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:home:enable",
       tag: WS_METHODS.homeEnable,

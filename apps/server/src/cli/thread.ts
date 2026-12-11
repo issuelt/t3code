@@ -257,6 +257,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     readonly baseDir: Option.Option<string>;
     readonly json: boolean;
     readonly clientLabel?: string;
+    readonly ownerThreadSend?: boolean;
   },
   run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
 ) {
@@ -273,6 +274,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     const issued = yield* Effect.acquireRelease(
       environmentAuth.issueMcpClientSession({
         label: flags.clientLabel ?? "t3 thread cli",
+        ...(flags.ownerThreadSend ? { ownerThreadSend: true } : {}),
         // The CLI runs as the machine's owner. New threads still start at
         // the project's default mode, never at this ceiling by default.
         access: "full-access",
@@ -1159,7 +1161,7 @@ const threadSendCommand = Command.make("send", {
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
       yield* withThreadTools(
-        flags,
+        { ...flags, ownerThreadSend: true },
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;

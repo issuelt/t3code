@@ -403,6 +403,8 @@ import {
 } from "./device.ts";
 import {
   HomeEnableInput,
+  HomeActivityInput,
+  HomeActivityResult,
   HomeStartFreshInput,
   HomeThreadResult,
   HomeUnavailableError,
@@ -634,6 +636,7 @@ export const WS_METHODS = {
   // Home methods
   homeEnable: "home.enable",
   homeDisable: "home.disable",
+  homeActivity: "home.activity",
   homeStartFresh: "home.startFresh",
 
   deviceConfigure: "device.configure",
@@ -2274,6 +2277,11 @@ const WsHomeDisableRpc = Rpc.make(WS_METHODS.homeDisable, {
   error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
 });
 
+const WsHomeActivityRpc = Rpc.make(WS_METHODS.homeActivity, {
+  payload: HomeActivityInput,
+  success: HomeActivityResult,
+  error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
+});
 const WsHomeStartFreshRpc = Rpc.make(WS_METHODS.homeStartFresh, {
   payload: HomeStartFreshInput,
   success: HomeThreadResult,
@@ -3010,6 +3018,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewReportStatusRpc,
   WsHomeEnableRpc,
   WsHomeDisableRpc,
+  WsHomeActivityRpc,
   WsHomeStartFreshRpc,
   WsSubscribePreviewEventsRpc,
   WsSubscribeHtmlPreviewThemeRpc,

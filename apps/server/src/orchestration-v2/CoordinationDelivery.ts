@@ -84,12 +84,15 @@ function finalSendTarget(toolItems: ReadonlyArray<ToolItem>) {
 export function answeredBySend(
   toolItems: ReadonlyArray<ToolItem>,
   requester: { readonly environmentId: string; readonly threadId: string },
+  requestMessageId: MessageId,
 ) {
   const target = finalSendTarget(toolItems);
   return (
     target !== undefined &&
     target.threadId === requester.threadId &&
-    (!isHomeThreadId(requester.threadId) || target.replyToMessageId !== undefined) &&
+    (target.replyToMessageId === undefined
+      ? !isHomeThreadId(requester.threadId)
+      : target.replyToMessageId === requestMessageId) &&
     (target.environmentId === undefined || target.environmentId === requester.environmentId)
   );
 }
@@ -125,7 +128,10 @@ export function requestResults(input: {
     });
   }
   return [...latestByRequester.values()]
-    .filter(({ requester }) => !answeredBySend(input.toolItems, requester))
+    .filter(
+      ({ requester, requestMessageId }) =>
+        !answeredBySend(input.toolItems, requester, requestMessageId),
+    )
     .map(({ requester, requestMessageId }) => ({
       requester,
       requestMessageId,

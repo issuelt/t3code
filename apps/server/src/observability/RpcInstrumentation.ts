@@ -18,6 +18,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.providerLoginCancel]: "provider-login",
   [WS_METHODS.homeEnable]: "home",
   [WS_METHODS.homeDisable]: "home",
+  [WS_METHODS.homeActivity]: "home",
   [WS_METHODS.homeStartFresh]: "home",
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: "orchestration",

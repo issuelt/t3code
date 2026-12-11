@@ -9,6 +9,7 @@ import ForkMigration0003 from "./ForkMigrations/003_CoordinationRequests.ts";
 import ForkMigration0004 from "./ForkMigrations/004_AuthSessionDpopRenewal.ts";
 import ForkMigration0005 from "./ForkMigrations/005_HomeRemoteRequests.ts";
 import ForkMigration0006 from "./ForkMigrations/006_HomeActivity.ts";
+import ForkMigration0007 from "./ForkMigrations/007_HomeDelivery.ts";
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import AutoSettleDisabledAt from "./Migrations/054_ProjectionThreadsAutoSettleDisabledAt.ts";
 
@@ -24,6 +25,7 @@ const forkMigrationEntries = [
   [4, "AuthSessionDpopRenewal", ForkMigration0004],
   [5, "HomeRemoteRequests", ForkMigration0005],
   [6, "HomeActivity", ForkMigration0006],
+  [7, "HomeDelivery", ForkMigration0007],
 ] as const;
 
 const FORK_MIGRATIONS_TABLE = "fork_sql_migrations";

@@ -23156,5 +23156,20 @@
     " more on the pull request"
   ],
   "618910a9675d437d": "Loading checks…",
-  "be721231d77fb7fd": "Om webbläsaren sa att inloggningen lyckades lämnar du det här tomt och slutför."
+  "be721231d77fb7fd": "Om webbläsaren sa att inloggningen lyckades lämnar du det här tomt och slutför.",
+  "609195eede9271fb": "Agentmeddelande",
+  "a400c4040bb2a105": "Godkännande",
+  "cd510d9826cff631": "Fråga",
+  "e2409a74e480d0c1": "Blockerad",
+  "e6a26e148e451b3e": "Beslut",
+  "8bcb2174415df170": "Resultat",
+  "6a0f1dd9b391cec8": "Endast sparat",
+  "0ef255f0245cb251": "Skickat till Home",
+  "051acc34eaf9d1df": "Aktivitet",
+  "7927d1e839100651": "Aktivitet i Home",
+  "45a9d8aa09897ad1": "Sparas i 30 dagar. Inget skickas till Home när du läser aktiviteten.",
+  "5cd89cfd9ef6a613": "Läser in...",
+  "f3333adac230f15c": "Det gick inte att läsa in aktiviteten.",
+  "f93d3102e1acf283": "Ta bort all aktivitet",
+  "212d5ef426cb4fdd": "Rensa aktivitet"
 }

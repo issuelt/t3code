@@ -71,6 +71,7 @@ const isToolWork = (item: ThreadItem) =>
 const sentToHome = (
   lastToolWork: ThreadItem,
   home: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
+  requestId: MessageId,
 ) => {
   if (lastToolWork.type !== "dynamic_tool" || lastToolWork.textTruncated) return false;
   const call = decodeToolCall(lastToolWork.text);
@@ -86,6 +87,7 @@ const sentToHome = (
         },
       ],
       home,
+      requestId,
     )
   );
 };
@@ -189,9 +191,8 @@ const make = Effect.gen(function* () {
           WHERE ${sql.in("request_message_id", ids)}`.pipe(Effect.asVoid);
 
   /**
-   * The run's last reply there, cut to a length Home can take in one message. Undefined when Home
-   * is owed none: a subagent answers the thread that delegated it, and a run whose last tool work
-   * replied to Home's request has already answered, as a run here has (`CoordinationDelivery`).
+   * Read the remote timeline outside the delivery lock. The latest owed request is only known
+   * under the lock, so match the final send there, after grouping steers and continuations.
    */
   const replyText = Effect.fn("HomeRemoteRequests.replyText")(function* (
     scope: McpInvocationContext.McpThreadInvocationScope,
@@ -227,12 +228,15 @@ const make = Effect.gen(function* () {
     }
     const lastToolWork = items.find(isToolWork);
     const home = { environmentId: hereId, threadId: request.requesterThreadId };
-    if (lastToolWork !== undefined && sentToHome(lastToolWork, home)) return undefined;
     const reply = items.find(isReply);
-    if (reply?.text == null) return waited.status;
-    return reply.textTruncated
-      ? `${reply.text}\n\n(Cut short. Read the thread for the rest.)`
-      : reply.text;
+    const text =
+      reply?.text == null
+        ? waited.status
+        : reply.textTruncated
+          ? `${reply.text}\n\n(Cut short. Read the thread for the rest.)`
+          : reply.text;
+    return (latest: MessageId) =>
+      lastToolWork !== undefined && sentToHome(lastToolWork, home, latest) ? undefined : text;
   });
 
   /**
@@ -243,7 +247,7 @@ const make = Effect.gen(function* () {
   const answer = Effect.fn("HomeRemoteRequests.answer")(function* (
     request: HomeRemoteRequest,
     waited: OrchestratorMcpThreadWaitResult,
-    text: string | undefined,
+    reply: ((latest: MessageId) => string | undefined) | undefined,
   ) {
     const runId = waited.runId ?? request.runId;
     // A restart there cut the run and continued it as a new one, which answers its requests now.
@@ -263,6 +267,7 @@ const make = Effect.gen(function* () {
       ORDER BY rowid`;
     const owed = rows.filter((row) => row.answered === 0).map((row) => row.request_message_id);
     const latest = owed.at(-1);
+    const text = latest === undefined ? undefined : reply?.(MessageId.make(latest));
     // A follower of another request this run answers has delivered its reply.
     const delivered = rows.some((row) => row.answered === 1 && row.run_id === runId);
     if (latest !== undefined && !delivered && text !== undefined) {
@@ -270,7 +275,7 @@ const make = Effect.gen(function* () {
         {
           threadId: request.requesterThreadId,
           requestMessageId: MessageId.make(latest),
-          ...(waited.runId === null ? {} : { sourceRunId: waited.runId }),
+          sourceRunId: runId,
           text,
         },
         { environmentId: request.environmentId, threadId: request.threadId },
@@ -295,8 +300,8 @@ const make = Effect.gen(function* () {
       timeoutMs: 45_000,
     });
     if (waited.timedOut || !isTerminal(waited.status)) return false;
-    const text = yield* replyText(scope, request, waited);
-    yield* delivering.withPermits(1)(answer(request, waited, text));
+    const reply = yield* replyText(scope, request, waited);
+    yield* delivering.withPermits(1)(answer(request, waited, reply));
     return true;
   });
 

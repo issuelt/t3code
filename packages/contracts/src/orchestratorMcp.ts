@@ -619,7 +619,18 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
+export const HomeSignal = Schema.Struct({
+  kind: Schema.Literals(["result", "blocker", "decision"]),
+  runId: RunId,
+});
+export type HomeSignal = typeof HomeSignal.Type;
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
+  homeSignal: Schema.optional(
+    HomeSignal.annotate({
+      description:
+        "Only for Home. Identify your source run and a requested final result, a blocker or a decision that needs the user. Omit for progress and routine completions. Use replyToMessageId alone to answer a request.",
+    }),
+  ),
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,

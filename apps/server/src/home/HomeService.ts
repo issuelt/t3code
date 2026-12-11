@@ -3,23 +3,26 @@
  * "this thread is `home.threadId`", read on every call, so turning Home off or starting fresh
  * takes the old thread's reach away at once.
  */
-import * as Digest from "effect/crypto/Digest";
-import * as Hex from "effect/encoding/Hex";
-import * as Arr from "effect/Array";
+import { expireActivity, encodeActivity as encodeJson, outcomeKey } from "./homeDelivery.ts";
+import { restartChain } from "../orchestration-v2/CoordinationDelivery.ts";
+
 import * as SqlClient from "effect/sql/SqlClient";
-import * as Schema from "effect/Schema";
+
 import {
   CommandId,
   DEFAULT_HOME_SETTINGS,
   type EnvironmentId,
   HOME_REPORT_MESSAGE_ID_PREFIX,
   HOME_THREAD_ID_PREFIX,
+  type HomeActivityInput,
+  type HomeActivityResult,
   type HomeEnableInput,
   type HomeSettings,
   type HomeStartFreshInput,
   type HomeThreadResult,
   HomeUnavailableError,
   type HomeWatch,
+  RunId,
   MessageId,
   type ModelSelection,
   ThreadId,
@@ -44,6 +47,9 @@ export class HomeService extends Context.Service<
   HomeService,
   {
     /** Starts Home, or returns the running one. */
+    readonly activity: (
+      input: HomeActivityInput,
+    ) => Effect.Effect<HomeActivityResult, HomeUnavailableError>;
     readonly enable: (
       input: HomeEnableInput,
     ) => Effect.Effect<HomeThreadResult, HomeUnavailableError>;
@@ -70,8 +76,6 @@ export class HomeService extends Context.Service<
     }) => Effect.Effect<void, HomeUnavailableError>;
   }
 >()("t3/home/HomeService") {}
-
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const watchKey = (watch: Pick<HomeWatch, "environmentId" | "threadId">) =>
   `${watch.environmentId}\u0000${watch.threadId}`;
@@ -121,7 +125,6 @@ export function formatWatchReport(events: ReadonlyArray<HomeWatchEvent>): string
 }
 
 const make = Effect.gen(function* () {
-  const digest = yield* Digest.Digest;
   const sql = yield* SqlClient.SqlClient;
   const settings = yield* ServerSettings.ServerSettingsService;
   const workspace = yield* HomeWorkspace.HomeWorkspace;
@@ -217,7 +220,7 @@ const make = Effect.gen(function* () {
   // keeps its ended watches. A Home thread that is gone has nothing to wake.
   const deliver = Effect.fn("HomeService.deliver")(function* (
     homeThreadId: ThreadId,
-    events: ReadonlyArray<HomeWatchEvent>,
+    text: string,
     id: string,
   ) {
     const shell = yield* threads
@@ -227,10 +230,10 @@ const make = Effect.gen(function* () {
     yield* threads
       .sendToThread({
         projectId: shell.projectId,
-        commandId: CommandId.make(`${HOME_REPORT_MESSAGE_ID_PREFIX}${id}`),
+        commandId: CommandId.make(id),
         threadId: homeThreadId,
-        messageId: MessageId.make(`${HOME_REPORT_MESSAGE_ID_PREFIX}${id}`),
-        text: formatWatchReport(events),
+        messageId: MessageId.make(id),
+        text,
         attachments: [],
         mode: "auto",
         createdBy: "system",
@@ -239,7 +242,57 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(() => fail("Home could not be woken.")));
   });
 
+  const storageError = () => fail("Home activity could not be saved.");
+  const flush = Effect.fn("HomeService.flush")(function* (threadId: ThreadId) {
+    const rows = yield* sql<{
+      command_id: string;
+      text: string;
+    }>`SELECT command_id,text FROM home_pending WHERE home_thread_id=${threadId} ORDER BY rowid`.pipe(
+      Effect.mapError(storageError),
+    );
+    for (const row of rows) {
+      yield* deliver(threadId, row.text, row.command_id);
+      yield* sql`DELETE FROM home_pending WHERE command_id=${row.command_id}`.pipe(
+        Effect.mapError(storageError),
+      );
+    }
+  });
   return HomeService.of({
+    activity: Effect.fn("HomeService.activity")(({ threadId, action }) =>
+      withLock(
+        Effect.gen(function* () {
+          if ((yield* readHome).threadId !== threadId)
+            return yield* fail("This thread is no longer Home.");
+          yield* expireActivity(sql).pipe(Effect.mapError(storageError));
+          if (action.kind === "clear") {
+            yield* sql`DELETE FROM home_activity WHERE home_thread_id=${threadId}`.pipe(
+              Effect.mapError(storageError),
+            );
+            return { items: [], next: null };
+          }
+          const detail = action.kind === "detail";
+          const range = detail
+            ? sql`a.rowid=${action.id}`
+            : action.before === undefined
+              ? sql`1`
+              : sql`a.rowid<${action.before}`;
+          const rows = yield* sql<HomeActivityResult["items"][number]>`SELECT a.rowid AS id,a.kind,
+        strftime('%Y-%m-%dT%H:%M:%SZ',a.recorded_at) AS time,
+        coalesce(json_extract(a.payload_json,'$.linkedSender.threadId'),json_extract(a.payload_json,'$.senderThreadId'),json_extract(a.payload_json,'$.threadId')) AS threadId,
+        coalesce(json_extract(a.payload_json,'$.linkedSender.environmentId'),json_extract(a.payload_json,'$.environmentId')) AS environmentId,
+        coalesce(json_extract(a.payload_json,'$.linkedSender.title'),json_extract(a.payload_json,'$.title')) AS title,
+        CASE WHEN p.command_id IS NOT NULL THEN 'pending' WHEN k.id IS NOT NULL THEN 'sent' ELSE 'saved' END AS status,
+        CASE WHEN ${detail ? 1 : 0} THEN coalesce(json_extract(a.payload_json,'$.text'),
+          json_extract(a.payload_json,'$.runId'),json_extract(a.payload_json,'$.attentionKeys[0]')) END AS text
+        FROM home_activity a LEFT JOIN home_delivery_keys k ON k.id=json_extract(a.payload_json,'$.deliveryKey')
+        LEFT JOIN home_pending p ON p.command_id=k.command_id
+        WHERE a.home_thread_id=${threadId} AND ${range} ORDER BY a.rowid DESC LIMIT 21`.pipe(
+            Effect.mapError(storageError),
+          );
+          return { items: rows.slice(0, 20), next: rows.length > 20 ? rows[19]!.id : null };
+        }),
+      ),
+    ),
     enable: Effect.fn("HomeService.enable")((input) =>
       withLock(
         Effect.gen(function* () {
@@ -258,6 +311,8 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const { threadId } = yield* readHome;
         yield* writeHome(DEFAULT_HOME_SETTINGS);
+        yield* sql`DELETE FROM home_watch_cursors`.pipe(Effect.mapError(storageError));
+        yield* sql`DELETE FROM home_pending`.pipe(Effect.mapError(storageError));
         if (threadId !== null) yield* stopFormerHome(threadId);
       }),
     ),
@@ -274,6 +329,9 @@ const make = Effect.gen(function* () {
           const threadId = yield* launchHome(current.modelSelection);
           // The grant moves first; stopping the old run comes after.
           yield* writeHome({ ...home, threadId });
+          yield* sql`DELETE FROM home_pending WHERE home_thread_id=${current.id}`.pipe(
+            Effect.mapError(storageError),
+          );
           yield* stopFormerHome(current.id);
           // The old Home stays in history, out of the active list. Settling can
           // fail while its interrupted run is still ending; it is then left active.
@@ -312,6 +370,12 @@ const make = Effect.gen(function* () {
     // between choosing the Home thread and waking it. Classifying completions asks other
     // environments, so it runs first, outside the lock and with a deadline.
     report: Effect.fn("HomeService.report")(function* ({ events, observed }) {
+      events = events.map((event) => {
+        const key = event.attentionKeys?.[0];
+        return event.kind === "failed" && !event.runId && key?.startsWith("failed:")
+          ? { ...event, runId: RunId.make(key.slice(7)) }
+          : event;
+      });
       const before = observed ?? (yield* readHome);
       if (before.threadId === null) return;
       const homeThreadId = before.threadId;
@@ -323,28 +387,32 @@ const make = Effect.gen(function* () {
         yield* Effect.filter(
           events.filter(
             (event) =>
-              event.kind === "completed" && requested(before, event) && event.runId !== undefined,
+              (event.kind === "failed" ||
+                (event.kind === "completed" && requested(before, event))) &&
+              event.runId !== undefined,
           ),
           (event) => {
             if (event.runId === undefined) return Effect.succeed(false);
             if (event.environmentId !== environmentId)
               return remoteRequests.answers(event.environmentId, event.threadId, event.runId);
-            return threads
-              .getThreadRecords(event.threadId, ["messages"], {
-                messageRoles: ["user"],
-                messageRunIds: [event.runId],
-              })
-              .pipe(
-                Effect.map(({ messages }) =>
-                  messages.some(
-                    (m) =>
-                      m.coordination?.kind === "request" &&
-                      m.coordination.requester.threadId === homeThreadId &&
-                      m.coordination.requester.environmentId === environmentId,
-                  ),
+            const runId = event.runId;
+            return threads.getThreadRecords(event.threadId, ["runs"]).pipe(
+              Effect.flatMap(({ runs }) =>
+                threads.getThreadRecords(event.threadId, ["messages"], {
+                  messageRoles: ["user"],
+                  messageRunIds: restartChain(runs, runId).runIds,
+                }),
+              ),
+              Effect.map(({ messages }) =>
+                messages.some(
+                  (m) =>
+                    m.coordination?.kind === "request" &&
+                    m.coordination.requester.threadId === homeThreadId &&
+                    m.coordination.requester.environmentId === environmentId,
                 ),
-                Effect.orElseSucceed(() => false),
-              );
+              ),
+              Effect.orElseSucceed(() => false),
+            );
           },
         ),
       );
@@ -356,7 +424,9 @@ const make = Effect.gen(function* () {
       ): Effect.Effect<ReadonlySet<HomeWatchEvent>> => {
         const checked = candidates.flatMap((event) => {
           const since =
-            event.kind === "completed" && event.runStartedAt !== undefined
+            event.kind === "completed" &&
+            event.runId === undefined &&
+            event.runStartedAt !== undefined
               ? Date.parse(event.runStartedAt)
               : Number.NaN;
           return Number.isFinite(since) ? [{ event, since }] : [];
@@ -411,7 +481,8 @@ const make = Effect.gen(function* () {
           const replaced = home.threadId !== homeThreadId;
           const watched = new Set(home.watches.map(watchKey));
           const pending = new Map<string, HomeWatchEvent>();
-          const storageError = () => fail("Home activity could not be saved.");
+          yield* expireActivity(sql).pipe(Effect.mapError(storageError));
+          yield* flush(home.threadId);
           for (const event of events) {
             if (
               event.kind === "ended" ||
@@ -419,13 +490,13 @@ const make = Effect.gen(function* () {
               (!home.watchAll && !watched.has(watchKey(event)))
             )
               continue;
-            const identity =
-              event.attentionKeys ??
-              event.runId ??
-              event.runStartedAt ??
-              (yield* random.uuidV4().pipe(Effect.orDie));
-            const key = encodeJson([event.environmentId, event.threadId, event.kind, identity]);
-            pending.set(key, event);
+            const identities = event.attentionKeys ?? [
+              event.runId ?? event.runStartedAt ?? event.title,
+            ];
+            for (const identity of identities) {
+              const key = encodeJson([event.environmentId, event.threadId, event.kind, identity]);
+              if (!pending.has(key)) pending.set(key, event);
+            }
           }
           if (pending.size > 0) {
             const seen = yield* sql<{
@@ -435,45 +506,47 @@ const make = Effect.gen(function* () {
             );
             for (const row of seen) pending.delete(row.id);
           }
-          const candidates = [...pending.values()].filter(
+          const candidates = [...new Set(pending.values())].filter(
             (event) =>
-              event.kind !== "completed" ||
-              (!replaced &&
-                requested(before, event) &&
-                requested(home, event) &&
-                !answering.has(event)),
+              !answering.has(event) &&
+              (event.kind !== "completed" ||
+                (!replaced && requested(before, event) && requested(home, event))),
           );
           const reported = yield* alreadyReported(home.threadId, candidates);
           const filtered = yield* Effect.filter(
             candidates.filter((event) => !reported.has(event)),
             stillLatestRun,
           );
-          if (filtered.length > 0) {
-            const delivered = new Set(filtered);
-            const keys = [...pending]
-              .filter(([, event]) => delivered.has(event))
-              .map(([key]) => key)
-              .toSorted();
-            yield* deliver(
-              home.threadId,
-              filtered,
-              Hex.encode(
-                yield* digest
-                  .digest(Digest.sha256, new TextEncoder().encode(encodeJson(keys)))
-                  .pipe(Effect.orDie),
-              ),
-            );
+          const destination = home.threadId;
+          if (pending.size > 0) {
+            const command =
+              HOME_REPORT_MESSAGE_ID_PREFIX + (yield* random.uuidV4().pipe(Effect.orDie));
+            const eligible = new Set(filtered);
+            yield* sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  const batch = new Set<HomeWatchEvent>();
+                  for (const [id, event] of pending) {
+                    const key =
+                      (event.kind === "completed" || event.kind === "failed") &&
+                      event.runId !== undefined
+                        ? outcomeKey(destination, event, event.runId)
+                        : encodeJson([destination, id]);
+                    if (eligible.has(event)) {
+                      const claimed =
+                        yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${key},${command}) ON CONFLICT DO NOTHING RETURNING id`;
+                      if (claimed.length > 0) batch.add(event);
+                    }
+                    yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json)
+                  VALUES(${id},${destination},${event.kind},${encodeJson({ ...event, deliveryKey: key })}) ON CONFLICT DO NOTHING`;
+                  }
+                  if (batch.size > 0)
+                    yield* sql`INSERT INTO home_pending(command_id,home_thread_id,text) VALUES(${command},${destination},${formatWatchReport([...batch])})`;
+                }),
+              )
+              .pipe(Effect.mapError(storageError));
+            yield* flush(destination);
           }
-          const rows = [...pending].map(([id, event]) => ({
-            id,
-            home_thread_id: homeThreadId,
-            kind: event.kind,
-            payload_json: encodeJson(event),
-          }));
-          if (Arr.isArrayNonEmpty(rows))
-            yield* sql`INSERT INTO home_activity ${sql.insert(rows)} ON CONFLICT(id) DO NOTHING`.pipe(
-              Effect.mapError(storageError),
-            );
           if (replaced) return;
           // Watches end only after delivery, so a retried batch is still eligible.
           const ended = new Set(

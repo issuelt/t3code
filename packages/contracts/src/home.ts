@@ -434,3 +434,29 @@ export type FleetInput<Op extends FleetOperation> = Extract<FleetRequest, { op: 
 /** One fleet operation, run in process by the environment it targets. */
 export const HomeFleetInvokeInput = Schema.Struct({ actor: FleetActor, request: FleetRequest });
 export type HomeFleetInvokeInput = typeof HomeFleetInvokeInput.Type;
+
+export const HomeActivityInput = Schema.Struct({
+  threadId: ThreadId,
+  action: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("list"), before: Schema.optional(NonNegativeInt) }),
+    Schema.Struct({ kind: Schema.Literal("detail"), id: NonNegativeInt }),
+    Schema.Struct({ kind: Schema.Literal("clear") }),
+  ]),
+});
+export type HomeActivityInput = typeof HomeActivityInput.Type;
+export const HomeActivityResult = Schema.Struct({
+  items: Schema.Array(
+    Schema.Struct({
+      id: NonNegativeInt,
+      threadId: Schema.NullOr(ThreadId),
+      environmentId: Schema.NullOr(EnvironmentId),
+      title: Schema.NullOr(Schema.String),
+      kind: Schema.String,
+      time: Schema.String,
+      status: Schema.Literals(["saved", "pending", "sent"]),
+      text: Schema.NullOr(Schema.String),
+    }),
+  ),
+  next: Schema.NullOr(NonNegativeInt),
+});
+export type HomeActivityResult = typeof HomeActivityResult.Type;
