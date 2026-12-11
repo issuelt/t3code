@@ -40,7 +40,7 @@ const EnvironmentListTool = Tool.make("t3_environment_list", {
 const ThreadWatchTool = Tool.make("t3_thread_watch", {
   ...shared,
   description:
-    "Home only. Choose which threads wake Home. watch/unwatch one thread (threadId, optional environmentId), or watch_all/unwatch_all for every thread in every environment. Threads Home launches are already watched. A watch ends when its thread is settled or archived. Returns what Home now watches.",
+    "Home only. Choose which threads wake Home. watch/unwatch one thread (threadId, optional environmentId), or watch_all/unwatch_all for every thread in every environment. Only watch on a specific thread reports a clean completion. Launched threads and watch_all report failures, questions and approvals. A watch ends when its thread is settled or archived. Returns what Home now watches.",
   parameters: Schema.Struct({
     action: Schema.Literals(["watch", "unwatch", "watch_all", "unwatch_all"]),
     environmentId: Schema.optional(EnvironmentId),

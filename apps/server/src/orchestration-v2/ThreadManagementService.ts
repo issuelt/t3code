@@ -555,7 +555,11 @@ export interface ThreadManagementServiceShape {
   ) => Effect.Effect<"none" | "pending" | "continued", Orchestrator.OrchestratorV2Error>;
   readonly sendToThread: (
     input: ThreadManagementSendInput,
-  ) => Effect.Effect<ThreadManagementSendResult, ThreadManagementFailure>;
+  ) => Effect.Effect<
+    | ThreadManagementSendResult
+    | { readonly delivery: "recorded"; readonly message: ThreadManagementSendInput },
+    ThreadManagementFailure
+  >;
   /** Stores what the thread's running turn returns, once it fits the schema that turn declared. */
   readonly submitRunOutput: (input: {
     readonly threadId: ThreadId;
@@ -694,6 +698,7 @@ const SETTLE_AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
 const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
+const encodeHomeSend = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const make = Effect.gen(function* () {
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
@@ -958,9 +963,9 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
-    "ThreadManagementService.sendToThread",
-  )(function* (input) {
+  const dispatchMessage = Effect.fn("ThreadManagementService.dispatchMessage")(function* (
+    input: ThreadManagementSendInput,
+  ) {
     // A fresh send, or one that asks for a result, never joins a running turn.
     const startsNewTurn = input.freshContext === true || input.outputSchema !== undefined;
     const mode =
@@ -1100,6 +1105,34 @@ const make = Effect.gen(function* () {
     return { dispatch: dispatched, message, run, turnItem, delivery };
   });
 
+  const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
+    "ThreadManagementService.sendToThread",
+  )(function* (input) {
+    if (
+      !isHomeThreadId(input.threadId) ||
+      input.createdBy !== "agent" ||
+      input.scheduledTaskId !== undefined
+    ) {
+      return yield* dispatchMessage(input);
+    }
+    const { thread } = yield* getProjectThreadRecords(input, []);
+    if (thread.archivedAt !== null)
+      return yield* new ThreadManagementThreadArchivedError({ threadId: input.threadId });
+    const storageError = (cause?: unknown) =>
+      new ThreadManagementCoordinationError({
+        threadId: input.threadId,
+        requestMessageId: input.messageId,
+        reason: "storage",
+        cause,
+      });
+    if (sql === undefined) return yield* storageError();
+    const payload = yield* encodeHomeSend(input).pipe(Effect.mapError(storageError));
+    yield* sql`INSERT INTO home_activity (id, home_thread_id, kind, payload_json)
+      VALUES (${"send:" + input.messageId}, ${input.threadId}, 'send', ${payload})
+      ON CONFLICT(id) DO NOTHING`.pipe(Effect.mapError(storageError));
+    return { delivery: "recorded" as const, message: input };
+  });
+
   const registerCoordinationRequest: ThreadManagementServiceShape["registerCoordinationRequest"] =
     Effect.fn("ThreadManagementService.registerCoordinationRequest")(function* (input) {
       const shell = yield* orchestrator.getThreadShell(input.requesterThreadId);
@@ -1183,7 +1216,7 @@ const make = Effect.gen(function* () {
       const id = CommandId.make(
         `coordination-result:${[actor.environmentId, actor.threadId, input.requestMessageId].map(encodeURIComponent).join(":")}`,
       );
-      return yield* sendToThread({
+      return yield* dispatchMessage({
         projectId: thread.projectId,
         commandId: id,
         threadId: input.threadId,

@@ -740,7 +740,7 @@ it.effect.each([
       '[T3 Code: the agent in T3 thread "home-launched:pm" sent this message, not the user.',
   },
 ] as const)(
-  "steers a $kind that reaches Home while its turn is still starting",
+  "checks delivery of a $kind that reaches Home while its turn is still starting",
   ({ messageId, text, createdBy, senderThreadId, envelope }) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -793,6 +793,18 @@ it.effect.each([
           });
           yield* send("message:first", "first", "user");
           // The report lands before Home's provider turn runs, as two results 147 ms apart did.
+          if (createdBy === "agent") {
+            const rejected = yield* send(messageId, text, createdBy, senderThreadId).pipe(
+              Effect.flip,
+            );
+            assert.equal(rejected._tag, "OrchestratorDispatchError");
+            yield* worker.drain();
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            assert.lengthOf(projection.runs, 1);
+            assert.isFalse(projection.messages.some((message) => message.id === messageId));
+            assert.isEmpty(steered);
+            return;
+          }
           yield* send(messageId, text, createdBy, senderThreadId);
           yield* send("message:mine", "mine", "user");
           const held = yield* orchestrator.getThreadProjection(threadId);
@@ -4200,6 +4212,7 @@ it.effect.each(["steer", "queue"] as const)("follows a %s send to completion", (
         creationSource: "mcp",
       } as const;
       const accepted = yield* threadManagement.sendToThread(input);
+      if (accepted.delivery === "recorded") return yield* Effect.die("Expected a run.");
       assert.equal(accepted.delivery, mode === "queue" ? "queued" : "steered");
       const active = started[0]!;
       if (mode === "queue") {
@@ -4259,6 +4272,7 @@ it.effect.each(["steer", "queue"] as const)("follows a %s send to completion", (
       }
 
       const replayed = yield* threadManagement.sendToThread(input);
+      if (replayed.delivery === "recorded") return yield* Effect.die("Expected a run.");
       assert.equal(replayed.dispatch.replayed, true);
       assert.equal(replayed.delivery, accepted.delivery);
       assert.equal(replayed.message.id, accepted.message.id);
@@ -4709,7 +4723,9 @@ it.effect("an agent's auto send steers past its own explicitly queued message", 
           senderThreadId: ThreadId.make("thread:sender"),
         });
       const later = yield* send("later", "queue");
+      if (later.delivery === "recorded") return yield* Effect.die("Expected a run.");
       const now = yield* send("now", "auto");
+      if (now.delivery === "recorded") return yield* Effect.die("Expected a run.");
       yield* worker.drain();
 
       const projection = yield* orchestrator.getThreadProjection(threadId);

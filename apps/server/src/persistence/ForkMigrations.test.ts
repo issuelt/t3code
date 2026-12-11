@@ -42,6 +42,7 @@ const expectUpstreamHistoryAndTaskGraphs = Effect.gen(function* () {
       "CoordinationRequests",
       "AuthSessionDpopRenewal",
       "HomeRemoteRequests",
+      "HomeActivity",
     ],
   );
   const tables = yield* sql`SELECT name FROM sqlite_master WHERE name = 'task_graphs'`;

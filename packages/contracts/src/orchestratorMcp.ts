@@ -459,6 +459,7 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   latestRunStartedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   /** The user typed the message that started the latest run. Absent from linked environments that predate it. */
   latestRunStartedByUser: Schema.optional(Schema.Boolean),
+  latestRunUserParticipated: Schema.optional(Schema.Boolean),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   runtimeMode: RuntimeMode,
@@ -645,15 +646,23 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 
-export const OrchestratorMcpThreadSendResult = Schema.Struct({
+export const HomeActivityReceipt = Schema.Struct({
   threadId: ThreadId,
-  link: Schema.optional(Schema.String),
   messageId: MessageId,
-  runId: RunId,
-  taskId: Schema.optional(NodeId),
-  status: OrchestrationV2RunStatus,
-  delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  delivery: Schema.Literal("recorded"),
 });
+export const OrchestratorMcpThreadSendResult = Schema.Union([
+  HomeActivityReceipt,
+  Schema.Struct({
+    threadId: ThreadId,
+    link: Schema.optional(Schema.String),
+    messageId: MessageId,
+    runId: RunId,
+    taskId: Schema.optional(NodeId),
+    status: OrchestrationV2RunStatus,
+    delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  }),
+]);
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 
 export const OrchestratorMcpThreadWaitInput = Schema.Struct({

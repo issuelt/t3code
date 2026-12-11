@@ -66,8 +66,7 @@ const isToolWork = (item: ThreadItem) =>
   item.status === "completed" && coordinationToolItemTypes.some((type) => type === item.type);
 
 /**
- * Whether the run's last tool work there was a `t3_thread_send` to Home, which then has its
- * answer. A call whose text a read cut short is not known to be one, so Home still gets the reply.
+ * Only a correlated reply answers Home. An ordinary send stays in Home activity.
  */
 const sentToHome = (
   lastToolWork: ThreadItem,
@@ -192,7 +191,7 @@ const make = Effect.gen(function* () {
   /**
    * The run's last reply there, cut to a length Home can take in one message. Undefined when Home
    * is owed none: a subagent answers the thread that delegated it, and a run whose last tool work
-   * sent Home its answer has already answered, as a run here has (`CoordinationDelivery`).
+   * replied to Home's request has already answered, as a run here has (`CoordinationDelivery`).
    */
   const replyText = Effect.fn("HomeRemoteRequests.replyText")(function* (
     scope: McpInvocationContext.McpThreadInvocationScope,

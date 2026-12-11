@@ -81,7 +81,7 @@ const sendToHome = (position: number, run: RunId, message: string) => ({
     {
       toolName: "mcp__t3-code__t3_thread_send",
       input: { environmentId: hub, threadId: home, message },
-      output: { threadId: home, delivery: "started" },
+      output: { threadId: home, delivery: "recorded" },
     },
     null,
     2,
@@ -344,15 +344,15 @@ it.effect("reads back to the reply of a run the thread there has since gone past
   ),
 );
 
-it.effect("does not answer again a request whose run there ended by sending Home its answer", () =>
+it.effect("a recorded send does not swallow the requested reply", () =>
   withDatabase(
     Effect.gen(function* () {
       const nextRun = RunId.make("run-2");
       const { layer, deliveries, held } = yield* follower({
         reply: page([
           { position: 0, type: "user_message", runId, text: "Which dependency is pinned?" },
-          sendToHome(1, runId, "Pinned to version 3."),
-          { position: 2, type: "assistant_message", runId, text: "Sent Home the answer." },
+          sendToHome(1, runId, "Checking the version."),
+          { position: 2, type: "assistant_message", runId, text: "Pinned to version 3." },
           { position: 3, type: "user_message", runId: nextRun, text: "Upgrade it." },
           // A report mid-job is not the answer: the run went on working after it.
           sendToHome(4, nextRun, "Upgrading now."),
@@ -364,6 +364,9 @@ it.effect("does not answer again a request whose run there ended by sending Home
         const requests = yield* HomeRemoteRequests.HomeRemoteRequests;
         yield* requests.track(request);
         yield* Deferred.succeed(yield* Queue.take(held), waited({}));
+        expect(yield* Queue.take(deliveries)).toMatchObject({
+          input: { requestMessageId, text: "Pinned to version 3." },
+        });
         yield* requests.track({
           ...request,
           messageId: MessageId.make("message-2"),
@@ -373,7 +376,7 @@ it.effect("does not answer again a request whose run there ended by sending Home
         expect(yield* Queue.take(deliveries)).toMatchObject({
           input: { requestMessageId: "home-request:studio:message-2", text: "Upgraded to 4." },
         });
-        // The run's own send answered the first request, so a restart does not follow it again.
+        // The follower delivered the first reply, so a restart does not follow it again.
         const sql = yield* SqlClient.SqlClient;
         expect(
           yield* sql`SELECT answered FROM home_remote_requests

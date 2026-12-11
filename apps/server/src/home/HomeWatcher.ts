@@ -1,5 +1,5 @@
 /**
- * Wakes Home when a thread it watches completes, fails, asks a question or needs an approval,
+ * Tracks completions, failures, questions and approvals for watched threads,
  * here and on linked environments. This server's threads are read again when they change. A
  * linked environment cannot tell this one, so while Home watches anything there its thread
  * list is read on every `LinkedLookTicks` tick, every 15 seconds.
@@ -272,8 +272,8 @@ const make = Effect.gen(function* () {
     return events;
   });
 
-  const report = (events: ReadonlyArray<HomeWatchEvent>) =>
-    home.report({ events }).pipe(
+  const report = (events: ReadonlyArray<HomeWatchEvent>, observed: HomeSettings) =>
+    home.report({ events, observed }).pipe(
       Effect.retry({ schedule: Schedule.spaced(Duration.seconds(5)), times: 11 }),
       Effect.tapError((cause) => Effect.logWarning("Home could not be woken", { cause })),
       Effect.ignore,
@@ -330,7 +330,7 @@ const make = Effect.gen(function* () {
           ...(here ? yield* lookHere(current.value) : []),
           ...(there ? yield* lookThere(current.value) : []),
         ];
-        if (events.length > 0) yield* report(events);
+        if (events.length > 0) yield* report(events, current.value.home);
       }).pipe(
         Effect.catchCause((cause) => Effect.logWarning("Home's watch missed a look", { cause })),
         Effect.forever,

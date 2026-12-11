@@ -6,6 +6,7 @@ import {
   MessageId,
   RunId,
   ThreadId,
+  HomeActivityReceipt,
   OrchestrationV2RunStatus,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts";
@@ -60,12 +61,15 @@ const AttachmentSendTool = Tool.make("t3_thread_send_attachments", {
       Schema.isMaxLength(8),
     ),
   }),
-  success: Schema.Struct({
-    threadId: ThreadId,
-    messageId: MessageId,
-    runId: RunId,
-    status: OrchestrationV2RunStatus,
-  }),
+  success: Schema.Union([
+    HomeActivityReceipt,
+    Schema.Struct({
+      threadId: ThreadId,
+      messageId: MessageId,
+      runId: RunId,
+      status: OrchestrationV2RunStatus,
+    }),
+  ]),
 })
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);

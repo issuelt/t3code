@@ -439,6 +439,7 @@ describe("orchestrator MCP toolkit", () => {
         const runningFollowup = yield* decodeThreadSendResult(
           runningFollowupCall.structuredContent,
         ).pipe(Effect.orDie);
+        if (runningFollowup.delivery === "recorded") return yield* Effect.die("Expected a run.");
         yield* orchestrator
           .streamStoredEventsFrom({
             threadId: localChild(delegated.childThreadId),
@@ -468,6 +469,7 @@ describe("orchestrator MCP toolkit", () => {
         const queuedFollowup = yield* decodeThreadSendResult(
           queuedFollowupCall.structuredContent,
         ).pipe(Effect.orDie);
+        if (queuedFollowup.delivery === "recorded") return yield* Effect.die("Expected a run.");
         expect(queuedFollowup).toMatchObject({
           status: "queued",
           delivery: "queued",

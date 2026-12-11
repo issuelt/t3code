@@ -1,3 +1,4 @@
+import { userParticipated } from "../home/homeWatch.ts";
 import {
   CommandId,
   type ServerSettings as ServerSettingsValue,
@@ -1184,6 +1185,7 @@ export function listItemFromShell(
     latestRunStartedAt:
       shell.latestRunStartedAt == null ? null : DateTime.formatIso(shell.latestRunStartedAt),
     latestRunStartedByUser: shell.latestRunStartedByUser === true,
+    latestRunUserParticipated: userParticipated(shell),
     providerInstanceId: shell.modelSelection.instanceId,
     model: shell.modelSelection.model,
     runtimeMode: shell.runtimeMode,
@@ -4207,7 +4209,7 @@ const make = Effect.gen(function* () {
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
 
-      // Home acts for the user: a report to it is delivered, not a request awaiting its answer.
+      // Ordinary Home sends are activity and never expect a reply.
       const requester =
         parent !== undefined &&
         parent.thread.id !== input.threadId &&
@@ -4291,6 +4293,8 @@ const make = Effect.gen(function* () {
                   ),
           ),
         );
+      if (result.delivery === "recorded")
+        return { threadId: result.message.threadId, messageId, delivery: result.delivery };
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),

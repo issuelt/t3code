@@ -1,4 +1,5 @@
 import {
+  isHomeThreadId,
   type MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -68,7 +69,11 @@ function finalSendTarget(toolItems: ReadonlyArray<ToolItem>) {
     return undefined;
   }
   if (typeof last.input !== "object" || last.input === null) return undefined;
-  return last.input as { readonly threadId?: unknown; readonly environmentId?: unknown };
+  return last.input as {
+    readonly threadId?: unknown;
+    readonly environmentId?: unknown;
+    readonly replyToMessageId?: unknown;
+  };
 }
 
 /**
@@ -84,6 +89,7 @@ export function answeredBySend(
   return (
     target !== undefined &&
     target.threadId === requester.threadId &&
+    (!isHomeThreadId(requester.threadId) || target.replyToMessageId !== undefined) &&
     (target.environmentId === undefined || target.environmentId === requester.environmentId)
   );
 }

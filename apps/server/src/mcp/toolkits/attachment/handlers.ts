@@ -121,6 +121,8 @@ export const layer = McpToolAccess.toLayer(
                     : dispatchFailure(error),
               ),
             );
+            if (result.delivery === "recorded")
+              return { threadId: result.message.threadId, messageId, delivery: result.delivery };
             return {
               threadId: projection.thread.id,
               messageId,

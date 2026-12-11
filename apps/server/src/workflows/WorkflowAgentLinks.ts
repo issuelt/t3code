@@ -211,6 +211,10 @@ export const make = Effect.gen(function* () {
         ...outputSchema,
         clientRequestId: requestId,
       });
+      if (sent.delivery === "recorded")
+        return yield* new WorkflowAgentError({
+          reason: "Home recorded the message without starting a workflow turn.",
+        });
       return { threadId: sent.threadId, turnId: sent.runId, environment };
     }
     if (input.project === undefined) {
