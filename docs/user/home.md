@@ -28,10 +28,13 @@ so choose a model you trust with that.
   them yourself.
 - Home links every thread it mentions. Click a link to open that thread, on any
   of your machines.
-- Home hears about the threads it started when they finish, fail, ask a question
-  or need an approval. The app does not notify you about those threads.
-  Home texts you instead: one short line when a thread finishes, and otherwise only
-  when something needs you. Ask it for details when you want them.
+- Home handles failures, questions and approvals from threads it starts. It asks
+  you when it needs your help. Routine updates and successful finishes stay out
+  of your chat by default.
+- To get a completion message, ask Home to watch the thread and tell you when
+  it finishes.
+- On web and desktop, open **Activity** at the top of Home to see background
+  updates. Reading them there does not send them to Home.
 - Home leaves the threads you started alone. Ask it to watch a thread, or every
   thread, when you want it to step in.
 - Home cannot delete threads or projects.

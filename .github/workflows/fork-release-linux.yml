@@ -1,109 +1,84 @@
 name: Fork Release Linux
 
-# Linux and Android stages of Fork Release. Every job runs on GitHub-hosted runners.
-#   stage version: resolves the nightly version, tag, and name, and on a schedule whether one is due.
-#   stage build: builds the Linux desktop artifact, plus the APK outside PRs.
-#   stage publish: publishes the prerelease and the over-the-air update.
-
 on:
   workflow_call:
     inputs:
       stage:
-        description: version, build, or publish
+        description: version or build
         required: true
         type: string
       version:
         required: false
         type: string
         default: ""
-      tag:
+      revision:
         required: false
         type: string
-        default: ""
-      name:
-        required: false
-        type: string
-        default: ""
-      runtime_version:
-        description: The APK's embedded runtime version, which the over-the-air update must match
-        required: false
-        type: string
-        default: ""
     secrets:
       FORK_ANDROID_KEYSTORE:
         required: false
       FORK_ANDROID_KEYSTORE_PASSWORD:
         required: false
-      EXPO_TOKEN:
-        required: false
     outputs:
       version:
         value: ${{ jobs.version.outputs.version }}
-      tag:
-        value: ${{ jobs.version.outputs.tag }}
-      name:
-        value: ${{ jobs.version.outputs.name }}
-      due:
-        value: ${{ jobs.version.outputs.due }}
-      runtime_version:
-        value: ${{ jobs.android.outputs.runtime_version }}
 
 permissions:
   contents: read
 
 jobs:
   stage:
-    if: ${{ !contains(fromJSON('["version","build","publish"]'), inputs.stage) }}
+    if: ${{ !contains(fromJSON('["version","build"]'), inputs.stage) }}
     runs-on: ubuntu-24.04
     steps:
       - name: Reject an unknown stage
         env:
           STAGE: ${{ inputs.stage }}
         run: |
-          echo "Unknown stage: $STAGE. Use version, build, or publish." >&2
+          echo "Unknown stage: $STAGE. Use version or build." >&2
           exit 1
 
   version:
     if: inputs.stage == 'version'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
-      tag: ${{ steps.meta.outputs.tag }}
-      name: ${{ steps.meta.outputs.name }}
-      due: ${{ steps.due.outputs.due != 'false' }}
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
-      # Scheduled runs publish only after six quiet hours and new commits, as upstream's release.yml does.
-      - id: due
-        if: github.event_name == 'schedule'
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+      - name: Require the tested main revision before signing
+        if: github.event_name != 'pull_request'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          REVISION: ${{ inputs.revision }}
         with:
-          retries: 3
           script: |
-            const { shouldReleaseNightly } = require('./.github/scripts/check-nightly-release.cjs');
-            core.setOutput('due', String(await shouldReleaseNightly({ github, context, core })));
+            await require('./.github/fork/tested-main.cjs')({ github, context, sha: process.env.REVISION });
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
-        if: steps.due.outputs.due != 'false'
         with:
           node-version-file: package.json
-          cache: true
+          cache: ${{ github.event_name == 'workflow_dispatch' }}
           run-install: true
       # Nightlies built while this workflow was disabled took numbers past its run counter. Read
       # releases, not tags: upstream's nightly tags arrive with every sync and number far higher.
       - id: meta
-        if: steps.due.outputs.due != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          last="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName' |
-            sed -nE 's/^v.*-nightly\.[0-9]{8}\.([0-9]+)$/\1/p' | sort -n | tail -n 1)"
-          run=$(( ${last:-0} + 1 ))
+          run="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq 'map(.tag_name)' |
+            jq -ces 'if length > 0 and all(.[]; type == "array") then add else error("Missing releases") end' |
+            node -e 'const tags = JSON.parse(require("node:fs").readFileSync(0));
+              console.log(require("./.github/fork/tested-main.cjs").nextRun(tags));')"
           if [ "$GITHUB_RUN_NUMBER" -gt "$run" ]; then run="$GITHUB_RUN_NUMBER"; fi
           node scripts/resolve-nightly-release.ts \
             --date "$(date -u +%Y%m%d)" \
@@ -112,7 +87,7 @@ jobs:
             --github-output
 
   desktop-linux:
-    if: inputs.stage == 'build'
+    if: inputs.stage == 'build' && (github.event_name == 'pull_request' || github.run_attempt == 1)
     name: Build linux-x64
     timeout-minutes: 60
     runs-on: ubuntu-24.04
@@ -132,7 +107,7 @@ jobs:
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
-          cache: true
+          cache: ${{ github.event_name == 'workflow_dispatch' }}
           run-install: false
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -184,11 +159,12 @@ jobs:
             --resource-monitor-dir "$monitor_dir" \
             --output-dir release-cli
 
-      - name: Smoke-test CLI archive
+      - name: Smoke-test CLI archive ${{ github.sha }}
         shell: bash
         run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "$VERSION"
 
       - name: Collect release assets
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
@@ -200,18 +176,21 @@ jobs:
           done
           ls -la release-publish
 
-      # Only publish reads this, in the same run, and publish never runs on pull requests.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: desktop-linux-x64
           path: release-publish/*
           if-no-files-found: error
-          # A macOS capacity rerun can land a day later, and publish still needs this.
           retention-days: 5
 
   android:
-    if: inputs.stage == 'build' && github.event_name != 'pull_request'
+    if: inputs.stage == 'build' && github.repository == 'issuelt/t3code' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    name: Build Android APK
     timeout-minutes: 90
     runs-on: ubuntu-24.04
     outputs:
@@ -271,6 +250,13 @@ jobs:
 
       # Android installs an update only when it is signed with the installed
       # app's key, so every release APK is re-signed with the fork release key.
+      - name: Recheck tested main before signing
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          REVISION: ${{ inputs.revision }}
+        with:
+          script: |
+            await require('./.github/fork/tested-main.cjs')({ github, context, sha: process.env.REVISION });
       - name: Sign APK with the fork release key
         env:
           KEYSTORE: ${{ secrets.FORK_ANDROID_KEYSTORE }}
@@ -298,111 +284,3 @@ jobs:
           name: android-apk
           path: release-android/*.apk
           if-no-files-found: error
-
-  publish:
-    if: inputs.stage == 'publish' && github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - name: Check out the release script
-        run: |
-          set -euo pipefail
-          git init -q .
-          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
-          git sparse-checkout set --no-cone '/.github/fork/'
-          git -c checkout.workers=0 checkout -q --detach FETCH_HEAD
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          pattern: desktop-*
-          merge-multiple: true
-          path: release-assets
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: android-apk
-          path: release-assets
-      - name: Publish prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-          NAME: ${{ inputs.name }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          (cd release-assets && sha256sum t3-*.tar.gz t3-*.zip > SHA256SUMS && cat SHA256SUMS)
-          # check greps the name list once per asset, so it needs a file, not a pipe.
-          ls release-assets > "$RUNNER_TEMP/asset-names"
-          bash .github/fork/release-assets.sh check "$VERSION" "$RUNNER_TEMP/asset-names" release-assets/SHA256SUMS
-          gh release create "$TAG" release-assets/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "$NAME" \
-            --notes "Fork nightly built from $GITHUB_SHA." \
-            --prerelease
-
-  # Ships JavaScript to installed Android builds whose native fingerprint
-  # matches this commit. After a native change the fingerprint differs, and
-  # those phones take the release APK instead.
-  mobile-update:
-    needs: publish
-    if: inputs.stage == 'publish'
-    runs-on: ubuntu-24.04
-    env:
-      APP_VARIANT: preview
-      T3CODE_MOBILE_UPDATE_CHANNEL: fork
-      T3CODE_MOBILE_VERSION: ${{ inputs.version }}
-      EXPO_NO_GIT_STATUS: "1"
-    steps:
-      - name: Checkout
-        run: |
-          set -euo pipefail
-          git init .
-          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
-          git sparse-checkout set --no-cone '/*' '!/.repos/'
-          git -c checkout.workers=0 checkout --detach FETCH_HEAD
-
-      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
-        with:
-          node-version-file: package.json
-          cache: true
-          run-install: false
-
-      - name: Install dependencies
-        run: vp install
-
-      # Phones take an update only when its runtime matches the one their APK embeds.
-      - name: Check the runtime version
-        working-directory: apps/mobile
-        env:
-          APK_RUNTIME: ${{ inputs.runtime_version }}
-        run: |
-          set -euo pipefail
-          runtime="$(npx expo-updates fingerprint:generate --platform android | sed -n '/^{/,$p' | jq -er '.hash | select(type == "string" and length > 0)')"
-          if [ "$runtime" != "$APK_RUNTIME" ]; then
-            echo "::error::This update's runtime is $runtime, but the APK embeds '$APK_RUNTIME'."
-            exit 1
-          fi
-
-      - name: Publish over-the-air update
-        working-directory: apps/mobile
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          NAME: ${{ inputs.name }}
-          APK_RUNTIME: ${{ inputs.runtime_version }}
-        run: |
-          set -euo pipefail
-          npx --yes eas-cli@27.5.0 update \
-            --channel fork \
-            --platform android \
-            --message "$NAME" \
-            --non-interactive \
-            --json | tee "$RUNNER_TEMP/update.json"
-          update="$(sed -n '/^\[/,$p' "$RUNNER_TEMP/update.json" | jq -c '.[0]')"
-          runtime="$(jq -er .runtimeVersion <<<"$update")"
-          echo "Update group \`$(jq -r .group <<<"$update")\`, runtime \`$runtime\`" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$runtime" != "$APK_RUNTIME" ]; then
-            echo "::error::EAS published runtime $runtime, but the APK embeds $APK_RUNTIME."
-            exit 1
-          fi

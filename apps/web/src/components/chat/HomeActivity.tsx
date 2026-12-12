@@ -182,7 +182,25 @@ export function HomeActivity({ threadRef }: { threadRef: ScopedThreadRef }) {
                   <T>Details</T>
                 </Button>
               </div>
-              {detail?.id === item.id ? (
+              {detail?.id === item.id && item.kind === "approval" ? (
+                <div className="min-w-0 rounded-md bg-muted p-3">
+                  <p className="whitespace-pre-wrap wrap-anywhere select-text">
+                    {detail.text && detail.text !== detail.evidence
+                      ? detail.text
+                      : (item.title ?? labels.approval)}
+                  </p>
+                  {detail.evidence ? (
+                    <details className="mt-2 text-xs text-muted-foreground">
+                      <summary className="cursor-pointer">
+                        <T>Technical details</T>
+                      </summary>
+                      <code className="mt-2 block wrap-anywhere select-text">
+                        {detail.evidence}
+                      </code>
+                    </details>
+                  ) : null}
+                </div>
+              ) : detail?.id === item.id ? (
                 <p className="whitespace-pre-wrap break-words rounded-md bg-muted p-3 select-text">
                   {detail.evidence && detail.evidence !== detail.text ? (
                     <code className="block text-xs">{detail.evidence}</code>

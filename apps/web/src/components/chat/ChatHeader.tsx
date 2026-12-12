@@ -67,7 +67,8 @@ interface ChatHeaderProps {
   parentThreadLink: { threadId: ThreadId; title: string } | null;
   onOpenThread: (threadId: ThreadId) => void;
   rightPanelOpen: boolean;
-  onNewThreadInProject: () => void;
+  /** Omitted where the project is a plain label: a thread pop-out starts no threads. */
+  onNewThreadInProject?: (() => void) | undefined;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
 }
@@ -278,6 +279,17 @@ export const ChatHeader = memo(function ChatHeader({
       closeRename();
     }
   };
+  const projectLabel = activeProject ? (
+    <>
+      <ProjectFavicon project={activeProject} className="size-3.5" />
+      <MiddleTruncate
+        data-slot="workspace-breadcrumb-text"
+        value={activeProjectName ?? ""}
+        showTitle={false}
+        variant="cap-aligned"
+      />
+    </>
+  ) : null;
   return (
     <div
       ref={breadcrumbContainerRef}
@@ -294,17 +306,15 @@ export const ChatHeader = memo(function ChatHeader({
         {activeProject ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">
-              {isHomeThreadId(activeThreadId) ? (
-                // Home's folder belongs to Home alone, so its crumb starts no thread.
-                <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-muted-foreground">
-                  <ProjectFavicon project={activeProject} className="size-3.5" />
-                  <MiddleTruncate
-                    data-slot="workspace-breadcrumb-text"
-                    value={activeProjectName ?? ""}
-                    showTitle={false}
-                    variant="cap-aligned"
-                  />
-                </span>
+              {isHomeThreadId(activeThreadId) || onNewThreadInProject === undefined ? (
+                <SharedTooltipTrigger
+                  render={
+                    <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-muted-foreground" />
+                  }
+                  label={activeProjectName}
+                >
+                  {projectLabel}
+                </SharedTooltipTrigger>
               ) : (
                 <SharedTooltipTrigger
                   render={
@@ -323,13 +333,7 @@ export const ChatHeader = memo(function ChatHeader({
                     </>
                   }
                 >
-                  <ProjectFavicon project={activeProject} className="size-3.5" />
-                  <MiddleTruncate
-                    data-slot="workspace-breadcrumb-text"
-                    value={activeProjectName ?? ""}
-                    showTitle={false}
-                    variant="cap-aligned"
-                  />
+                  {projectLabel}
                 </SharedTooltipTrigger>
               )}
             </WorkspaceBreadcrumbItem>

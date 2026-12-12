@@ -141,6 +141,18 @@ describe("diffWatchedThreads over this server's shells", () => {
     expect(run(settled.next, shellViews([]), home).events).toEqual([]);
   });
 
+  it("surfaces pending manual approvals on the first observation without replaying history", () => {
+    const home = {
+      ...watching("a"),
+      watches: watching("a").watches.map((w) => ({ ...w, reason: "requested" as const })),
+    };
+    const approval = shellViews([shell("a", { pendingRuntimeRequest: request("pending") })]);
+    const first = run(new Map(), approval, home, new Set());
+    expect(first.events).toMatchObject([{ kind: "approval", attentionKeys: ["approval:pending"] }]);
+    expect(run(first.next, approval, home, new Set()).events).toEqual([]);
+    expect(run(new Map(), shellViews([completed("a", "old")]), home, new Set()).events).toEqual([]);
+  });
+
   it("reconciles unresolved launch attention with no cursor, including after restart", () => {
     const asking = shellViews([shell("a", { pendingRuntimeRequest: request("p") })]);
     const launched = run(new Map(), asking, watching("a"), new Set());

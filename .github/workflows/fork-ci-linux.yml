@@ -1,9 +1,5 @@
 name: Fork CI Linux
 
-# Callers use this file at @main, so a pull request cannot change its runner
-# choice. That choice reads the github context, which a pull request cannot
-# edit, and the route job below, whose script also comes from main.
-
 on:
   workflow_call:
 
@@ -11,173 +7,66 @@ permissions:
   contents: read
 
 jobs:
-  # Picks the Blacksmith label while this month's tally leaves room. An
-  # untrusted event, such as a fork pull request, skips every step, so the
-  # output stays empty and the job runs hosted.
-  route:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      blacksmith_linux: ${{ steps.blacksmith.outputs.blacksmith_linux }}
-    env:
-      TRUSTED: >-
-        ${{ github.repository == 'issuelt/t3code' && (
-            (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-            ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')
-        ) }}
-    steps:
-      # This file runs from main, so the router comes from main too, never from a pull request.
-      # A plain fetch: actions/checkout without persisted credentials trips on the .repos/ gitlinks.
-      - name: Check out the router from main
-        if: env.TRUSTED == 'true'
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          git init -q .
-          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git fetch -q --no-tags --depth=1 origin refs/heads/main
-          git sparse-checkout set --no-cone '/.github/scripts/'
-          git -c checkout.workers=0 checkout -q --detach FETCH_HEAD
-      - name: Decide Blacksmith
-        id: blacksmith
-        if: env.TRUSTED == 'true'
-        continue-on-error: true
-        env:
-          BLACKSMITH_ROUTING: ${{ vars.BLACKSMITH_ROUTING }}
-          BLACKSMITH_RESERVE_KINDS: linux
-          BLACKSMITH_KINDS: linux
-          BLACKSMITH_LINUX_LABEL: ${{ vars.BLACKSMITH_LINUX_LABEL }}
-          GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/route-blacksmith.sh
-
-  # GitHub has no queue timeout for a job. If check waits 5 minutes for a
-  # Blacksmith runner, this cancels the run, and blacksmith-rerun.yml reruns it
-  # with the label left hosted.
-  watchdog:
-    needs: route
-    if: ${{ !cancelled() && needs.route.outputs.blacksmith_linux != '' }}
-    runs-on: ubuntu-24.04
-    # 5 minutes of queue, polls every 20 seconds, and up to 3 failed polls.
-    timeout-minutes: 10
-    # A watchdog that cannot run must not fail a green run, even outside its steps.
-    continue-on-error: true
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      # The script comes from main, like the router, never from a pull request.
-      - name: Check out the watchdog from main
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          git init -q .
-          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git fetch -q --no-tags --depth=1 origin refs/heads/main
-          git sparse-checkout set --no-cone '/.github/scripts/'
-          git -c checkout.workers=0 checkout -q --detach FETCH_HEAD
-      - name: Wait for every Blacksmith job to get a runner
-        id: watch
-        # A failed watch cancels nothing and must not turn a green run red.
-        continue-on-error: true
-        env:
-          BLACKSMITH_LABELS: ${{ needs.route.outputs.blacksmith_linux }}
-          GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/blacksmith-watchdog.cjs watch stalled
-      # blacksmith-rerun.yml reruns a cancelled run only when this artifact exists.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        id: marker
-        if: steps.watch.outputs.stalled == 'true'
-        continue-on-error: true
-        with:
-          # Each watchdog has its own name, so two that stall together cannot overwrite each other.
-          name: blacksmith-stalled-attempt-${{ github.run_attempt }}-check
-          path: stalled/blacksmith-stalled.json
-          if-no-files-found: error
-          retention-days: 2
-      # A run with no marker would stay cancelled, so a failed upload cancels nothing.
-      - name: Cancel the run
-        if: steps.marker.outcome == 'success'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/blacksmith-watchdog.cjs cancel
-
   check:
-    needs: route
-    # A failed route job still leaves the check to run, on a hosted runner.
-    if: ${{ !cancelled() }}
     name: Fork changed-file checks
-    runs-on: >-
-      ${{ fromJSON(
-        github.repository == 'issuelt/t3code' && (
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-          ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')
-        )
-        && needs.route.outputs.blacksmith_linux != '' && format('"{0}"', needs.route.outputs.blacksmith_linux)
-        || '"ubuntu-24.04"') }}
-    # route-blacksmith.sh reserves this many minutes for the job.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      tree: ${{ steps.source.outputs.tree }}
     permissions:
       contents: read
       actions: read
     steps:
-      # A merge whose tree equals a pull request head that already passed was tested there.
-      - name: Skip a push whose tree already passed its pull request
-        id: gate
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -uo pipefail
-          api() {
-            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/$1"
-          }
-          tree="$(api "commits/$GITHUB_SHA" | jq -r .commit.tree.sha)" || exit 0
-          [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || exit 0
-          heads="$(api "commits/$GITHUB_SHA/pulls" | jq -r '.[] | select(.merged_at != null) | .head.sha')" || exit 0
-          for head in $heads; do
-            head_tree="$(api "commits/$head" | jq -r .commit.tree.sha)" || continue
-            [[ "$head_tree" =~ ^[0-9a-f]{40}$ && "$head_tree" == "$tree" ]] || continue
-            passed="$(api "actions/workflows/fork-ci.yml/runs?event=pull_request&status=success&head_sha=$head" | jq -r .total_count)" || continue
-            if [[ "$passed" =~ ^[1-9] ]]; then
-              echo "Tree $tree already passed Fork CI at pull request head $head."
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
-        if: steps.gate.outputs.skip != 'true'
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - name: Verify checkout and parents
+        id: source
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git rev-parse HEAD^1)" == "$BASE" ]]
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$(git rev-parse HEAD^2)" == "$HEAD" ]]
+          fi
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
-        if: steps.gate.outputs.skip != 'true'
         with:
           node-version-file: package.json
           cache: true
           run-install: true
       - name: Check Home delivery and workflow retry
-        if: steps.gate.outputs.skip != 'true'
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if ! git diff --quiet "$BASE_REF" HEAD -- package.json .github/workflows/fork-ci-linux.yml \
+          if [[ "$GITHUB_EVENT_NAME" == push ]] || ! git diff --quiet "$BASE_REF" HEAD -- package.json .github/workflows/fork-ci-linux.yml \
             apps/server/scripts/home.vitest.ts apps/server/src/home \
+            apps/server/src/persistence/ForkMigrations apps/server/src/persistence/ForkMigrations.ts \
             apps/server/src/orchestration-v2/{CoordinationDelivery,DelegatedCompletionDelivery.test,EffectOutbox,EffectWorker,EventSink,ThreadManagementService,ThreadLaunchService.test}.ts \
             apps/server/src/workflows/{WorkflowEngine,WorkflowStore,WorkflowStore.test,Workflows.test}.ts; then
             vp run check:home
           fi
       - name: Install test browsers
-        if: steps.gate.outputs.skip != 'true'
         run: |
           node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
           node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
       - name: Check changed files
-        if: steps.gate.outputs.skip != 'true'
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
         # Upstream syncs change hundreds of test files; the default 900s step limit cannot fit them.
         run: vp run check:changed "$BASE_REF" --timeout 2400
+
+  proof:
+    needs: check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    name: PR ${{ github.event.pull_request.number }} ${{ github.sha }} ${{ needs.check.outputs.tree }}
+    steps:
+      - name: Record tested tree ${{ github.event.pull_request.base.sha }}
+        env:
+          TREE: ${{ needs.check.outputs.tree }}
+        run: '[[ "$TREE" =~ ^[0-9a-f]{40}$ ]]'

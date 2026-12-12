@@ -1,0 +1,125 @@
+name: Fork Promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full tested main SHA
+        required: true
+        type: string
+      build_run:
+        description: Inspected Issuelt Nightly Package run ID (first attempt only)
+        required: true
+        type: string
+      tag:
+        description: Exact new nightly tag including v
+        required: true
+        type: string
+      manifest_sha256:
+        description: SHA-256 of the inspected asset manifest including SHA256SUMS
+        required: true
+        type: string
+      confirm:
+        description: Type PUBLISH followed by a space and the exact tag
+        required: true
+        type: string
+
+concurrency: issuelt-nightly-package-main
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    if: github.repository == 'issuelt/t3code' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      pull-requests: read
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      REVISION: ${{ inputs.revision }}
+      MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+    steps:
+      - name: Require a deliberate promotion
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == issuelt/t3code && "$GITHUB_REF" == refs/heads/main && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$REVISION" == "$GITHUB_SHA" ]]
+          [[ "$BUILD_RUN" =~ ^[1-9][0-9]*$ && "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ && "$CONFIRM" == "PUBLISH $TAG" ]]
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/fork
+            .github/scripts
+      - name: Download only the inspected build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" | jq -e --arg sha "$REVISION" --arg run "$BUILD_RUN" '
+            (.id | tostring) == $run and .path == ".github/workflows/fork-nightly-package.yml" and
+            .name == "Issuelt Nightly Package" and
+            .event == "workflow_dispatch" and .head_repository.full_name == "issuelt/t3code" and
+            .head_sha == $sha and .head_branch == "main" and .run_attempt == 1 and
+            .status == "completed" and .conclusion == "success"' >/dev/null
+          for artifact in desktop-linux-x64 desktop-mac-arm64 desktop-win-x64 android-apk; do
+            gh run download "$BUILD_RUN" -R "$GITHUB_REPOSITORY" -n "$artifact" -D "incoming/$artifact"
+          done
+      - name: Match every file to the reviewed manifest
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          version=${TAG#v}
+          python3 -P -s .github/fork/stage-nightly.py "$version"
+          (
+            cd release-assets
+            printf '%s\n' * > ../names
+            sha256sum -- * > ../manifest
+          )
+          bash .github/fork/release-assets.sh check "$version" names release-assets/SHA256SUMS
+          echo "$MANIFEST_SHA256  manifest" | sha256sum --check --strict
+      - name: Require successful main checks and build, current tip and new nightly
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const { TAG: tag, BUILD_RUN: run_id, REVISION: sha } = process.env;
+            const { repo } = context;
+            const tested = require('./.github/fork/tested-main.cjs');
+            await tested.build({ github, context, sha, run_id });
+            const releases = [];
+            const tags = new Map();
+            for await (const { data } of github.paginate.iterator(github.rest.repos.listTags, { ...repo, per_page: 100 })) {
+              for (const item of data) {
+                if (tested.sameVersion(item.name, tag) || (item.commit.sha === sha && item.name.includes('-nightly.')))
+                  throw new Error('Nightly tag already exists');
+                tags.set(item.name, item.commit.sha);
+              }
+            }
+            for await (const { data } of github.paginate.iterator(github.rest.repos.listReleases, { ...repo, per_page: 100 })) {
+              for (const release of data) {
+                releases.push(release.tag_name);
+                if (release.tag_name === tag || release.target_commitish === sha)
+                  throw new Error('Release or draft already exists for this tag or SHA');
+                const target = release.draft ? release.target_commitish : tags.get(release.tag_name);
+                if (!/^[a-f0-9]{40}$/.test(target) || target === sha)
+                  throw new Error('Unresolved or previously released revision');
+              }
+            }
+            tested.nextRun(releases, tag);
+            await tested({ github, context, sha });
+      - name: Reserve a fresh tag and publish without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          gh release create "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --verify-tag --target "$GITHUB_SHA" \
+            --title "Fork nightly $TAG" --notes "Built from $GITHUB_SHA in run $BUILD_RUN. Manifest SHA-256: $MANIFEST_SHA256." --prerelease

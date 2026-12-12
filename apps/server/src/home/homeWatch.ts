@@ -270,7 +270,7 @@ export function listViews(
 
 /**
  * Compares one environment's live list of listed threads with what was seen before. A new manual watch
- * starts with a baseline. A launch or restored watch reconciles outstanding attention. A watched thread missing from a
+ * ignores history but still reports pending approvals. A watched thread missing from a
  * `complete` list was settled, archived or deleted, and its watch ends.
  */
 export function diffWatchedThreads(input: {
@@ -304,8 +304,10 @@ export function diffWatchedThreads(input: {
     const key = homeWatchKey(input.environmentId, view.threadId);
     const fresh = watch?.reason === "launched" && !input.knownWatchKeys.has(key);
     const seen = input.previous.get(view.threadId);
+    const pendingApproval =
+      watch?.reason === "requested" && view.attention?.kind === "approval" && !view.ended;
     const prior =
-      fresh && seen?.launchSeen !== true
+      (fresh && seen?.launchSeen !== true) || (pendingApproval && !seen)
         ? UNSEEN
         : (seen ??
           (watch !== undefined &&

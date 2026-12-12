@@ -1,4 +1,4 @@
-name: Fork CI
+name: Issuelt Change Checks
 
 on:
   pull_request:
@@ -11,15 +11,10 @@ permissions:
   actions: read
 
 concurrency:
-  group: fork-ci-${{ github.event.pull_request.number || github.sha }}
+  group: issuelt-change-checks-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The callee at @main picks Blacksmith for same-repo PRs and main pushes while the budget allows, and a hosted runner otherwise.
   check:
     if: github.repository == 'issuelt/t3code'
-    uses: issuelt/t3code/.github/workflows/fork-ci-linux.yml@main
-    # A ceiling: the callee's watchdog needs actions: write to cancel the run; its other jobs set less.
-    permissions:
-      contents: read
-      actions: write
+    uses: ./.github/workflows/fork-ci-linux.yml

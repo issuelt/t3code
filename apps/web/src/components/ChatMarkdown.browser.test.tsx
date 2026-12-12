@@ -616,16 +616,20 @@ describe("ChatMarkdown favicon privacy", () => {
   it("suppresses private link images while preserving public links across updates", async () => {
     setup();
     const markdown = (url: string) => <ChatMarkdown cwd="/tmp/project" text={`[Link](${url})`} />;
-    await using screen = await render(markdown("https://example.com"));
-    const { container, rerender } = screen;
+    const container = document.createElement("div");
+    container.hidden = true;
+    const publicLink = () => markdown("https://privacy-fixture.example.com");
+    await using screen = await render(publicLink(), { container });
+    const { rerender } = screen;
+    expect(container.querySelector("img")?.loading).toBe("lazy");
     expect([...container.querySelectorAll("img")].map((image) => image.src)).toEqual([
-      "https://www.google.com/s2/favicons?domain=example.com&sz=32",
+      "https://www.google.com/s2/favicons?domain=privacy-fixture.example.com&sz=32",
     ]);
     for (const url of ["http://192.168.1.10:8080", "http://localhost:3000", "http://home.arpa"]) {
       await rerender(markdown(url));
       expect(container.querySelectorAll("img")).toHaveLength(0);
     }
-    await rerender(markdown("https://example.com"));
+    await rerender(publicLink());
     expect(container.querySelectorAll("img")).toHaveLength(1);
     await rerender(markdown("https://github.com/pingdotgg/t3code/pull/1"));
     expect(container.querySelectorAll("img")).toHaveLength(0);

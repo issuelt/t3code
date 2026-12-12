@@ -1,19 +1,5 @@
 name: Fork Release Platform
 
-# Adds one platform's desktop installer, update feed, and CLI archive to a nightly built
-# without them, such as a rerun after one platform failed. Uses Fork Release's build steps on
-# GitHub-hosted runners, except macOS, which builds on the FORK_MAC_RUNNER runner (plum) and
-# signs with the fork certificate.
-# Windows builds on hosted Linux through fork-release-windows-build.yml and embeds the draft's
-# Linux CLI archive as the WSL runtime, so upload the Linux assets first.
-# Create the nightly as a draft so no updater offers it half-built, then run this once per
-# missing platform. The run that completes the nightly publishes it.
-#   gh release create v<version> --draft --prerelease --target <sha> <linux assets> SHA256SUMS
-#   gh workflow run fork-release-platform.yml -R issuelt/t3code -f tag=v<version> -f platform=mac
-# Without Actions, build Windows the same way in Docker on any Linux host, then upload it:
-#   .github/fork/windows-build.sh docker <sha> <version> out t3-<version>-linux-x64.tar.gz
-#   GITHUB_REPOSITORY=issuelt/t3code .github/fork/release-assets.sh add v<version> out/assets
-
 on:
   workflow_dispatch:
     inputs:
@@ -25,43 +11,57 @@ on:
         required: true
         type: choice
         options: [mac, win]
-      # Builds the dispatched branch with the tag's version and uploads nothing, to test a change
-      # to the build: gh workflow run fork-release-platform.yml --ref <branch> -f dry_run=true ...
-      dry_run:
-        required: false
-        type: boolean
-        default: false
+      revision:
+        description: Full tested main SHA for an artifact-only rebuild
+        required: true
+        type: string
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 jobs:
-  # Hosted, since the self-hosted Mac runner has no gh.
   resolve:
+    if: github.repository == 'issuelt/t3code' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    permissions:
+      actions: read
+      pull-requests: read
+      contents: read
     runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.sha.outputs.sha }}
       version: ${{ steps.sha.outputs.version }}
     steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/fork
+            .github/scripts
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          REVISION: ${{ inputs.revision }}
+        with:
+          script: |
+            await require('./.github/fork/tested-main.cjs')({ github, context, sha: process.env.REVISION });
       - name: Resolve the tag
         id: sha
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          REVISION: ${{ inputs.revision }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]] || { echo "Not a nightly tag: $TAG" >&2; exit 1; }
-          # A draft has no tag yet, only the commit it was created with.
-          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null ||
-            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)"
-          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "$TAG does not name a commit; create the draft with --target <sha>" >&2; exit 1; }
-          [[ "$DRY_RUN" == true ]] && sha="$GITHUB_SHA"
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" | jq -er --arg ref "refs/tags/$TAG" '
+            select(.ref == $ref and .object.type == "commit") | .object.sha | select(test("^[a-f0-9]{40}$"))')
+          [[ "$sha" == "$REVISION" && "$sha" == "$GITHUB_SHA" ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
   build-win:
-    if: inputs.platform == 'win'
+    if: inputs.platform == 'win' && github.run_attempt == 1
     needs: resolve
     uses: ./.github/workflows/fork-release-windows-build.yml
     with:
@@ -72,9 +72,9 @@ jobs:
 
   build:
     name: Build ${{ inputs.platform }}
-    if: inputs.platform == 'mac'
+    if: inputs.platform == 'mac' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: resolve
-    runs-on: ${{ vars.FORK_MAC_RUNNER || 'macos-15' }}
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - name: Resolve the platform
@@ -98,8 +98,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # A self-hosted runner keeps the last job's checkout and build outputs.
-          find . -mindepth 1 -delete
           git init .
           git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
           git fetch --no-tags --depth=1 origin "$SHA"
@@ -118,6 +116,13 @@ jobs:
 
       # Squirrel.Mac installs an update only if it satisfies the running app's
       # designated requirement, which pins this certificate.
+      - name: Recheck tested main before signing
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          REVISION: ${{ inputs.revision }}
+        with:
+          script: |
+            await require('./.github/fork/tested-main.cjs')({ github, context, sha: process.env.REVISION });
       - name: Import fork macOS signing certificate
         env:
           P12: ${{ secrets.FORK_MAC_SIGNING_P12 }}
@@ -202,40 +207,6 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
-      # The self-hosted runner keeps $RUNNER_TEMP between jobs, so an unlocked
-      # keychain left there would let any later job sign as the fork.
       - name: Remove fork macOS signing keychain
         if: always()
         run: .github/fork/mac-signing-keychain.sh cleanup
-
-  # Stays on Linux: only this job holds contents: write.
-  upload:
-    needs: [build, build-win]
-    # One of the two build jobs is skipped.
-    if: ${{ !cancelled() && !failure() && !inputs.dry_run }}
-    runs-on: ubuntu-24.04
-    # Each platform's run rewrites SHA256SUMS, so uploads to one nightly take turns.
-    concurrency:
-      group: fork-release-upload-${{ inputs.tag }}
-    permissions:
-      contents: write
-    steps:
-      - name: Check out the release script
-        run: |
-          set -euo pipefail
-          git init -q .
-          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
-          git sparse-checkout set --no-cone '/.github/fork/'
-          git -c checkout.workers=0 checkout -q --detach FETCH_HEAD
-
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: desktop-${{ inputs.platform }}
-          path: release-assets
-
-      - name: Upload to the release and update SHA256SUMS
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-        run: bash .github/fork/release-assets.sh add "$TAG" release-assets

@@ -37,7 +37,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { expireActivity } from "./homeDelivery.ts";
+import { encodeActivity, expireActivity } from "./homeDelivery.ts";
 import * as HomeRemoteRequests from "./HomeRemoteRequests.ts";
 import * as HomeService from "./HomeService.ts";
 import {
@@ -168,7 +168,18 @@ const make = Effect.gen(function* () {
     const id = EnvironmentId.make(row.environment_id);
     const state = yield* decodeCursor(row.state).pipe(Effect.orDie);
     const states = restored.get(id) ?? new Map<ThreadId, WatchedThreadState>();
-    states.set(state.threadId, state);
+    // Earlier versions could baseline a pending manual approval without reporting it.
+    // Recheck only missing receipts against the next live sample.
+    const attention = state.attention;
+    if (attention?.some((key) => key.startsWith("approval:"))) {
+      const reported = yield* sql<{
+        key: string;
+      }>`SELECT value AS key FROM json_each(${encodeActivity(attention)})
+        WHERE value NOT LIKE 'approval:%' OR EXISTS (
+          SELECT 1 FROM home_delivery_keys WHERE id='activity:' || json_array(${id},${state.threadId},'approval',value)
+        )`.pipe(Effect.orDie);
+      states.set(state.threadId, { ...state, attention: reported.map((row) => row.key) });
+    } else states.set(state.threadId, state);
     restored.set(id, states);
   }
   for (const [id, states] of restored) previous.set(id, states);

@@ -22,6 +22,7 @@ import {
   EnvironmentId,
   GitCommandError,
   MessageId,
+  OrchestratorMcpFailure,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -50,6 +51,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as HomeRemoteRequests from "../home/HomeRemoteRequests.ts";
+import * as HomeService from "../home/HomeService.ts";
+import * as HomeWorkspace from "../home/HomeWorkspace.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -160,6 +166,9 @@ interface HarnessOptions {
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly git?: Partial<GitWorkflow.GitWorkflowService["Service"]>;
   readonly afterThreadRead?: Effect.Effect<void>;
+  readonly interceptMessage?: (
+    dispatch: Orchestrator.OrchestratorV2["Service"]["dispatch"],
+  ) => Orchestrator.OrchestratorV2["Service"]["dispatch"];
   readonly dispatch?: (
     command: Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0],
     dispatch: ThreadManagement.ThreadManagementService["Service"]["dispatch"],
@@ -185,6 +194,10 @@ function makeHarness(options: HarnessOptions = {}) {
         service
           .getThreadRecords(id, fields, filter)
           .pipe(Effect.tap(() => options.afterThreadRead ?? Effect.void)),
+    })),
+    Layer.updateService(Orchestrator.OrchestratorV2, (service) => ({
+      ...service,
+      dispatch: options.interceptMessage?.(service.dispatch) ?? service.dispatch,
     })),
     Layer.provide(layerOrchestrator),
     Layer.provide(layerServerSettings),
@@ -851,6 +864,635 @@ it.effect.each([
       );
     }).pipe(Effect.provide(harness.layer));
   }),
+);
+
+it.effect.each(["signal", "direct reply"])(
+  "holds a delayed %s when the watcher reports failure before the peer identifies the continuation",
+  (path) =>
+    Effect.gen(function* () {
+      const peer = {
+        environmentId: EnvironmentId.make("studio"),
+        threadId: ThreadId.make("worker"),
+      };
+      const older = RunId.make("older");
+      const continued = RunId.make("continued");
+      const waiting = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void>();
+      const delivered = yield* Deferred.make<void>();
+      const base = Layer.mergeAll(
+        makeHarness().layer,
+        Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("hub")),
+        }),
+        Layer.mock(HomeWorkspace.HomeWorkspace)({
+          root: "/repo",
+          ensureProject: Effect.succeed({ projectId, workspaceRoot: "/repo" }),
+        }),
+        Layer.mock(PeerForwarding.PeerForwarding)({
+          waitForThread: (_scope, _environment, input) =>
+            input.timeoutMs === 1
+              ? Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Peer temporarily unreachable",
+                  }),
+                )
+              : Effect.gen(function* () {
+                  yield* Deferred.succeed(waiting, undefined);
+                  yield* Deferred.await(finish);
+                  return {
+                    threadId: peer.threadId,
+                    runId: continued,
+                    status: "failed" as const,
+                    timedOut: false,
+                  };
+                }),
+        }),
+      );
+      const follower = HomeRemoteRequests.layer.pipe(
+        Layer.updateService(ThreadManagement.ThreadManagementService, (threads) => ({
+          ...threads,
+          deliverCoordinationResult: (input, actor) =>
+            threads
+              .deliverCoordinationResult(input, actor)
+              .pipe(Effect.tap(() => Deferred.succeed(delivered, undefined))),
+        })),
+        Layer.provideMerge(base),
+      );
+      const services = HomeService.layer.pipe(Layer.provideMerge(follower));
+      yield* Effect.gen(function* () {
+        const home = yield* HomeService.HomeService;
+        const remote = yield* HomeRemoteRequests.HomeRemoteRequests;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const { threadId } = yield* home.enable({ modelSelection });
+        yield* home.updateWatches(threadId, (settings) => ({ ...settings, watchAll: true }));
+        yield* remote.track({
+          ...peer,
+          requesterThreadId: threadId,
+          messageId: MessageId.make("asked"),
+          runId: older,
+        });
+        yield* Deferred.await(waiting);
+        const report = home.report({
+          events: [{ ...peer, kind: "failed", title: "Worker", runId: continued }],
+        });
+        yield* report;
+        const before = (yield* threads.getThreadProjection(threadId)).messages;
+        assert.lengthOf(before, 1);
+        assert.include(before[0]!.text, "Failed");
+        const reply =
+          path === "direct reply"
+            ? yield* threads.deliverCoordinationResult(
+                {
+                  threadId,
+                  requestMessageId: MessageId.make("home-request:studio:asked"),
+                  text: "Stale",
+                },
+                peer,
+              )
+            : yield* threads.sendToThread({
+                threadId,
+                projectId,
+                commandId: CommandId.make("late"),
+                messageId: MessageId.make("late"),
+                linkedSender: { ...peer, title: "Worker" },
+                mode: "auto",
+                text: "Stale",
+                attachments: [],
+                createdBy: "agent",
+                creationSource: "mcp",
+                homeSignal: { kind: "result", environmentId: peer.environmentId, runId: older },
+              });
+        yield* Deferred.succeed(finish, undefined);
+        yield* Deferred.await(delivered);
+        yield* report;
+        assert.equal(reply.delivery, "recorded");
+        const { messages } = yield* threads.getThreadProjection(threadId);
+        assert.deepStrictEqual(messages, before);
+      }).pipe(Effect.provide(services));
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each(["signal", "direct"])(
+  "reconciles a refused wait and protects the first %s through a restart during delivery",
+  (path) =>
+    Effect.gen(function* () {
+      const peer = {
+        environmentId: EnvironmentId.make("studio"),
+        threadId: ThreadId.make("worker"),
+      };
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const { threadId } = yield* launches.launch(
+        launchInput({ command: "create-reconcile", thread: "home:reconcile" }),
+      );
+      const runId = RunId.make("independent");
+      const requestMessageId = MessageId.make("home-request:studio:asked");
+      const failed = MessageId.make("other");
+      yield* threads.registerCoordinationRequest({
+        requesterThreadId: threadId,
+        responder: peer,
+        requestMessageId: failed,
+      });
+      const send = (text: string) =>
+        path === "direct"
+          ? threads.deliverCoordinationResult({ threadId, requestMessageId, text }, peer)
+          : threads.sendToThread({
+              threadId,
+              projectId,
+              commandId: CommandId.make(text),
+              messageId: MessageId.make(text),
+              linkedSender: { ...peer, title: "Worker" },
+              mode: "auto",
+              text,
+              attachments: [],
+              createdBy: "agent",
+              creationSource: "mcp",
+              homeSignal: { kind: "result", environmentId: peer.environmentId, runId },
+            });
+      const entered = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+      const refuse = yield* Deferred.make<void>();
+      const selected = yield* Deferred.make<string>();
+      const delivered = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+      let waits = 0;
+      const denied = new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "Unavailable",
+      });
+      const service = HomeRemoteRequests.layer.pipe(
+        Layer.updateService(ThreadManagement.ThreadManagementService, (original) => ({
+          ...original,
+          deliverCoordinationResult: (input, actor) =>
+            Effect.gen(function* () {
+              if (waits === 2) {
+                yield* Deferred.succeed(selected, input.text);
+                return yield* Effect.never;
+              }
+              yield* Deferred.succeed(delivered, yield* Effect.fiber);
+              return yield* original.deliverCoordinationResult(input, actor);
+            }),
+        })),
+        Layer.provide(
+          Layer.mock(PeerForwarding.PeerForwarding)({
+            waitForThread: () =>
+              Effect.gen(function* () {
+                if (++waits === 1) {
+                  yield* Deferred.succeed(entered, yield* Effect.fiber);
+                  yield* Deferred.await(refuse);
+                  return yield* denied;
+                }
+                return {
+                  threadId: peer.threadId,
+                  runId,
+                  status: "completed" as const,
+                  timedOut: false,
+                };
+              }),
+            readThread: () =>
+              Effect.fail(
+                path === "direct"
+                  ? denied
+                  : new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: "Peer offline after confirmation",
+                    }),
+              ),
+          }),
+        ),
+        Layer.fresh,
+      );
+      yield* Effect.gen(function* () {
+        const remote = yield* HomeRemoteRequests.HomeRemoteRequests;
+        yield* remote.start();
+        yield* remote.track({
+          ...peer,
+          requesterThreadId: threadId,
+          messageId: MessageId.make("asked"),
+          runId,
+        });
+        const first = yield* Deferred.await(entered);
+        yield* threads.deliverCoordinationResult(
+          {
+            threadId,
+            requestMessageId: failed,
+            sourceRunId: RunId.make("continued"),
+            failed: true,
+            text: "Failure",
+          },
+          peer,
+        );
+        assert.equal((yield* send("Keep")).delivery, "recorded");
+        yield* Deferred.succeed(refuse, undefined);
+        yield* Fiber.await(first);
+        assert.equal((yield* send("After refusal")).delivery, "recorded");
+        yield* TestClock.adjust("4 minutes");
+        assert.equal(waits, 1);
+        yield* TestClock.adjust("1 minute");
+        assert.equal(yield* Deferred.await(selected), "Keep");
+      }).pipe(Effect.provide(service), Effect.scoped);
+      assert.equal((yield* send("After restart")).delivery, "recorded");
+      yield* Effect.gen(function* () {
+        yield* (yield* HomeRemoteRequests.HomeRemoteRequests).start();
+        yield* Fiber.await(yield* Deferred.await(delivered));
+        yield* TestClock.adjust("5 minutes");
+        assert.equal(waits, 3);
+        assert.deepStrictEqual(
+          (yield* threads.getThreadProjection(threadId)).messages.map((m) => m.text),
+          ["Failure", "Keep"],
+        );
+      }).pipe(Effect.provide(service), Effect.scoped);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          makeHarness().layer,
+          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("hub")),
+          }),
+        ),
+      ),
+    ),
+);
+
+it.effect.each([false, true])(
+  "holds an unresolved older reply across a linked failure and closes only confirmed ancestors, continuation registered first %s",
+  (reversed) => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const { threadId } = yield* launches.launch(
+        launchInput({ command: "create-split", thread: "home:split" }),
+      );
+      const actor = {
+        environmentId: EnvironmentId.make("peer"),
+        threadId: ThreadId.make("worker"),
+      };
+      const sql = yield* SqlClient.SqlClient;
+      const register = (id: string) =>
+        Effect.gen(function* () {
+          yield* threads.registerCoordinationRequest({
+            requesterThreadId: threadId,
+            requestMessageId: MessageId.make(id),
+            responder: actor,
+          });
+          yield* sql`INSERT INTO home_remote_requests(request_message_id,requester_thread_id,environment_id,thread_id,run_id)
+        VALUES (${id},${threadId},${actor.environmentId},${actor.threadId},${id})`;
+        });
+      const registration = ["older", "separate", "continued"];
+      for (const id of reversed ? registration.toReversed() : registration) yield* register(id);
+      const respond = (id: string, text: string) =>
+        threads.deliverCoordinationResult(
+          { threadId, requestMessageId: MessageId.make(id), text },
+          actor,
+        );
+      const failed = {
+        threadId,
+        requestMessageId: MessageId.make("continued"),
+        sourceRunId: RunId.make("continued"),
+        failed: true,
+        text: "Failure",
+      };
+      const signal = (id: string, attempt = id) =>
+        threads.sendToThread({
+          threadId,
+          projectId,
+          commandId: CommandId.make(attempt),
+          messageId: MessageId.make(attempt),
+          linkedSender: { ...actor, title: "worker" },
+          mode: "auto",
+          text: id,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "mcp",
+          homeSignal: { kind: "result", environmentId: actor.environmentId, runId: RunId.make(id) },
+        });
+      yield* threads.deliverCoordinationResult(failed, actor);
+      assert.equal((yield* signal("older")).delivery, "recorded");
+      // The follower has mapped the request, but has not committed its failure receipt yet.
+      yield* sql`UPDATE home_remote_requests SET terminal_run_id='continued' WHERE request_message_id='older'`;
+      assert.equal((yield* respond("older", "Stale")).delivery, "recorded");
+      assert.equal((yield* respond("separate", "Independent")).delivery, "recorded");
+      assert.deepStrictEqual(
+        yield* sql`SELECT pending_reply FROM home_remote_requests WHERE request_message_id='separate'`,
+        [{ pending_reply: "Independent" }],
+      );
+      const group = {
+        ...failed,
+        requestMessageIds: [MessageId.make("older"), failed.requestMessageId],
+        ancestorRunIds: [RunId.make("older")],
+      };
+      yield* threads.deliverCoordinationResult(group, actor);
+      assert.equal((yield* signal("older", "retry")).delivery, "recorded");
+      yield* register("later");
+      yield* threads.deliverCoordinationResult(failed, actor);
+      yield* respond("later", "Later");
+      yield* signal("unrelated");
+      assert.deepStrictEqual(
+        (yield* threads.getThreadProjection(threadId)).messages.map((m) =>
+          m.text.split("\n").at(-1),
+        ),
+        ["Failure", "Later", "unrelated"],
+      );
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect.each(["same run", "independent run"])(
+  "a refusal before the watcher leaves the failure and any independent answer deliverable: %s",
+  (kind) =>
+    Effect.gen(function* () {
+      const peer = {
+        environmentId: EnvironmentId.make("studio"),
+        threadId: ThreadId.make("worker"),
+      };
+      const runId = RunId.make("requested");
+      const refused = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+      const following = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+      const release = yield* Deferred.make<void>();
+      const denied = new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "Unavailable",
+      });
+      const base = Layer.mergeAll(
+        makeHarness().layer,
+        Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("hub")),
+        }),
+        Layer.mock(HomeWorkspace.HomeWorkspace)({
+          root: "/repo",
+          ensureProject: Effect.succeed({ projectId, workspaceRoot: "/repo" }),
+        }),
+        Layer.mock(PeerForwarding.PeerForwarding)({
+          waitForThread: (_scope, _id, input) =>
+            Effect.gen(function* () {
+              if (input.timeoutMs === 1) return yield* denied;
+              if (yield* Deferred.succeed(refused, yield* Effect.fiber)) return yield* denied;
+              yield* Deferred.succeed(following, yield* Effect.fiber);
+              yield* Deferred.await(release);
+              return {
+                threadId: peer.threadId,
+                runId,
+                status: "completed" as const,
+                timedOut: false,
+              };
+            }),
+          readThread: () => Effect.fail(denied),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const home = yield* HomeService.HomeService;
+        const remote = yield* HomeRemoteRequests.HomeRemoteRequests;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const { threadId } = yield* home.enable({ modelSelection });
+        yield* home.updateWatches(threadId, (settings) => ({ ...settings, watchAll: true }));
+        const track = (id: string) =>
+          remote.track({
+            ...peer,
+            requesterThreadId: threadId,
+            messageId: MessageId.make(id),
+            runId,
+          });
+        yield* track("first");
+        yield* Fiber.await(yield* Deferred.await(refused));
+        const same = kind === "same run";
+        if (!same) yield* track("second");
+        const report = home.report({
+          events: [
+            {
+              ...peer,
+              kind: "failed",
+              title: "Worker",
+              runId: same ? runId : RunId.make("different"),
+            },
+          ],
+        });
+        yield* report;
+        yield* report;
+        const late = yield* threads.deliverCoordinationResult(
+          {
+            threadId,
+            requestMessageId: MessageId.make("home-request:studio:" + (same ? "first" : "second")),
+            text: "Keep",
+          },
+          peer,
+        );
+        assert.equal(late.delivery, "recorded");
+        if (!same) {
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.await(yield* Deferred.await(following));
+        }
+        const { messages } = yield* threads.getThreadProjection(threadId);
+        assert.lengthOf(messages, same ? 1 : 2);
+        assert.include(messages[0]!.text, "Failed");
+        if (!same) assert.equal(messages[1]!.text, "Keep");
+      }).pipe(
+        Effect.provide(
+          HomeService.layer.pipe(
+            Layer.provideMerge(HomeRemoteRequests.layer.pipe(Layer.provideMerge(base))),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each(["before dispatch", "after acceptance", "legacy acceptance", "legacy key only"])(
+  "recovers the reserved Home reply with a denied timeline: %s",
+  (boundary) =>
+    Effect.gen(function* () {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const peer = {
+        environmentId: EnvironmentId.make("studio"),
+        threadId: ThreadId.make("worker"),
+      };
+      const threadId = ThreadId.make("home:reserve");
+      const runId = RunId.make("shared");
+      const requestMessageId = MessageId.make("home-request:studio:first");
+      const paused = yield* Deferred.make<CommandId>();
+      const databaseLayer = SqlitePersistence.layerFromPath(directory + "/statev2.sqlite").pipe(
+        Layer.provide(NodeServices.layer),
+      );
+      const before = makeHarness({
+        databaseLayer,
+        interceptMessage: (dispatch) => (command) =>
+          command.type === "message.dispatch" &&
+          command.commandId.startsWith("coordination-result:")
+            ? Effect.gen(function* () {
+                if (boundary === "after acceptance" || boundary === "legacy acceptance")
+                  yield* dispatch(command);
+                yield* Deferred.succeed(paused, command.commandId);
+                return yield* Effect.never;
+              })
+            : dispatch(command),
+      });
+      const command = yield* Effect.gen(function* () {
+        yield* (yield* ThreadLaunch.ThreadLaunchService).launch(
+          launchInput({ command: "reserve", thread: threadId }),
+        );
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* threads.registerCoordinationRequest({
+          requesterThreadId: threadId,
+          responder: peer,
+          requestMessageId,
+        });
+        yield* sql`INSERT INTO home_remote_requests(request_message_id,requester_thread_id,environment_id,thread_id,run_id)
+          VALUES (${requestMessageId},${threadId},${peer.environmentId},${peer.threadId},${runId})`;
+        yield* threads
+          .deliverCoordinationResult(
+            { threadId, requestMessageId, sourceRunId: runId, text: "Keep" },
+            peer,
+          )
+          .pipe(Effect.forkScoped);
+        const id = yield* Deferred.await(paused);
+        if (boundary.startsWith("legacy")) yield* sql`DELETE FROM home_result_reservations`;
+        if (boundary === "before dispatch") {
+          yield* sql`INSERT INTO home_remote_requests(request_message_id,requester_thread_id,environment_id,thread_id,run_id)
+            VALUES ('home-request:studio:later',${threadId},${peer.environmentId},${peer.threadId},${runId})`;
+        }
+        return id;
+      }).pipe(Effect.scoped, Effect.provide(before.layer));
+      const reading = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+      const base = Layer.mergeAll(
+        makeHarness({ databaseLayer }).layer,
+        Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("hub")),
+        }),
+        Layer.mock(PeerForwarding.PeerForwarding)({
+          waitForThread: () =>
+            Effect.succeed({
+              threadId: peer.threadId,
+              runId,
+              status: "completed" as const,
+              timedOut: false,
+            }),
+          readThread: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(reading, yield* Effect.fiber);
+              return yield* new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: "Unavailable",
+              });
+            }),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        yield* (yield* HomeRemoteRequests.HomeRemoteRequests).start();
+        assert.isTrue(Exit.isSuccess(yield* Fiber.await(yield* Deferred.await(reading))));
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const sql = yield* SqlClient.SqlClient;
+        if (boundary === "legacy key only") {
+          assert.deepStrictEqual(
+            yield* sql`SELECT answered,wait_refused FROM home_remote_requests`,
+            [{ answered: 0, wait_refused: 1 }],
+          );
+          assert.isEmpty((yield* threads.getThreadProjection(threadId)).messages);
+          assert.isEmpty(yield* sql`SELECT * FROM home_activity`);
+          return;
+        }
+        assert.deepStrictEqual(
+          (yield* threads.getThreadProjection(threadId)).messages.map((m) => [m.id, m.text]),
+          [[command, "Keep"]],
+        );
+        assert.deepStrictEqual(
+          yield* sql`SELECT command_id,json_extract(payload_json,'$.text') AS text FROM home_activity`,
+          [{ command_id: command, text: "Keep" }],
+        );
+        assert.isEmpty(yield* sql`SELECT * FROM home_result_reservations`);
+        assert.isEmpty(
+          yield* sql`SELECT * FROM home_remote_requests WHERE answered=0 OR wait_refused=1`,
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(HomeRemoteRequests.layer.pipe(Layer.provideMerge(base))),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each(["held", "original signal", "terminal signal"])(
+  "shares the first successful continuation receipt across both run IDs: %s",
+  (first) =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const { threadId } = yield* launches.launch(
+        launchInput({ command: "create-alias", thread: "home:alias" }),
+      );
+      const peer = {
+        environmentId: EnvironmentId.make("studio"),
+        threadId: ThreadId.make("worker"),
+      };
+      const requestMessageId = MessageId.make("asked");
+      yield* threads.registerCoordinationRequest({
+        requesterThreadId: threadId,
+        responder: peer,
+        requestMessageId,
+      });
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO home_remote_requests(request_message_id,requester_thread_id,environment_id,thread_id,run_id)
+      VALUES (${requestMessageId},${threadId},${peer.environmentId},${peer.threadId},'original')`;
+      const send = (run: string, text: string) =>
+        threads.sendToThread({
+          threadId,
+          projectId,
+          commandId: CommandId.make(text),
+          messageId: MessageId.make(text),
+          linkedSender: { ...peer, title: "Worker" },
+          mode: "auto",
+          text,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "mcp",
+          homeSignal: { kind: "result", environmentId: peer.environmentId, runId: RunId.make(run) },
+        });
+      if (first !== "held")
+        yield* send(first === "original signal" ? "original" : "resumed", "First");
+      // Pause at the follower's durable mapping, just before it calls the receiver.
+      yield* sql`UPDATE home_remote_requests SET terminal_run_id='resumed',pending_reply=${first === "held" ? "First" : null}`;
+      if (first === "held") {
+        assert.equal((yield* send("resumed", "Changed")).delivery, "recorded");
+        const steer = MessageId.make("steer");
+        yield* threads.registerCoordinationRequest({
+          requesterThreadId: threadId,
+          requestMessageId: steer,
+          responder: peer,
+        });
+        yield* sql`INSERT INTO home_remote_requests
+          (request_message_id,requester_thread_id,environment_id,thread_id,run_id,terminal_run_id)
+          VALUES (${steer},${threadId},${peer.environmentId},${peer.threadId},'resumed','resumed')`;
+        const competitor = yield* threads.deliverCoordinationResult(
+          { threadId, requestMessageId: steer, text: "Changed direct" },
+          peer,
+        );
+        assert.equal(competitor.delivery, "recorded");
+      }
+      yield* threads.deliverCoordinationResult(
+        {
+          threadId,
+          requestMessageId,
+          sourceRunId: RunId.make("resumed"),
+          text: first === "held" ? "First" : "Fallback",
+        },
+        peer,
+      );
+      yield* sql`UPDATE home_remote_requests SET answered=1, pending_reply=NULL`;
+      const keys =
+        yield* sql`SELECT command_id FROM home_delivery_keys WHERE json_valid(id) AND json_extract(id,'$[3]')='outcome'`;
+      assert.lengthOf(keys, 2);
+      assert.deepStrictEqual(keys[0], keys[1]);
+      yield* send("original", "Late original");
+      yield* send("resumed", "Late terminal");
+      yield* threads.deliverCoordinationResult(
+        { threadId, requestMessageId, text: "Late direct" },
+        peer,
+      );
+      yield* send("independent", "Independent");
+      assert.deepStrictEqual(
+        (yield* threads.getThreadProjection(threadId)).messages.map((m) =>
+          m.text.split("\n").at(-1),
+        ),
+        ["First", "Independent"],
+      );
+    }).pipe(Effect.provide(makeHarness().layer)),
 );
 
 it.effect("retains automation and sender attribution while a message waits in the queue", () => {

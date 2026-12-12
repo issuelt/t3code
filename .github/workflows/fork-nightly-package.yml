@@ -1,57 +1,38 @@
-name: Fork Release
-
-# Publishes the fork's desktop builds and Android APK as nightly-channel prereleases on this
-# repository, which installed fork builds poll through electron-updater, then ships the
-# Android over-the-air update. Upstream's release.yml needs Blacksmith runners and org
-# secrets, so it stays disabled here.
-# Pull requests only build Linux as a packaging canary. A push to main or a dispatch builds
-# every platform and publishes; the schedule publishes when upstream's six-hour gate says a
-# nightly is due. Dispatch with -f publish=false to build every platform without publishing.
-# Linux and Android stages live in fork-release-linux.yml. Windows builds on hosted Linux and
-# runs its native checks on hosted Windows (fork-release-windows-build.yml), as upstream
-# builds it on Linux. macOS builds on the self-hosted runner the FORK_MAC_RUNNER variable names
-# (plum), since hosted Apple Silicon runners often never pick the job up; unset it for macos-15.
-# Every other job is GitHub-hosted, and none uses Blacksmith.
+name: Issuelt Nightly Package
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
-  schedule:
-    # Avoid minute zero, when GitHub scheduled jobs are busiest.
-    - cron: "8,38 * * * *"
   workflow_dispatch:
     inputs:
-      publish:
-        description: Publish the nightly; false builds every platform and uploads only run artifacts
-        required: false
-        type: boolean
-        default: true
+      revision:
+        description: Full tested main SHA to sign and stage for inspection only
+        required: true
+        type: string
 
 concurrency:
-  group: fork-release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: issuelt-nightly-package-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 jobs:
   version:
+    if: github.repository == 'issuelt/t3code' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1))
     uses: ./.github/workflows/fork-release-linux.yml
-    # GitHub checks every nested job against each call, even a skipped one, and the callee's publish
-    # job needs contents: write. This is a ceiling: the callee's other jobs keep contents: read.
-    permissions:
-      contents: write
     with:
       stage: version
+      revision: ${{ inputs.revision }}
 
   # Linux builds in the callee's build stage, so pull requests skip this job.
   desktop:
-    if: github.event_name != 'pull_request' && needs.version.outputs.due == 'true'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: version
     name: Build ${{ matrix.platform }}-${{ matrix.arch }}
-    runs-on: ${{ vars.FORK_MAC_RUNNER || matrix.runner }}
+    runs-on: macos-15
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -60,7 +41,6 @@ jobs:
           - platform: mac
             target: dmg
             arch: arm64
-            runner: macos-15
             rust_target: aarch64-apple-darwin
             resource_key: darwin-arm64
     steps:
@@ -68,8 +48,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # A self-hosted runner keeps the last job's checkout and build outputs.
-          find . -mindepth 1 -delete
           git init .
           git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
           git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
@@ -89,6 +67,13 @@ jobs:
       # Squirrel.Mac installs an update only if it satisfies the running app's
       # designated requirement, which pins this certificate. Ad hoc signatures
       # change every build, so they can never update.
+      - name: Recheck tested main before signing
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          REVISION: ${{ inputs.revision }}
+        with:
+          script: |
+            await require('./.github/fork/tested-main.cjs')({ github, context, sha: process.env.REVISION });
       - name: Import fork macOS signing certificate
         if: matrix.platform == 'mac'
         env:
@@ -172,16 +157,14 @@ jobs:
           path: release-publish/*
           if-no-files-found: error
 
-      # The self-hosted runner keeps $RUNNER_TEMP between jobs, so an unlocked
-      # keychain left there would let any later job sign as the fork.
       - name: Remove fork macOS signing keychain
         if: always() && matrix.platform == 'mac'
         run: .github/fork/mac-signing-keychain.sh cleanup
 
   # Waits for the Linux job, whose CLI archive the Windows app embeds as its WSL runtime.
   desktop-win:
-    if: github.event_name != 'pull_request' && needs.version.outputs.due == 'true'
-    needs: [version, linux]
+    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    needs: [version, signed-linux]
     uses: ./.github/workflows/fork-release-windows-build.yml
     with:
       ref: ${{ github.sha }}
@@ -191,32 +174,20 @@ jobs:
 
   linux:
     needs: version
-    if: needs.version.outputs.due == 'true'
+    if: github.event_name == 'pull_request'
     uses: ./.github/workflows/fork-release-linux.yml
-    # The same ceiling as the version call.
-    permissions:
-      contents: write
     with:
       stage: build
+      version: ${{ needs.version.outputs.version }}
+
+  signed-linux:
+    needs: version
+    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    uses: ./.github/workflows/fork-release-linux.yml
+    with:
+      stage: build
+      revision: ${{ inputs.revision }}
       version: ${{ needs.version.outputs.version }}
     secrets:
       FORK_ANDROID_KEYSTORE: ${{ secrets.FORK_ANDROID_KEYSTORE }}
       FORK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FORK_ANDROID_KEYSTORE_PASSWORD }}
-
-  publish:
-    if: >-
-      github.event_name != 'pull_request' && needs.version.outputs.due == 'true'
-      && (github.event_name != 'workflow_dispatch' || inputs.publish)
-    needs: [version, desktop, desktop-win, linux]
-    uses: ./.github/workflows/fork-release-linux.yml
-    # The same ceiling as the version call.
-    permissions:
-      contents: write
-    with:
-      stage: publish
-      version: ${{ needs.version.outputs.version }}
-      tag: ${{ needs.version.outputs.tag }}
-      name: ${{ needs.version.outputs.name }}
-      runtime_version: ${{ needs.linux.outputs.runtime_version }}
-    secrets:
-      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}

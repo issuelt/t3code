@@ -3,7 +3,13 @@
  * "this thread is `home.threadId`", read on every call, so turning Home off or starting fresh
  * takes the old thread's reach away at once.
  */
-import { expireActivity, encodeActivity as encodeJson, outcomeKey } from "./homeDelivery.ts";
+import {
+  claimDelivery,
+  claimFailure,
+  expireActivity,
+  encodeActivity as encodeJson,
+  claimResult,
+} from "./homeDelivery.ts";
 import { restartChain } from "../orchestration-v2/CoordinationDelivery.ts";
 
 import * as SqlClient from "effect/sql/SqlClient";
@@ -23,6 +29,7 @@ import {
   HomeUnavailableError,
   type HomeWatch,
   RunId,
+  RuntimeRequestId,
   MessageId,
   type ModelSelection,
   ThreadId,
@@ -317,6 +324,32 @@ const make = Effect.gen(function* () {
         WHERE a.home_thread_id=${threadId} AND ${range} AND ${catchUp} ORDER BY a.sequence DESC LIMIT 21`.pipe(
             Effect.mapError(storageError),
           );
+          const row = rows[0];
+          if (detail && row?.kind === "approval") {
+            let text: string | null = null;
+            if (
+              row.environmentId === environmentId &&
+              row.threadId &&
+              row.evidence?.startsWith("approval:")
+            ) {
+              const requestId = RuntimeRequestId.make(row.evidence.slice("approval:".length));
+              const items = yield* threads
+                .getThreadRecords(row.threadId, ["turnItems"], {
+                  turnItemTypes: ["approval_request"],
+                  turnItemRequestIds: [requestId],
+                })
+                .pipe(
+                  Effect.map((records) => records.turnItems),
+                  Effect.orElseSucceed(() => []),
+                );
+              const item = items.find(
+                (entry) => entry.type === "approval_request" && entry.requestId === requestId,
+              );
+              if (item?.type === "approval_request")
+                text = item.prompt?.trim() || item.appName || null;
+            }
+            return { items: [{ ...row, text }], next: null };
+          }
           return { items: rows.slice(0, 20), next: rows.length > 20 ? rows[19]!.id : null };
         }),
       ),
@@ -429,7 +462,12 @@ const make = Effect.gen(function* () {
           (event) => {
             if (event.runId === undefined) return Effect.succeed(false);
             if (event.environmentId !== environmentId)
-              return remoteRequests.answers(event.environmentId, event.threadId, event.runId);
+              return remoteRequests.answers(
+                event.environmentId,
+                event.threadId,
+                event.runId,
+                event.kind === "failed" ? homeThreadId : undefined,
+              );
             const runId = event.runId;
             return threads.getThreadRecords(event.threadId, ["runs"]).pipe(
               Effect.flatMap(({ runs }) =>
@@ -562,8 +600,9 @@ const make = Effect.gen(function* () {
           );
           const destination = home.threadId;
           if (pending.size > 0) {
-            const command =
-              HOME_REPORT_MESSAGE_ID_PREFIX + (yield* random.uuidV4().pipe(Effect.orDie));
+            const command = CommandId.make(
+              HOME_REPORT_MESSAGE_ID_PREFIX + (yield* random.uuidV4().pipe(Effect.orDie)),
+            );
             const eligible = new Set(filtered);
             yield* sql
               .withTransaction(
@@ -573,21 +612,32 @@ const make = Effect.gen(function* () {
                     const receipt =
                       yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${"activity:" + id},${command}) ON CONFLICT DO NOTHING RETURNING id`;
                     if (!receipt.length) continue;
-                    const key =
-                      (event.kind === "completed" || event.kind === "failed") &&
-                      event.runId !== undefined
-                        ? outcomeKey(destination, event, event.runId, event.kind === "failed")
-                        : encodeJson([destination, id]);
                     let included = false;
                     if (eligible.has(event)) {
-                      const claimed =
-                        yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${key},${command}) ON CONFLICT DO NOTHING RETURNING id`;
-                      included = claimed.length > 0;
-                      if (included) {
-                        batch.add(event);
-                        if (event.kind === "failed" && event.runId)
-                          yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${outcomeKey(destination, event, event.runId)},${command}) ON CONFLICT DO NOTHING`;
+                      if (event.kind === "failed" && event.runId !== undefined) {
+                        included = (yield* claimFailure(
+                          sql,
+                          destination,
+                          event,
+                          event.runId,
+                          command,
+                        )).claimed;
+                      } else if (event.kind === "completed" && event.runId !== undefined) {
+                        included = (yield* claimResult(
+                          sql,
+                          destination,
+                          event,
+                          event.runId,
+                          command,
+                        )).claimed;
+                      } else {
+                        included = (yield* claimDelivery(
+                          sql,
+                          encodeJson([destination, id]),
+                          command,
+                        )).claimed;
                       }
+                      if (included) batch.add(event);
                     }
                     yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json,command_id)
                   VALUES(${id},${destination},${event.kind},${encodeJson({ ...event, attentionKeys: attentionKey === undefined ? undefined : [attentionKey] })},${included ? command : null}) ON CONFLICT DO NOTHING`;

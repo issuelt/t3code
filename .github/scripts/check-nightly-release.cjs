@@ -209,6 +209,8 @@ async function readNightlyUpdateFeed({ github, context, fetch = globalThis.fetch
 }
 
 module.exports = {
+  compareNightlies,
+  nightlyVersion,
   assertCommitOnDefaultBranch,
   assertReleaseSource,
   assertNightlyOrder,

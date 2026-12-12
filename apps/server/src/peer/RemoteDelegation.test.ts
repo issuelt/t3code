@@ -588,8 +588,11 @@ const boxToolkitLayer = (thread: BoxThread) => {
       Ref.update(thread.sent, (seen) => [...seen, input.text]).pipe(
         Effect.as(
           (input.mode === "queue"
-            ? { run: { id: boxQueuedRunId, status: "queued" }, delivery: "queued" }
-            : { run: { id: boxLaterRunId, status: "running" }, delivery: "started" }) as never,
+            ? { run: { id: boxQueuedRunId, status: "queued", modelSelection }, delivery: "queued" }
+            : {
+                run: { id: boxLaterRunId, status: "running", modelSelection },
+                delivery: "started",
+              }) as never,
         ),
       ),
   } satisfies Partial<Threads>;
@@ -2474,7 +2477,7 @@ const followUpsBehindEachOther = Effect.fnUntraced(function* (
       threadId: remoteThreadId,
       projectId: boxProject,
       title: "Suite on the box",
-      modelSelection,
+      modelSelection: { ...modelSelection, options: [{ id: "reasoningEffort", value: "high" }] },
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
@@ -2493,6 +2496,8 @@ const followUpsBehindEachOther = Effect.fnUntraced(function* (
       .pipe(
         Effect.map((sent) => {
           expect(sent.isError, JSON.stringify(sent.structuredContent)).toBe(false);
+          expect.soft(sent.structuredContent).not.toHaveProperty("modelSelection");
+          expect.soft(JSON.stringify(sent.content)).not.toContain("modelSelection");
           return (sent.structuredContent as { taskId: NodeId }).taskId;
         }),
       );
@@ -2616,6 +2621,24 @@ it.effect(
         }).toEqual({ active: "interrupted", newerHeld: 50 });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("stores and reports the peer run options for started and queued follow-ups", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, started, queued } = yield* followUpsBehindEachOther(true, true);
+      const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
+      const options = [{ id: "reasoningEffort", value: "high" }];
+      for (const taskId of [started, queued]) {
+        const status = yield* a.call("task_status", { taskId });
+        expect.soft(status.structuredContent).toMatchObject({ taskId, options });
+        expect.soft(tasks.find((task) => task.id === taskId)?.modelSelection).toEqual({
+          ...modelSelection,
+          options,
+        });
+      }
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a follow-up queued there is pending here until its run starts there", () =>

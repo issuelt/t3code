@@ -278,7 +278,13 @@ const handlers = {
         // There the thread's parent is here, so only this side can make a follow-up a task.
         const remote = yield* RemoteDelegation.RemoteDelegation;
         return yield* remote.followUp(scope, environmentId, input, sent);
-      }),
+      }).pipe(
+        Effect.map((result) => {
+          if (!("modelSelection" in result)) return result;
+          const { modelSelection: _, ...reply } = result;
+          return reply;
+        }),
+      ),
   ),
   t3_thread_wait: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

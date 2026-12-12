@@ -569,7 +569,10 @@ const make = Effect.gen(function* () {
           task: request.message,
           ...(finished.title === null ? {} : { title: finished.title }),
           driver: finished.driver,
-          modelSelection: { instanceId: finished.providerInstanceId, model: finished.model },
+          modelSelection: sent.modelSelection ?? {
+            instanceId: finished.providerInstanceId,
+            model: finished.model,
+          },
           remoteChild: {
             environmentId,
             threadId: sent.threadId,

@@ -33,6 +33,7 @@ import {
 } from "../orchestration-v2/CoordinationDelivery.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { linkExistingResult, outcomeKey, resultCommandId } from "./homeDelivery.ts";
 
 /** A linked environment that stops answering is retried, backing off to five minutes. */
 const followRetry = Schedule.exponential(Duration.seconds(2)).pipe(
@@ -116,15 +117,14 @@ export class HomeRemoteRequests extends Context.Service<
       environmentId: EnvironmentId,
       threadId: ThreadId,
       runId: RunId,
+      failedHome?: ThreadId,
     ) => Effect.Effect<boolean>;
     /** Follows every request still owed an answer, including after a restart. */
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
   }
 >()("t3/home/HomeRemoteRequests") {}
 
-const isMcpFailure = Schema.is(OrchestratorMcpFailure);
-
-/** Refusals following again cannot change: the link, the thread or the run there is gone. */
+/** Stop the current attempt when the peer refuses access or no longer knows the run. */
 const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "capability_denied" ||
   error.code === "thread_not_found" ||
@@ -188,7 +188,8 @@ const make = Effect.gen(function* () {
   const markAnswered = (ids: ReadonlyArray<string>) =>
     ids.length === 0
       ? Effect.void
-      : sql`UPDATE home_remote_requests SET answered = 1
+      : sql`UPDATE home_remote_requests SET answered = 1, pending_reply = NULL,
+          wait_refused = 0, deferred_reply = NULL
           WHERE ${sql.in("request_message_id", ids)}`.pipe(Effect.asVoid);
 
   /**
@@ -214,7 +215,7 @@ const make = Effect.gen(function* () {
         ...(beforePosition === undefined ? {} : { beforePosition }),
       });
       // A subagent's answer goes to the thread that delegated it, as it does here.
-      if (read.thread.relationshipToParent === "subagent") return undefined;
+      if (read.thread.relationshipToParent === "subagent") return () => undefined;
       let started = false;
       for (const item of read.items.toReversed()) {
         if (item.runId === runId) items.push(item);
@@ -248,38 +249,77 @@ const make = Effect.gen(function* () {
   const answer = Effect.fn("HomeRemoteRequests.answer")(function* (
     request: HomeRemoteRequest,
     waited: OrchestratorMcpThreadWaitResult,
-    reply: ((latest: MessageId) => string | undefined) | undefined,
+    reply: ((latest: MessageId) => string | undefined) | OrchestratorMcpFailure,
   ) {
     const runId = waited.runId ?? request.runId;
-    // A restart there cut the run and continued it as a new one, which answers its requests now.
-    if (runId !== request.runId) {
-      yield* sql`UPDATE home_remote_requests SET run_id = ${runId}
-        WHERE environment_id = ${request.environmentId} AND thread_id = ${request.threadId}
-          AND run_id = ${request.runId}`;
-    }
     const rows = yield* sql<{
       readonly request_message_id: string;
       readonly run_id: string;
+      readonly pending_reply: string | null;
       readonly answered: number;
-    }>`SELECT request_message_id, run_id, answered FROM home_remote_requests
+    }>`SELECT request_message_id, run_id, coalesce(pending_reply,deferred_reply) AS pending_reply,
+        answered AND NOT wait_refused AS answered FROM home_remote_requests
       WHERE requester_thread_id = ${request.requesterThreadId}
         AND environment_id = ${request.environmentId} AND thread_id = ${request.threadId}
-        AND (run_id = ${runId} OR request_message_id = ${requestMessageId(request)})
+        AND (terminal_run_id = ${runId} OR run_id = ${runId})
       ORDER BY rowid`;
+    const ancestors = [
+      ...new Set(rows.filter((row) => row.run_id !== runId).map((row) => RunId.make(row.run_id))),
+    ];
     const owed = rows.filter((row) => row.answered === 0).map((row) => row.request_message_id);
     const latest = owed.at(-1);
-    const text = latest === undefined ? undefined : reply?.(MessageId.make(latest));
-    // A follower of another request this run answers has delivered its reply.
-    const delivered = rows.some((row) => row.answered === 1 && row.run_id === runId);
-    if (latest !== undefined && (!delivered || waited.status === "failed") && text !== undefined) {
+    if (latest === undefined) return;
+    const held = rows.findLast((row) => row.pending_reply !== null)?.pending_reply;
+    const closed = rows.some((row) => row.answered === 1);
+    let text =
+      (waited.status === "completed" ? held : undefined) ??
+      (typeof reply === "function" ? reply(MessageId.make(latest)) : undefined);
+    let recipient = latest;
+    if (!closed && waited.status !== "failed") {
+      const keys = [runId, ...ancestors].map((id) =>
+        outcomeKey(request.requesterThreadId, request, id),
+      );
+      const winner = yield* sql.withTransaction(linkExistingResult(sql, keys));
+      if (winner !== undefined) {
+        const original = rows.find(
+          (row) => resultCommandId(request, row.request_message_id) === winner,
+        );
+        // Signals and watch reports commit their own pending delivery with the key.
+        // An indexed coordination result keeps its receipt even after Activity is cleared.
+        if (
+          !original ||
+          (yield* sql`SELECT 1 FROM home_delivery_keys WHERE id=${"activity:" + winner}`).length
+        )
+          return yield* markAnswered(owed);
+        recipient = original.request_message_id;
+        const [saved] = yield* sql<{ text: string }>`SELECT text FROM home_result_reservations
+          WHERE command_id=${winner} AND request_message_id=${recipient}`;
+        // Older stores only saved the key. Prefer the accepted message over a changed timeline.
+        text =
+          saved?.text ??
+          (yield* threads.getThreadRecords(request.requesterThreadId, ["messages"], {
+            messageIds: [MessageId.make(winner)],
+          })).messages[0]?.text ??
+          text;
+      }
+      if (text === undefined && typeof reply !== "function") {
+        if (!isFinal(reply)) return yield* reply;
+        // Keep the mapping for other followers and retry on the existing five-minute scan.
+        yield* sql`UPDATE home_remote_requests SET wait_refused = 1
+          WHERE ${sql.in("request_message_id", owed)} AND answered = 0`;
+        return;
+      }
+    }
+    if ((!closed || waited.status === "failed") && text !== undefined) {
       yield* threads.deliverCoordinationResult(
         {
           threadId: request.requesterThreadId,
-          requestMessageId: MessageId.make(latest),
+          requestMessageId: MessageId.make(recipient),
           sourceRunId: runId,
           ...(waited.status === "failed"
             ? {
                 failed: true,
+                ...(ancestors.length ? { ancestorRunIds: ancestors } : {}),
                 ...(rows.length > 1
                   ? { requestMessageIds: rows.map((row) => MessageId.make(row.request_message_id)) }
                   : {}),
@@ -303,16 +343,49 @@ const make = Effect.gen(function* () {
       yield* markAnswered([requestMessageId(request)]);
       return true;
     }
-    const waited = yield* forwarding.waitForThread(scope, request.environmentId, {
-      threadId: request.threadId,
-      runId: request.runId,
-      timeoutMs: 45_000,
-    });
+    const waited = yield* forwarding
+      .waitForThread(scope, request.environmentId, {
+        threadId: request.threadId,
+        runId: request.runId,
+        timeoutMs: 45_000,
+      })
+      .pipe(
+        Effect.catchIf(isFinal, (error) =>
+          Effect.gen(function* () {
+            yield* Effect.logWarning("Home stopped following a request in a linked environment", {
+              environmentId: request.environmentId,
+              threadId: request.threadId,
+              reason: error.message,
+            });
+            // A refusal closes this attempt, not the request. A failure can arrive later.
+            yield* delivering.withPermits(1)(
+              sql`UPDATE home_remote_requests SET answered=1, pending_reply=NULL,
+                deferred_reply=pending_reply, wait_refused=1
+                WHERE request_message_id=${requestMessageId(request)} AND answered=0`,
+            );
+            return undefined;
+          }),
+        ),
+      );
+    if (!waited) return true;
     if (waited.timedOut || !isTerminal(waited.status)) return false;
+    // Save both names before the timeline call can block or be interrupted. A competing
+    // reply may name either run while the original text is still held.
+    const runId = waited.runId ?? request.runId;
+    yield* delivering.withPermits(1)(
+      sql`UPDATE home_remote_requests SET terminal_run_id = ${runId},
+          answered = 0, wait_refused = 0, pending_reply = coalesce(pending_reply,deferred_reply),
+          deferred_reply = NULL
+        WHERE requester_thread_id = ${request.requesterThreadId}
+          AND environment_id = ${request.environmentId} AND thread_id = ${request.threadId}
+          AND run_id IN (${request.runId}, ${runId}) AND (answered = 0 OR wait_refused = 1)`,
+    );
     const reply =
       waited.status === "failed"
         ? () => homeFailure(request)
-        : yield* replyText(scope, request, waited);
+        : yield* replyText(scope, request, waited).pipe(
+            Effect.catch((error) => Effect.succeed(error)),
+          );
     yield* delivering.withPermits(1)(answer(request, waited, reply));
     return true;
   });
@@ -321,15 +394,6 @@ const make = Effect.gen(function* () {
     followOnce(request).pipe(
       // `false` means its run still goes on there: follow again straight away.
       Effect.repeat({ while: (done) => !done }),
-      Effect.catchIf(
-        (error) => isMcpFailure(error) && isFinal(error),
-        (error) =>
-          Effect.logWarning("Home stopped following a request in a linked environment", {
-            environmentId: request.environmentId,
-            threadId: request.threadId,
-            reason: error.message,
-          }).pipe(Effect.andThen(markAnswered([requestMessageId(request)]))),
-      ),
       // oxlint-disable-next-line t3code/no-unbounded-retry -- a linked machine can stay offline until it reconnects or the followers scope closes
       Effect.retry(followRetry),
       Effect.ignoreCause({ log: true }),
@@ -370,17 +434,21 @@ const make = Effect.gen(function* () {
     }),
 
     answers: Effect.fn("HomeRemoteRequests.answers")(
-      function* (environmentId, threadId, runId) {
+      function* (environmentId, threadId, runId, failedHome) {
         const rows = yield* sql<{
           readonly requester_thread_id: string;
           readonly run_id: string;
-        }>`SELECT requester_thread_id, run_id FROM home_remote_requests
+          readonly terminal_run_id: string | null;
+        }>`SELECT requester_thread_id, run_id, terminal_run_id FROM home_remote_requests
           WHERE environment_id = ${environmentId} AND thread_id = ${threadId}
-            AND (run_id = ${runId} OR answered = 0)`;
-        if (rows.some((row) => row.run_id === runId)) return true;
+            AND (run_id = ${runId} OR terminal_run_id = ${runId} OR answered = 0 OR wait_refused = 1)`;
+        const known = rows.some((row) => row.run_id === runId || row.terminal_run_id === runId);
+        if (known && !failedHome) return true;
         // A restart there may have continued a run still owed an answer as this one before its
         // follower heard, as while the link was down. A wait there follows that chain.
-        const owed = new Map(rows.map((row) => [row.run_id, row.requester_thread_id]));
+        const owed = new Map(
+          known ? [] : rows.map((row) => [row.run_id, row.requester_thread_id] as const),
+        );
         const continued = yield* Effect.findFirst(owed, ([owedRunId, requesterThreadId]) =>
           Effect.gen(function* () {
             const scope = yield* homeCallScope(threads, hereId, ThreadId.make(requesterThreadId));
@@ -393,7 +461,12 @@ const make = Effect.gen(function* () {
             return waited.runId === runId;
           }).pipe(Effect.orElseSucceed(() => false)),
         );
-        return Option.isSome(continued);
+        if (!known && Option.isNone(continued)) return false;
+        if (!failedHome) return true;
+        // Even a matching wait can finish with a refusal. Only a durable failure owns the notice.
+        const key = outcomeKey(failedHome, { environmentId, threadId }, runId, true);
+        const receipt = yield* sql`SELECT 1 FROM home_delivery_keys WHERE id=${key}`;
+        return receipt.length > 0;
       },
       (effect) =>
         effect.pipe(
@@ -403,27 +476,35 @@ const make = Effect.gen(function* () {
     ),
 
     start: Effect.fn("HomeRemoteRequests.start")(function* () {
-      const rows = yield* sql<Row>`SELECT request_message_id, requester_thread_id, environment_id,
+      const resume = Effect.fn("HomeRemoteRequests.resume")(function* (refusedOnly: boolean) {
+        const rows = yield* sql<Row>`SELECT request_message_id, requester_thread_id, environment_id,
           thread_id, run_id
-        FROM home_remote_requests WHERE answered = 0`.pipe(
-        Effect.tapError((cause) =>
-          Effect.logWarning("Home could not read the requests it is owed answers for", { cause }),
-        ),
-        Effect.orElseSucceed((): ReadonlyArray<Row> => []),
-      );
-      yield* Effect.forEach(
-        rows,
-        (row) =>
-          followOne({
-            requesterThreadId: ThreadId.make(row.requester_thread_id),
-            environmentId: EnvironmentId.make(row.environment_id),
-            threadId: ThreadId.make(row.thread_id),
-            messageId: MessageId.make(
-              row.request_message_id.slice(`home-request:${row.environment_id}:`.length),
-            ),
-            runId: RunId.make(row.run_id),
-          }),
-        { discard: true },
+        FROM home_remote_requests WHERE ${refusedOnly ? sql`wait_refused = 1` : sql`answered = 0 OR wait_refused = 1`}`.pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Home could not read the requests it is owed answers for", { cause }),
+          ),
+          Effect.orElseSucceed((): ReadonlyArray<Row> => []),
+        );
+        yield* Effect.forEach(
+          rows,
+          (row) =>
+            followOne({
+              requesterThreadId: ThreadId.make(row.requester_thread_id),
+              environmentId: EnvironmentId.make(row.environment_id),
+              threadId: ThreadId.make(row.thread_id),
+              messageId: MessageId.make(
+                row.request_message_id.slice(`home-request:${row.environment_id}:`.length),
+              ),
+              runId: RunId.make(row.run_id),
+            }),
+          { discard: true },
+        );
+      });
+      yield* resume(false);
+      yield* resume(true).pipe(
+        Effect.delay(Duration.minutes(5)),
+        Effect.forever,
+        Effect.forkScoped,
       );
     }),
   });

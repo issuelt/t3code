@@ -18,7 +18,10 @@ import {
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import createRequests from "../persistence/ForkMigrations/005_HomeRemoteRequests.ts";
 import createTable from "../persistence/ForkMigrations/006_HomeActivity.ts";
+import addAncestry from "../persistence/ForkMigrations/009_HomeRemoteAncestry.ts";
+import addRefusedWaits from "../persistence/ForkMigrations/010_HomeRefusedWaits.ts";
 import createIdentity from "../persistence/ForkMigrations/008_HomeActivityIdentity.ts";
 import createDelivery from "../persistence/ForkMigrations/007_HomeDelivery.ts";
 import * as DateTime from "effect/DateTime";
@@ -60,6 +63,7 @@ const makeHome = (
     readonly linkedSender?: { environmentId: EnvironmentId; threadId: ThreadId; title: string };
     readonly createdAt: string;
   }> = [];
+  const approvals: Array<{ type: "approval_request"; requestId: string; prompt: string }> = [];
   const recordsFailure = { failing: false };
   const shell = (threadId: ThreadId) =>
     ({
@@ -77,7 +81,13 @@ const makeHome = (
       Layer.mergeAll(
         NodeCrypto.layer,
         Layer.effectDiscard(
-          createTable.pipe(Effect.andThen(createDelivery), Effect.andThen(createIdentity)),
+          createRequests.pipe(
+            Effect.andThen(createTable),
+            Effect.andThen(createDelivery),
+            Effect.andThen(createIdentity),
+            Effect.andThen(addAncestry),
+            Effect.andThen(addRefusedWaits),
+          ),
         ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
         Layer.mock(HomeRemoteRequests.HomeRemoteRequests)({
           answers: (_environmentId, _threadId, runId) =>
@@ -107,6 +117,7 @@ const makeHome = (
               : Effect.succeed({
                   thread: shell(threadId),
                   runs: [],
+                  turnItems: approvals,
                   messages: homeMessages.map((message) => ({
                     ...message,
                     role: "user",
@@ -143,6 +154,7 @@ const makeHome = (
     running,
     latestRuns,
     homeMessages,
+    approvals,
     recordsFailure,
   };
 };
@@ -811,7 +823,8 @@ it.effect(
 it.effect(
   "keeps individual approval details distinct and invalidates cleared rows across clients",
   () => {
-    const { layer } = makeHome();
+    const { layer, approvals } = makeHome();
+    approvals.push({ type: "approval_request", requestId: "a", prompt: "sample.txt" });
     return Effect.gen(function* () {
       const home = yield* HomeService.HomeService;
       const { threadId } = yield* home.enable({ modelSelection });
@@ -822,7 +835,24 @@ it.effect(
       const rows = (yield* home.activity({ threadId, action: { kind: "list" } })).items;
       const detail = (id: number) => home.activity({ threadId, action: { kind: "detail", id } });
       const items = yield* Effect.forEach(rows, (row) => detail(row.id));
-      expect(items.map((page) => page.items[0]?.text)).toEqual(["approval:b", "approval:a"]);
+      expect(items.map((page) => page.items[0]?.evidence)).toEqual(["approval:b", "approval:a"]);
+      expect(items.map((page) => page.items[0]?.text)).toEqual([null, "sample.txt"]);
+      expect(rows.every((row) => row.text === null)).toBe(true);
+      yield* home.report({
+        events: [
+          {
+            ...event("first", "approval"),
+            environmentId: EnvironmentId.make("peer"),
+            attentionKeys: ["approval:a"],
+          },
+        ],
+      });
+      const [remote] = (yield* home.activity({ threadId, action: { kind: "list" } })).items;
+      expect((yield* detail(remote!.id)).items[0]).toMatchObject({
+        environmentId: "peer",
+        text: null,
+        evidence: "approval:a",
+      });
       yield* home.activity({ threadId, action: { kind: "clear" } });
       yield* home.report({
         events: [{ ...event("second", "question"), attentionKeys: ["question:c"] }],

@@ -1587,6 +1587,55 @@ const SENDER_THREAD_ID = ThreadId.make("thread-sender");
 const AGENT_MESSAGE = "Review finished\n\nThe migration drops the index before backfilling it.";
 
 describe("MessagesTimeline agent messages", () => {
+  it("keeps a live agent steer outside the preceding tool group", async () => {
+    setup();
+    const time = DateTime.makeUnsafe(CREATED_AT);
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [
+        v2Item("command_execution", {
+          input: "pwd",
+          output: "/work",
+          updatedAt: time,
+          startedAt: time,
+        }),
+        v2Item("command_execution", {
+          id: "second",
+          ordinal: 1,
+          input: "date",
+          output: "Today",
+          updatedAt: time,
+          startedAt: time,
+        }),
+        v2Item("user_message", {
+          ordinal: 2,
+          messageId: MessageId.make("delivery"),
+          text: AGENT_MESSAGE,
+          attachments: [],
+          inputIntent: "steer",
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: SENDER_THREAD_ID,
+          updatedAt: time,
+          startedAt: time,
+        }),
+      ],
+      optimisticMessages: [],
+    });
+    const runId = RunId.make("run-1");
+    await using screen = await renderTimeline(entries, {
+      isWorking: true,
+      runningRunId: runId,
+      latestRun: { runId, status: "running", startedAt: CREATED_AT, completedAt: null },
+    });
+    const group = () => screen.button(/^Ran 2 commands/);
+    expect(group().getAttribute("aria-expanded")).toBe("false");
+    const row = screen.button("Message from Agent");
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    await click(row);
+    expect(group().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.text()).toContain("The migration drops the index before backfilling it.");
+  });
+
   it("folds a message from another agent into a one-line preview", async () => {
     setup();
     const onOpenThread = vi.fn();
