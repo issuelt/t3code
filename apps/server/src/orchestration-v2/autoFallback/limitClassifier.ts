@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Provider retry metadata is normalized at this pure boundary as ISO timestamps.
+// oxlint-disable effecttsgo/global-date -- Provider retry metadata is normalized at this pure boundary as ISO timestamps.
 /**
  * Only genuine usage/rate-limit deaths may trigger auto-fallback. Codex is
  * detected by `codexErrorInfo === "usageLimitExceeded"` in the raw error

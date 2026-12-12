@@ -396,7 +396,7 @@ it.effect("reads newest thread history by default and follows explicit cursors",
       expect(first.hasMore).toBe(true);
       const older = yield* read({ beforePosition });
       expect(older.items).toEqual(first.items);
-      expect(older.earlierPosition).toBeNull();
+      expect(older).not.toHaveProperty("earlierPosition");
     }).pipe(Effect.provide(fleetLayer));
   }).pipe(Effect.provide(layer));
 });

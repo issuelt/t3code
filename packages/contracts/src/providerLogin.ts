@@ -18,25 +18,25 @@ export const ProviderLoginStartInput = Schema.Struct({
   cols: Schema.optional(ProviderLoginColsSchema),
   rows: Schema.optional(ProviderLoginRowsSchema),
 });
-export type ProviderLoginStartInput = Schema.Codec.Encoded<typeof ProviderLoginStartInput>;
+export type ProviderLoginStartInput = typeof ProviderLoginStartInput.Encoded;
 
 export const ProviderLoginWriteInput = Schema.Struct({
   instanceId: ProviderInstanceId,
   data: Schema.String.check(Schema.isNonEmpty()).check(Schema.isMaxLength(65_536)),
 });
-export type ProviderLoginWriteInput = Schema.Codec.Encoded<typeof ProviderLoginWriteInput>;
+export type ProviderLoginWriteInput = typeof ProviderLoginWriteInput.Encoded;
 
 export const ProviderLoginResizeInput = Schema.Struct({
   instanceId: ProviderInstanceId,
   cols: ProviderLoginColsSchema,
   rows: ProviderLoginRowsSchema,
 });
-export type ProviderLoginResizeInput = Schema.Codec.Encoded<typeof ProviderLoginResizeInput>;
+export type ProviderLoginResizeInput = typeof ProviderLoginResizeInput.Encoded;
 
 export const ProviderLoginCancelInput = Schema.Struct({
   instanceId: ProviderInstanceId,
 });
-export type ProviderLoginCancelInput = Schema.Codec.Encoded<typeof ProviderLoginCancelInput>;
+export type ProviderLoginCancelInput = typeof ProviderLoginCancelInput.Encoded;
 
 /**
  * A `started` event marks the login PTY as running. `commandLabel` is a

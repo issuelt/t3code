@@ -30,16 +30,12 @@ jobs:
     if: github.repository == 'issuelt/t3code'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    permissions:
-      contents: read
-      actions: read
     outputs:
       run: ${{ steps.decide.outputs.run }}
     steps:
-      - name: Decide whether the full suite runs
+      - name: Select suite ${{ github.sha }}
         id: decide
         env:
-          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
           LABEL: ${{ github.event.label.name }}
@@ -59,23 +55,6 @@ jobs:
               ;;
             push)
               run=true
-              # A merge whose tree equals a pull request head that already passed was tested there.
-              api() {
-                curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-                  "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/$1"
-              }
-              tree="$(api "commits/$GITHUB_SHA" | jq -r .commit.tree.sha)" || tree=""
-              heads="$(api "commits/$GITHUB_SHA/pulls" | jq -r '.[] | select(.merged_at != null) | .head.sha')" || heads=""
-              for head in $heads; do
-                [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || break
-                head_tree="$(api "commits/$head" | jq -r .commit.tree.sha)" || continue
-                [[ "$head_tree" == "$tree" ]] || continue
-                passed="$(api "actions/workflows/fork-full-tests.yml/runs?status=success&head_sha=$head" | jq -r .total_count)" || continue
-                if [[ "$passed" =~ ^[1-9] ]]; then
-                  echo "Tree $tree already passed the full suite at pull request head $head."
-                  run=false
-                fi
-              done
               ;;
           esac
           echo "Full suite: $run"
@@ -119,9 +98,31 @@ jobs:
         run: python3 -B .github/scripts/stage-preview-bundle.test.py
 
       - name: Test release checks
-        run: node --test .github/scripts/check-nightly-release.test.cjs .github/scripts/vercel-deployment-output.test.cjs .github/scripts/mobile-preview-comment.test.cjs .github/scripts/mobile-ios-preview-record.test.cjs .github/scripts/test-delta.test.cjs .github/scripts/workflow-credentials.test.cjs .github/fork/known-test-failures.test.cjs
+        shell: bash
+        run: |
+          set -euo pipefail
+          tests=(
+            .github/scripts/asc-next-build-number.test.mjs
+            .github/scripts/blacksmith-usage.test.cjs
+            .github/scripts/relay-state-output.test.cjs
+            .github/scripts/check-nightly-release.test.cjs
+            .github/scripts/thread-transfer-report.test.cjs
+            .github/scripts/vercel-deployment-output.test.cjs
+            .github/scripts/mobile-preview-comment.test.cjs
+            .github/scripts/mobile-ios-preview-record.test.cjs
+            .github/scripts/test-delta.test.cjs
+            .github/scripts/workflow-credentials.test.cjs
+            .github/fork/known-test-failures.test.cjs
+          )
+          for file in "${tests[@]}"; do
+            [[ -s "$file" ]] || { echo "Missing required test: $file" >&2; exit 1; }
+          done
+          node --test "${tests[@]}"
 
       - name: Test
+        env:
+          T3CODE_CLIENT_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-client-wire-benchmark.md
+          T3CODE_CLIENT_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/client-wire-benchmark.json
         run: |
           set -o pipefail
           # Standard ubuntu-24.04 runners have 4 vCPUs; 4 Vitest workspaces at once starves knip-check.test.ts past 60s.
@@ -131,6 +132,14 @@ jobs:
           for line in sys.stdin:
               sys.stdout.write(line.encode("ascii", "backslashreplace").decode("ascii"))
           '
+
+      - name: Upload client wire benchmark result
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: client-wire-benchmark-results
+          path: ${{ runner.temp }}/client-wire-benchmark.json
+          if-no-files-found: error
+          retention-days: 30
 
   test_web:
     name: Test Web ${{ matrix.shard }}
@@ -182,16 +191,23 @@ jobs:
 
       - name: Test
         id: test
-        continue-on-error: true
         run: >-
           vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
           --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-web.json"
 
-      # Known upstream-only failures (.github/fork/known-test-failures.json) show as warnings and
-      # in the run summary. Any other failure fails the job.
-      - name: Judge failures against known upstream-only failures
+      - name: Require a passing Web report
         if: always()
-        run: node .github/fork/known-test-failures.cjs "$RUNNER_TEMP/vitest-web.json" "${{ steps.test.outcome == 'success' && '0' || '1' }}"
+        env:
+          OUTCOME: ${{ steps.test.outcome }}
+        run: |
+          set -euo pipefail
+          test "$OUTCOME" = success
+          jq -es '. == [[]]' .github/fork/known-test-failures.json >/dev/null
+          report="$RUNNER_TEMP/vitest-web.json"
+          jq -es 'length == 1 and (.[0] | .success == true and .numFailedTests == 0 and
+            .numFailedTestSuites == 0 and (.numPassedTests | type == "number" and . > 0) and
+            ([.testResults[].assertionResults[] | select(.status == "passed")] | length) == .numPassedTests)' "$report" >/dev/null
+          node .github/fork/known-test-failures.cjs "$report" 0
 
   # apps/server runs one test file at a time; the shards spread files over runners by recorded duration.
   test_server:
@@ -254,9 +270,12 @@ jobs:
           T3CODE_TRANSFER_BUDGET_REPORT_PATH: ${{ runner.temp }}/t3code-transfer-budget.md
           T3CODE_TRANSFER_BUDGET_RESULT_PATH: ${{ runner.temp }}/thread-transfer-result.json
           T3CODE_TRANSFER_BUDGET_SCENARIOS_PATH: ${{ runner.temp }}/thread-transfer-scenarios.json
+          T3CODE_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-wire-benchmark.md
+          T3CODE_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/wire-transfer-benchmark.json
         run: >-
           vp run test:cached -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --concurrency 4
           --uncached apps/server/integration/transferBudgetV2.integration.test.ts
+          --uncached apps/server/integration/wireTransferBenchmark.integration.test.ts
           --verify-hits 1 apps/server
 
       - name: Save Vitest module cache
@@ -272,6 +291,32 @@ jobs:
           if test -f "$RUNNER_TEMP/t3code-transfer-budget.md"; then
             tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/t3code-transfer-budget.md"
           fi
+
+      - name: Detect transfer measurements
+        id: measurements
+        run: |
+          if test -f "$RUNNER_TEMP/thread-transfer-result.json"; then echo 'transfer=true' >> "$GITHUB_OUTPUT"; fi
+          if test -f "$RUNNER_TEMP/wire-transfer-benchmark.json"; then echo 'wire=true' >> "$GITHUB_OUTPUT"; fi
+
+      - name: Upload thread transfer result
+        if: steps.measurements.outputs.transfer == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: thread-transfer-results
+          path: |
+            ${{ runner.temp }}/thread-transfer-result.json
+            ${{ runner.temp }}/thread-transfer-scenarios.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload wire transfer benchmark result
+        if: steps.measurements.outputs.wire == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wire-transfer-benchmark-results
+          path: ${{ runner.temp }}/wire-transfer-benchmark.json
+          if-no-files-found: error
+          retention-days: 30
 
   rust:
     name: Rust
@@ -309,7 +354,7 @@ jobs:
   # One check to require, as upstream's Check: it fails when any suite job fails or is cancelled.
   check:
     name: Full tests
-    if: always() && needs.select.outputs.run == 'true'
+    if: always() && (needs.select.result != 'success' || needs.select.outputs.run != 'false' || github.event_name != 'pull_request')
     needs: [select, test, test_web, test_server, rust]
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -319,4 +364,27 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e 'all(to_entries[]; .value.result == "success")' > /dev/null
+          jq -e 'keys == ["rust","select","test","test_server","test_web"] and
+            .select.outputs.run == "true" and all(.[]; .result == "success")' <<< "$RESULTS" >/dev/null
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Require transfer measurements
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: thread-transfer-results
+          path: ${{ runner.temp }}/measurements
+      - name: Require wire benchmark measurements
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wire-transfer-benchmark-results
+          path: ${{ runner.temp }}/measurements
+      - name: Require client wire measurements
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: client-wire-benchmark-results
+          path: ${{ runner.temp }}/measurements
+      - name: Validate measurements and ceilings
+        run: node .github/fork/measurements.cjs "$RUNNER_TEMP/measurements"

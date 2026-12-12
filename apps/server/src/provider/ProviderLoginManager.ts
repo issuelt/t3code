@@ -1,4 +1,4 @@
-// @effect-diagnostics anyUnknownInErrorContext:off - Provider CLI and PTY adapters expose unknown external failures at this boundary.
+// oxlint-disable effecttsgo/any-unknown-in-error-context -- Provider CLI and PTY adapters expose unknown external failures at this boundary.
 /**
  * Ephemeral provider logins: Codex via the device-code API, CLI-only providers
  * in an isolated PTY. Not `TerminalManager` because login output is sensitive:

@@ -176,7 +176,11 @@ export const layerExecutor: Layer.Layer<
             const input = {
               threadId: request.requester.threadId,
               requestMessageId: request.requestMessageId,
+              ...(request.requestMessageIds
+                ? { requestMessageIds: request.requestMessageIds }
+                : {}),
               sourceRunId: request.sourceRunId,
+              ...(request.failed ? { failed: true } : {}),
               text: request.text,
             };
             return Effect.gen(function* () {
@@ -850,6 +854,7 @@ const isLockTimeout = (error: EffectOutbox.EffectOutboxError) =>
 const lockRetrySchedule = Schedule.spaced(Duration.millis(100));
 const retryWhileLocked = <A>(settlement: Effect.Effect<A, EffectOutbox.EffectOutboxError>) =>
   Effect.interruptible(
+    // oxlint-disable-next-line t3code/no-unbounded-retry -- an unsettled row blocks its thread until restart, so this waits out the lock
     Effect.retry(settlement, { schedule: lockRetrySchedule, while: isLockTimeout }),
   );
 

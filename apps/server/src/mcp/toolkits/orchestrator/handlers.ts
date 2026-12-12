@@ -14,6 +14,7 @@ import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as ToolFailures from "../../ToolFailures.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
@@ -23,6 +24,11 @@ const groupsHidden = Effect.map(
   (scope) => scope.threadGroups !== true,
 );
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
+
+const UNMATCHED_WAIT_CODES = {
+  finished: "task_not_found_finished",
+  never_listed: "task_not_found_never_listed",
+} as const;
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -86,18 +92,23 @@ const handlers = {
           needsUserAction: input.needsUserAction === true,
         })
         .pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorMcpFailure({
-                code:
-                  cause.reason === "unmatched"
-                    ? "task_not_found"
-                    : cause.reason === "unsupported" || cause.reason === "user_action_unsupported"
-                      ? "invalid_request"
-                      : "orchestration_error",
-                message: cause.message,
-              }),
-          ),
+          Effect.mapError((cause) => {
+            const failure = new OrchestratorMcpFailure({
+              code:
+                cause.reason === "unmatched"
+                  ? "task_not_found"
+                  : cause.reason === "unsupported" || cause.reason === "user_action_unsupported"
+                    ? "invalid_request"
+                    : "orchestration_error",
+              message: cause.message,
+            });
+            // The agent reads one failure; analytics also learns whether the id was ever a task.
+            return cause.unmatchedKind === undefined
+              ? failure
+              : Object.defineProperty(failure, ToolFailures.FailureCode, {
+                  value: UNMATCHED_WAIT_CODES[cause.unmatchedKind],
+                });
+          }),
         );
     }),
   ),
@@ -249,6 +260,7 @@ const handlers = {
     (input, environmentId, sent) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (sent.delivery === "recorded") return sent;
         // Home's request there answers back here: the other side cannot reach this one.
         if (scope.thread !== undefined && (yield* callerIsHome())) {
           if (input.replyToMessageId === undefined && !isHomeThreadId(input.threadId)) {
@@ -266,7 +278,13 @@ const handlers = {
         // There the thread's parent is here, so only this side can make a follow-up a task.
         const remote = yield* RemoteDelegation.RemoteDelegation;
         return yield* remote.followUp(scope, environmentId, input, sent);
-      }),
+      }).pipe(
+        Effect.map((result) => {
+          if (!("modelSelection" in result)) return result;
+          const { modelSelection: _, ...reply } = result;
+          return reply;
+        }),
+      ),
   ),
   t3_thread_wait: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

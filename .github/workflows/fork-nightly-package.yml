@@ -1,0 +1,193 @@
+name: Issuelt Nightly Package
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full tested main SHA to sign and stage for inspection only
+        required: true
+        type: string
+
+concurrency:
+  group: issuelt-nightly-package-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  version:
+    if: github.repository == 'issuelt/t3code' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1))
+    uses: ./.github/workflows/fork-release-linux.yml
+    with:
+      stage: version
+      revision: ${{ inputs.revision }}
+
+  # Linux builds in the callee's build stage, so pull requests skip this job.
+  desktop:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: version
+    name: Build ${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: macos-15
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: mac
+            target: dmg
+            arch: arm64
+            rust_target: aarch64-apple-darwin
+            resource_key: darwin-arm64
+    steps:
+      - name: Checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: false
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: stable
+
+      # Squirrel.Mac installs an update only if it satisfies the running app's
+      # designated requirement, which pins this certificate. Ad hoc signatures
+      # change every build, so they can never update.
+      - name: Recheck tested main before signing
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          REVISION: ${{ inputs.revision }}
+        with:
+          script: |
+            await require('./.github/fork/tested-main.cjs')({ github, context, sha: process.env.REVISION });
+      - name: Import fork macOS signing certificate
+        if: matrix.platform == 'mac'
+        env:
+          P12: ${{ secrets.FORK_MAC_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.FORK_MAC_SIGNING_PASSWORD }}
+        run: .github/fork/mac-signing-keychain.sh import
+
+      - name: Install dependencies
+        run: vp install
+
+      # Official builds bake T3 Connect's public Clerk and relay ids into the bundle;
+      # without them, desktop and CLI builds ship with T3 Connect disabled.
+      - name: Enable T3 Connect
+        run: cp .env.example .env
+
+      - name: Align package versions to release version
+        run: node scripts/update-release-package-versions.ts "${{ needs.version.outputs.version }}"
+
+      - name: Build desktop artifact
+        shell: bash
+        run: |
+          vp run dist:desktop:artifact \
+            --platform "${{ matrix.platform }}" \
+            --target "${{ matrix.target }}" \
+            --arch "${{ matrix.arch }}" \
+            --build-version "${{ needs.version.outputs.version }}" \
+            --verbose
+
+      - name: Verify macOS signature pins the fork certificate
+        if: matrix.platform == 'mac'
+        run: |
+          set -euo pipefail
+          fingerprint="$(openssl x509 -in .github/fork/mac-signing-cert.pem -noout -fingerprint -sha1 | cut -d= -f2 | tr -d : | tr '[:upper:]' '[:lower:]')"
+          unpacked="$RUNNER_TEMP/verify-zip"
+          ditto -x -k "$(find release -maxdepth 1 -name '*.zip' | head -n 1)" "$unpacked"
+          app="$(find "$unpacked" -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          codesign --verify --deep --strict "$app"
+          requirement="$(codesign -d -r- "$app" 2>&1)"
+          echo "$requirement"
+          grep -q "H\"$fingerprint\"" <<<"$requirement"
+
+      # setup-vp selects engines.node from package.json, the version the CLI executable embeds.
+      - name: Build CLI single-executable
+        shell: bash
+        run: node apps/server/scripts/cli.ts build-exe --verbose
+
+      - name: Build CLI archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary_name="t3-resource-monitor"
+          monitor_dir="$RUNNER_TEMP/cli-resource-monitor"
+          mkdir -p "$monitor_dir/${{ matrix.resource_key }}"
+          cp "native/resource-monitor/target/${{ matrix.rust_target }}/release/$binary_name" "$monitor_dir/${{ matrix.resource_key }}/$binary_name"
+          node scripts/build-cli-archive.ts \
+            --platform "${{ matrix.platform }}" \
+            --arch "${{ matrix.arch }}" \
+            --version "${{ needs.version.outputs.version }}" \
+            --resource-monitor-dir "$monitor_dir" \
+            --output-dir release-cli
+
+      - name: Smoke-test CLI archive
+        shell: bash
+        run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ needs.version.outputs.version }}"
+
+      - name: Collect release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p release-publish
+          for file in release-cli/* release/*.dmg release/*.zip release/*.AppImage release/*.deb release/*.blockmap release/*.yml; do
+            [[ "$file" == */builder-debug.yml ]] && continue
+            cp "$file" release-publish/
+          done
+          ls -la release-publish
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
+          path: release-publish/*
+          if-no-files-found: error
+
+      - name: Remove fork macOS signing keychain
+        if: always() && matrix.platform == 'mac'
+        run: .github/fork/mac-signing-keychain.sh cleanup
+
+  # Waits for the Linux job, whose CLI archive the Windows app embeds as its WSL runtime.
+  desktop-win:
+    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    needs: [version, signed-linux]
+    uses: ./.github/workflows/fork-release-windows-build.yml
+    with:
+      ref: ${{ github.sha }}
+      version: ${{ needs.version.outputs.version }}
+      artifact: desktop-win-x64
+      wsl_runtime_artifact: desktop-linux-x64
+
+  linux:
+    needs: version
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/fork-release-linux.yml
+    with:
+      stage: build
+      version: ${{ needs.version.outputs.version }}
+
+  signed-linux:
+    needs: version
+    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    uses: ./.github/workflows/fork-release-linux.yml
+    with:
+      stage: build
+      revision: ${{ inputs.revision }}
+      version: ${{ needs.version.outputs.version }}
+    secrets:
+      FORK_ANDROID_KEYSTORE: ${{ secrets.FORK_ANDROID_KEYSTORE }}
+      FORK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FORK_ANDROID_KEYSTORE_PASSWORD }}

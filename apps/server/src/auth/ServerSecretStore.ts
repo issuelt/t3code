@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- non-durable creates bypass the fs thread pool.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- non-durable creates bypass the fs thread pool.
 import * as NodeFS from "node:fs";
 
 import * as Context from "effect/Context";

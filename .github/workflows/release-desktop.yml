@@ -129,6 +129,7 @@ permissions:
 
 jobs:
   build:
+    if: github.repository != 'issuelt/t3code'
     name: Build ${{ inputs.label }}
     runs-on: ${{ inputs.runner }}
     # Windows waits for the Linux CLI archive inside its own budget (see

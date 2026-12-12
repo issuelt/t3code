@@ -834,9 +834,7 @@ function layerTest(input: {
   const layerProviderEventIngestorTest = ProviderEventIngestor.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-          getInstance: () => Effect.undefined,
-        }),
+        ProviderInstanceRegistry.layerEmpty,
         layerConfiguredEventSink,
         IdAllocator.layer,
         layerTestStores,
@@ -1632,7 +1630,7 @@ it.effect("ProviderSessionManagerV2 gives up on a provider that never confirms a
           }),
         })
         .pipe(Effect.flip, Effect.forkChild);
-      yield* TestClock.adjust(ProviderSessionManager.PROVIDER_INTERRUPT_TIMEOUT_MS);
+      yield* TestClock.adjust(15_000);
       assert.equal((yield* Fiber.join(stopping))._tag, "ProviderAdapterInterruptTimeoutError");
     }).pipe(
       Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, interruptTurn: Effect.never })),
@@ -4413,12 +4411,6 @@ it.effect.each([
         assert.equal((yield* Ref.get(state)).resumeCount, ++resumeCount);
         yield* resumeSecondThread;
         assert.equal((yield* Ref.get(state)).resumeCount, ++resumeCount);
-        // regression: #26722 a Linked environments change reloads only the idle thread's tools.
-        // The fork turns Linked environments on by default, so turning it off is the change.
-        yield* settings.updateSettings({ linkedEnvironmentsEnabled: false });
-        yield* resumeSecondThread;
-        assert.equal((yield* Ref.get(state)).resumeCount, ++resumeCount);
-        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["native-thread-second"]);
         const subscribe = firstRuntime.subscribeEvents;
         assert.isDefined(subscribe);
         if (subscribe === undefined) return;
@@ -4452,7 +4444,7 @@ it.effect.each([
         yield* resumeSecondThread;
         assert.equal((yield* Ref.get(state)).resumeCount, ++resumeCount);
 
-        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["native-thread-second"]);
+        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, []);
 
         const reloadCases = [
           {
@@ -4491,10 +4483,7 @@ it.effect.each([
         assert.isTrue(Option.isSome(yield* manager.get(providerSessionId)));
         assert.equal((yield* Ref.get(state)).closeCount, 0);
         assert.equal((yield* Ref.get(state)).interruptCount, 1);
-        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, [
-          "native-thread-second",
-          "native-thread",
-        ]);
+        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["native-thread"]);
 
         yield* manager.detach({ providerSessionId, threadId: secondThreadId });
         yield* TestClock.adjust("1 second");
@@ -5305,18 +5294,6 @@ it.effect(
 
         assert.equal(error._tag, "ProviderSessionOpenError");
         assert.equal((yield* Ref.get(state)).openCount, 1);
-
-        // regression: #26722 an exclusive runtime configures MCP at open, so it reopens.
-        // The fork turns Linked environments on by default, so turning it off is the change.
-        yield* settings.updateSettings({ linkedEnvironmentsEnabled: false });
-        yield* manager.open({
-          threadId: firstThreadId,
-          providerSessionId,
-          modelSelection,
-          runtimePolicy,
-        });
-        assert.equal((yield* Ref.get(state)).openCount, 2);
-        assert.equal((yield* Ref.get(state)).closeCount, 1);
       });
 
       yield* effect.pipe(
@@ -5604,8 +5581,7 @@ it.effect(
       const listeningThreads = yield* Ref.make<ReadonlySet<ThreadId>>(new Set());
       const probes = yield* Queue.unbounded<boolean>();
       const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
-      const portDiscoveryLayer = Layer.mock(PortScanner.PortDiscovery)({
-        trackAgent: () => () => undefined,
+      const portDiscoveryLayer = PortScanner.layerTestWith({
         hasAgentServerForThreads: (threadIds) =>
           Ref.get(listeningThreads).pipe(
             Effect.map((active) => [...threadIds].some((id) => active.has(id))),
@@ -5690,8 +5666,7 @@ it.effect(
       const listeningThreads = yield* Ref.make<ReadonlySet<ThreadId>>(new Set());
       const probes = yield* Queue.unbounded<boolean>();
       const unloads = yield* Queue.unbounded<string>();
-      const portDiscoveryLayer = Layer.mock(PortScanner.PortDiscovery)({
-        trackAgent: () => () => undefined,
+      const portDiscoveryLayer = PortScanner.layerTestWith({
         hasAgentServerForThreads: (threadIds) =>
           Ref.get(listeningThreads).pipe(
             Effect.map((active) => [...threadIds].some((id) => active.has(id))),

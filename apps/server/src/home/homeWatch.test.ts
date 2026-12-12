@@ -141,11 +141,32 @@ describe("diffWatchedThreads over this server's shells", () => {
     expect(run(settled.next, shellViews([]), home).events).toEqual([]);
   });
 
-  it("reports the first state of a thread Home launched after it started", () => {
+  it("surfaces pending manual approvals on the first observation without replaying history", () => {
+    const home = {
+      ...watching("a"),
+      watches: watching("a").watches.map((w) => ({ ...w, reason: "requested" as const })),
+    };
+    const approval = shellViews([shell("a", { pendingRuntimeRequest: request("pending") })]);
+    const first = run(new Map(), approval, home, new Set());
+    expect(first.events).toMatchObject([{ kind: "approval", attentionKeys: ["approval:pending"] }]);
+    expect(run(first.next, approval, home, new Set()).events).toEqual([]);
+    expect(run(new Map(), shellViews([completed("a", "old")]), home, new Set()).events).toEqual([]);
+  });
+
+  it("reconciles unresolved launch attention with no cursor, including after restart", () => {
     const asking = shellViews([shell("a", { pendingRuntimeRequest: request("p") })]);
     const launched = run(new Map(), asking, watching("a"), new Set());
     expect(launched.events).toMatchObject([{ threadId: "a", kind: "approval" }]);
-    expect(run(new Map(), asking, watching("a")).events).toEqual([]);
+    expect(run(new Map(), asking, watching("a")).events).toEqual(launched.events);
+    for (const view of [
+      shell("a", { pendingRuntimeRequest: request("q", "user_input") }),
+      shell("a", { status: "failed", activityRunStatus: null }),
+    ]) {
+      const views = shellViews([view]);
+      const first = run(new Map(), views, watching("a"));
+      expect(first.events).toHaveLength(1);
+      expect(run(first.next, views, watching("a")).events).toEqual([]);
+    }
   });
 
   it("ends a start-up watch whose thread is already gone, but waits for a new launch's thread", () => {
@@ -194,9 +215,12 @@ describe("diffWatchedThreads over this server's shells", () => {
     expect(run(approval.next, shellViews([shell("a"), child]), home).events).toEqual([]);
     const question = run(first.next, shellViews([shell("a"), side]), home);
     expect(question.events).toMatchObject([{ threadId: "a", kind: "question" }]);
+    const both = run(question.next, shellViews([shell("a"), side, child]), home);
+    expect(both.next.get(ThreadId.make("a"))?.attention).toContain("question:a-side@side-question");
+    expect(run(both.next, shellViews([shell("a"), side]), home).events).toEqual([]);
   });
 
-  it("reports a run's completion, even one the user steered, but not one the user started", () => {
+  it("skips completions the user started or steered", () => {
     const home = watching("a");
     const first = run(new Map(), shellViews([shell("a")]), home);
     const userRun = run(
@@ -205,7 +229,17 @@ describe("diffWatchedThreads over this server's shells", () => {
       home,
     );
     expect(userRun.events).toEqual([]);
-    const agentRun = run(userRun.next, shellViews([completed("a", "run-2")]), home);
+    const steered = run(
+      userRun.next,
+      shellViews([
+        completed("a", "steered", {
+          latestUserAuthoredMessageAt: DateTime.makeUnsafe("2026-10-03T09:59:00.000Z"),
+        }),
+      ]),
+      home,
+    );
+    expect(steered.events).toEqual([]);
+    const agentRun = run(steered.next, shellViews([completed("a", "run-2")]), home);
     expect(agentRun.events).toMatchObject([{ threadId: "a", kind: "completed", runId: "run-2" }]);
   });
 
@@ -334,6 +368,17 @@ describe("diffWatchedThreads over a linked environment's thread list", () => {
       new Map(),
     );
     expect(run(done.next, userRun, home).events).toEqual([]);
+    const steered = listViews(
+      [
+        item("a", {
+          status: "completed",
+          latestRunId: RunId.make("steered"),
+          latestRunUserParticipated: true,
+        }),
+      ],
+      new Map(),
+    );
+    expect(run(done.next, steered, home).events).toEqual([]);
   });
 
   it("reports a side chat's question and approval on its parent, never as a thread of its own", () => {
@@ -353,4 +398,24 @@ describe("diffWatchedThreads over a linked environment's thread list", () => {
       expect(approval.events).toMatchObject([{ threadId: "a", kind: "approval" }]);
     }
   });
+});
+
+it("reconciles offline outcomes on the first look at an existing watch", () => {
+  const home = {
+    ...watching("a"),
+    watches: watching("a").watches.map((w) => ({ ...w, reason: "requested" as const })),
+  };
+  const baseline = run(new Map(), shellViews([shell("a")]), home);
+  const samples = [
+    completed("a", "done"),
+    shell("a", { status: "failed", activityRunStatus: null }),
+    shell("a", { pendingRuntimeRequest: request("q") }),
+  ];
+  const count = (
+    prev: ReadonlyMap<ThreadId, WatchedThreadState>,
+    view: OrchestrationV2ThreadShell,
+  ) => run(prev, shellViews([view]), home).events.length;
+
+  expect(samples.map((s) => count(baseline.next, s))).toEqual([1, 1, 1]);
+  expect(samples.map((s) => count(new Map(), s))).toEqual([1, 1, 1]);
 });

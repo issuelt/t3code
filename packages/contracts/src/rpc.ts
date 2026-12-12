@@ -403,6 +403,8 @@ import {
 } from "./device.ts";
 import {
   HomeEnableInput,
+  HomeActivityInput,
+  HomeActivityResult,
   HomeStartFreshInput,
   HomeThreadResult,
   HomeUnavailableError,
@@ -476,6 +478,7 @@ import {
   WorkflowRunCancelInput,
   WorkflowRunDetail,
   WorkflowRunGetInput,
+  WorkflowStepRetryInput,
   WorkflowRunResumeInput,
   WorkflowRunsAbout,
   WorkflowRunsAboutInput,
@@ -634,6 +637,7 @@ export const WS_METHODS = {
   // Home methods
   homeEnable: "home.enable",
   homeDisable: "home.disable",
+  homeActivity: "home.activity",
   homeStartFresh: "home.startFresh",
 
   deviceConfigure: "device.configure",
@@ -713,6 +717,7 @@ export const WS_METHODS = {
   workflowsGet: "workflows.get",
   workflowsAbout: "workflows.about",
   workflowsAnswer: "workflows.answer",
+  workflowsRetryStep: "workflows.retryStep",
   workflowsResume: "workflows.resume",
   workflowsCancel: "workflows.cancel",
   workflowsGetDefinition: "workflows.getDefinition",
@@ -2274,6 +2279,11 @@ const WsHomeDisableRpc = Rpc.make(WS_METHODS.homeDisable, {
   error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
 });
 
+const WsHomeActivityRpc = Rpc.make(WS_METHODS.homeActivity, {
+  payload: HomeActivityInput,
+  success: HomeActivityResult,
+  error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
+});
 const WsHomeStartFreshRpc = Rpc.make(WS_METHODS.homeStartFresh, {
   payload: HomeStartFreshInput,
   success: HomeThreadResult,
@@ -2650,6 +2660,11 @@ const WsWorkflowsAnswerRpc = Rpc.make(WS_METHODS.workflowsAnswer, {
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkflowsRetryStepRpc = Rpc.make(WS_METHODS.workflowsRetryStep, {
+  payload: WorkflowStepRetryInput,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkflowsResumeRpc = Rpc.make(WS_METHODS.workflowsResume, {
   payload: WorkflowRunResumeInput,
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
@@ -2865,6 +2880,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetRpc,
   WsWorkflowsAboutRpc,
   WsWorkflowsAnswerRpc,
+  WsWorkflowsRetryStepRpc,
   WsWorkflowsResumeRpc,
   WsWorkflowsCancelRpc,
   WsWorkflowsGetDefinitionRpc,
@@ -3010,6 +3026,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewReportStatusRpc,
   WsHomeEnableRpc,
   WsHomeDisableRpc,
+  WsHomeActivityRpc,
   WsHomeStartFreshRpc,
   WsSubscribePreviewEventsRpc,
   WsSubscribeHtmlPreviewThemeRpc,

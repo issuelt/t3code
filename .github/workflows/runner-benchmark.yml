@@ -1,14 +1,5 @@
 name: Runner Benchmark
 
-# Times Fork Release's build recipes on GitHub-hosted and Blacksmith runners.
-# Each job copies its release job's steps from main and stops before signing,
-# collection, and upload. Nothing is signed, uploaded, or published.
-#   linux: fork-release-linux.yml desktop-linux, the hosted path.
-#   android: fork-release-linux.yml android, the hosted "Build APK" path, unsigned.
-#   windows: fork-release.yml desktop, the win matrix entry.
-# Blacksmith runners report runner.environment as self-hosted, so the copied
-# steps drop the release jobs' github-hosted conditions and always take the hosted path.
-
 on:
   workflow_dispatch:
     inputs:
@@ -17,14 +8,9 @@ on:
         required: true
         type: choice
         options: [linux, android, windows]
-      runner:
-        description: Runner to time it on
-        required: true
-        type: choice
-        options: [hosted, blacksmith-2vcpu, blacksmith-4vcpu, blacksmith-8vcpu]
 
 concurrency:
-  group: runner-benchmark-${{ inputs.target }}-${{ inputs.runner }}
+  group: runner-benchmark-${{ inputs.target }}
   cancel-in-progress: false
 
 permissions:
@@ -45,18 +31,12 @@ jobs:
         id: pick
         env:
           TARGET: ${{ inputs.target }}
-          RUNNER: ${{ inputs.runner }}
         run: |
           set -euo pipefail
           case "$TARGET" in
-            linux|android) hosted=ubuntu-24.04; image=ubuntu-2404 ;;
-            windows) hosted=windows-2025; image=windows-2025 ;;
-            *) echo "Unknown target: $TARGET" >&2; exit 1 ;;
-          esac
-          case "$RUNNER" in
-            hosted) label=$hosted ;;
-            blacksmith-2vcpu|blacksmith-4vcpu|blacksmith-8vcpu) label="$RUNNER-$image" ;;
-            *) echo "Unknown runner: $RUNNER" >&2; exit 1 ;;
+            linux|android) label=ubuntu-24.04 ;;
+            windows) label=windows-2025 ;;
+            *) exit 1 ;;
           esac
           echo "label=$label" >> "$GITHUB_OUTPUT"
           echo "Timing $TARGET on $label" >> "$GITHUB_STEP_SUMMARY"
@@ -65,7 +45,7 @@ jobs:
     needs: plan
     if: inputs.target == 'linux'
     name: Build linux-x64
-    runs-on: ${{ needs.plan.outputs.label }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Report runner resources
         run: |
@@ -140,7 +120,7 @@ jobs:
     needs: plan
     if: inputs.target == 'android'
     name: Build Android APK
-    runs-on: ${{ needs.plan.outputs.label }}
+    runs-on: ubuntu-24.04
     env:
       APP_VARIANT: preview
       T3CODE_MOBILE_UPDATE_CHANNEL: fork
@@ -190,7 +170,7 @@ jobs:
     needs: plan
     if: inputs.target == 'windows'
     name: Build win-x64
-    runs-on: ${{ needs.plan.outputs.label }}
+    runs-on: windows-2025
     steps:
       - name: Report runner resources
         shell: pwsh

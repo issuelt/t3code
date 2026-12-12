@@ -335,6 +335,7 @@ import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import {
+  environmentSession,
   readEnvironmentScope,
   useEnvironmentScope,
   usePreparedConnection,
@@ -3697,8 +3698,18 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       path: fileRoutePathSegments(path),
     });
   };
+  // The message's own server serves T3 Code, so its thread routes open here too.
+  const parseMessageThreadLink = (href: string) => {
+    const connection = appAtomRegistry.get(
+      environmentSession.preparedConnectionValueAtom(props.environmentId),
+    );
+    return parseThreadLinkHref(
+      href,
+      Option.isSome(connection) ? [connection.value.httpBaseUrl] : [],
+    );
+  };
   const resolveLinkedThread = (href: string) => {
-    const link = parseThreadLinkHref(href);
+    const link = parseMessageThreadLink(href);
     if (!link) return null;
     const resolved = resolveThreadLink(
       (atom) => appAtomRegistry.get(atom),
@@ -3843,7 +3854,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       );
       return;
     }
-    if (parseThreadLinkHref(href)) {
+    if (parseMessageThreadLink(href)) {
       const target = resolveLinkedThread(href);
       if (target) openThreadLink(target);
       return;
@@ -4328,7 +4339,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const jumpRunId =
     jumpReady &&
     !presentedFeed.some((entry) => threadFeedEntryMatchesSource(entry, jumpToMessageId))
-      ? messageFoldRunId(props.feed, jumpToMessageId, presentedFeed)
+      ? messageFoldRunId(props.feed, jumpToMessageId, presentedFeed, props.latestRun)
       : null;
   if (jumpRunId && !expandedTurnIds.has(jumpRunId)) {
     setInteractionState((current) => ({

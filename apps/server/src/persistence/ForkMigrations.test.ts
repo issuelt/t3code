@@ -1,3 +1,6 @@
+import createActivity from "./ForkMigrations/006_HomeActivity.ts";
+import createDelivery from "./ForkMigrations/007_HomeDelivery.ts";
+import upgradeActivity from "./ForkMigrations/008_HomeActivityIdentity.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -42,6 +45,12 @@ const expectUpstreamHistoryAndTaskGraphs = Effect.gen(function* () {
       "CoordinationRequests",
       "AuthSessionDpopRenewal",
       "HomeRemoteRequests",
+      "HomeActivity",
+      "HomeDelivery",
+      "HomeActivityIdentity",
+      "HomeRemoteAncestry",
+      "HomeRefusedWaits",
+      "HomeResultReservations",
     ],
   );
   const tables = yield* sql`SELECT name FROM sqlite_master WHERE name = 'task_graphs'`;
@@ -167,3 +176,26 @@ describe("fork migrations", () => {
     }).pipe(Effect.provide(memory)),
   );
 });
+
+it.effect(
+  "upgrades activity without crediting another response or losing an approval identity",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* createActivity;
+      yield* createDelivery;
+      yield* sql`INSERT INTO home_delivery_keys VALUES ('result','coordination-result:other'),('decision','command:mcp:123'),('approval','home-report:one')`;
+      yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json) VALUES
+ ('send:later','home:h','result','{"deliveryKey":"result"}'),
+ ('send:message:mcp:123','home:h','decision','{"deliveryKey":"decision"}'),
+ ('["host","worker","approval","approval:b"]','home:h','approval','{"deliveryKey":"approval","attentionKeys":["approval:a","approval:b"]}')`;
+      yield* upgradeActivity;
+      const rows =
+        yield* sql`SELECT sequence,command_id,json_extract(payload_json,'$.attentionKeys[0]') AS item FROM home_activity ORDER BY sequence`;
+      assert.deepStrictEqual(rows, [
+        { sequence: 1, command_id: null, item: null },
+        { sequence: 2, command_id: "command:mcp:123", item: null },
+        { sequence: 3, command_id: "home-report:one", item: "approval:b" },
+      ]);
+    }).pipe(Effect.provide(memory)),
+);

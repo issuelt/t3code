@@ -519,6 +519,50 @@ describe("MessagesTimeline work rows", () => {
     },
   );
 
+  it("keeps a subagent group's disclosure per thread when a fork shares its rows", async () => {
+    setup();
+    using _threadAtom = vi
+      .spyOn(environmentThreadDetails, "threadAtom")
+      .mockReturnValue(Atom.make({ projection: { subagents: [] } }) as never);
+    const subagent = (id: string) =>
+      ({
+        id,
+        kind: "event",
+        createdAt: CREATED_AT,
+        projectedItem: v2Item("subagent", {
+          id,
+          status: "running",
+          subagentId: id,
+          origin: "app_owned",
+          driver: "codex",
+          providerInstanceId: "codex",
+          childThreadId: `${id}-thread`,
+          prompt: `Inspect ${id}`,
+          result: null,
+        }),
+      }) as Entry;
+    const props = baseProps();
+    const parent = props.routeThreadKey;
+    const fork = `${parent}-fork`;
+    const timeline = (routeThreadKey: string) => (
+      <MessagesTimeline
+        {...props}
+        routeThreadKey={routeThreadKey}
+        timelineEntries={[subagent("child-a"), subagent("child-b")]}
+      />
+    );
+    await using screen = await renderElement(timeline(parent));
+    const group = screen.getByRole("button", { name: "2 subagents" });
+    await group.click();
+    await expect.element(group).toHaveAttribute("aria-expanded", "true");
+
+    await screen.rerender(timeline(fork));
+    await expect.element(group).toHaveAttribute("aria-expanded", "false");
+
+    await screen.rerender(timeline(parent));
+    await expect.element(group).toHaveAttribute("aria-expanded", "true");
+  });
+
   it("wraps fetched file reads and highlights more lines as they scroll into view", async () => {
     setup();
     const path = "/repo/src/a/long/path/to/worker.ts";
@@ -694,6 +738,37 @@ describe("MessagesTimeline work rows", () => {
       expect(details?.textContent).not.toMatch(/L\d+-\d+/);
     },
   );
+
+  it("toggles an answered feedback report from the keyboard", async () => {
+    setup();
+    using consoleError = vi.spyOn(console, "error");
+    await using screen = await renderTimeline(
+      deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          v2Item("feedback_request", {
+            feedbackStatus: "sent",
+            updatedAt: DateTime.makeUnsafe(CREATED_AT),
+            preview: {
+              kind: "bug",
+              subject: "Sample subject",
+              expected: "",
+              actual: "",
+              workaround: "",
+              trace: null,
+            },
+          }),
+        ],
+        optimisticMessages: [],
+      }),
+    );
+    const toggle = screen.getByRole("button", { name: /Feedback for the T3 team/ });
+    toggle.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await userEvent.keyboard(" ");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(consoleError).not.toHaveBeenCalled();
+  });
 });
 
 describe("MessagesTimeline messages", () => {
@@ -1193,19 +1268,20 @@ describe("MessagesTimeline follow", () => {
     await vi.waitFor(() => expect(follow.current?.showScrollToBottom).toBe(true));
     expect(follow.current?.timelineLiveFollowEnabled).toBe(false);
     const box2 = viewport().getBoundingClientRect();
-    const readNote = () =>
-      [...viewport().querySelectorAll("p")].find((element) => {
-        const rect = element.getBoundingClientRect();
-        return (
-          element.textContent?.startsWith("Note ") &&
-          rect.top <= box2.top + box2.height / 2 &&
-          rect.bottom >= box2.top + box2.height / 2
-        );
-      });
-    const noteBeforeEnd = readNote()!;
+    // The midpoint can fall between paragraphs after a wheel scroll.
+    const middle = box2.top + box2.height / 2;
+    const noteBeforeEnd = [...viewport().querySelectorAll("p")]
+      .filter((element) => element.textContent?.startsWith("Note "))
+      .map((element) => ({ element, rect: element.getBoundingClientRect() }))
+      .filter(({ rect }) => rect.bottom > box2.top && rect.top < box2.bottom)
+      .sort(
+        (a, b) =>
+          Math.abs(a.rect.y + a.rect.height / 2 - middle) -
+          Math.abs(b.rect.y + b.rect.height / 2 - middle),
+      )[0]?.element;
     expect(noteBeforeEnd).toBeDefined();
-    const noteText = noteBeforeEnd.textContent;
-    const noteTopBeforeEnd = noteBeforeEnd.getBoundingClientRect().top;
+    const noteText = noteBeforeEnd!.textContent;
+    const noteTopBeforeEnd = noteBeforeEnd!.getBoundingClientRect().top;
     const expectNoteInPlace = (label: string) =>
       vi.waitFor(() => {
         const note = [...viewport().querySelectorAll("p")].find(
@@ -1511,6 +1587,55 @@ const SENDER_THREAD_ID = ThreadId.make("thread-sender");
 const AGENT_MESSAGE = "Review finished\n\nThe migration drops the index before backfilling it.";
 
 describe("MessagesTimeline agent messages", () => {
+  it("keeps a live agent steer outside the preceding tool group", async () => {
+    setup();
+    const time = DateTime.makeUnsafe(CREATED_AT);
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [
+        v2Item("command_execution", {
+          input: "pwd",
+          output: "/work",
+          updatedAt: time,
+          startedAt: time,
+        }),
+        v2Item("command_execution", {
+          id: "second",
+          ordinal: 1,
+          input: "date",
+          output: "Today",
+          updatedAt: time,
+          startedAt: time,
+        }),
+        v2Item("user_message", {
+          ordinal: 2,
+          messageId: MessageId.make("delivery"),
+          text: AGENT_MESSAGE,
+          attachments: [],
+          inputIntent: "steer",
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: SENDER_THREAD_ID,
+          updatedAt: time,
+          startedAt: time,
+        }),
+      ],
+      optimisticMessages: [],
+    });
+    const runId = RunId.make("run-1");
+    await using screen = await renderTimeline(entries, {
+      isWorking: true,
+      runningRunId: runId,
+      latestRun: { runId, status: "running", startedAt: CREATED_AT, completedAt: null },
+    });
+    const group = () => screen.button(/^Ran 2 commands/);
+    expect(group().getAttribute("aria-expanded")).toBe("false");
+    const row = screen.button("Message from Agent");
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    await click(row);
+    expect(group().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.text()).toContain("The migration drops the index before backfilling it.");
+  });
+
   it("folds a message from another agent into a one-line preview", async () => {
     setup();
     const onOpenThread = vi.fn();

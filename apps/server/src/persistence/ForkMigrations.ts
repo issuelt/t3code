@@ -8,6 +8,12 @@ import ForkMigration0002 from "./ForkMigrations/002_PeerLinkOrigin.ts";
 import ForkMigration0003 from "./ForkMigrations/003_CoordinationRequests.ts";
 import ForkMigration0004 from "./ForkMigrations/004_AuthSessionDpopRenewal.ts";
 import ForkMigration0005 from "./ForkMigrations/005_HomeRemoteRequests.ts";
+import ForkMigration0006 from "./ForkMigrations/006_HomeActivity.ts";
+import ForkMigration0008 from "./ForkMigrations/008_HomeActivityIdentity.ts";
+import ForkMigration0007 from "./ForkMigrations/007_HomeDelivery.ts";
+import ForkMigration0009 from "./ForkMigrations/009_HomeRemoteAncestry.ts";
+import ForkMigration0010 from "./ForkMigrations/010_HomeRefusedWaits.ts";
+import ForkMigration0011 from "./ForkMigrations/011_HomeResultReservations.ts";
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import AutoSettleDisabledAt from "./Migrations/054_ProjectionThreadsAutoSettleDisabledAt.ts";
 
@@ -22,6 +28,12 @@ const forkMigrationEntries = [
   [3, "CoordinationRequests", ForkMigration0003],
   [4, "AuthSessionDpopRenewal", ForkMigration0004],
   [5, "HomeRemoteRequests", ForkMigration0005],
+  [6, "HomeActivity", ForkMigration0006],
+  [7, "HomeDelivery", ForkMigration0007],
+  [8, "HomeActivityIdentity", ForkMigration0008],
+  [9, "HomeRemoteAncestry", ForkMigration0009],
+  [10, "HomeRefusedWaits", ForkMigration0010],
+  [11, "HomeResultReservations", ForkMigration0011],
 ] as const;
 
 const FORK_MIGRATIONS_TABLE = "fork_sql_migrations";

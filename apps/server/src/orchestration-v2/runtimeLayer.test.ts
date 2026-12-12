@@ -1,3 +1,5 @@
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { FetchHttpClient } from "effect/http";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -121,7 +123,7 @@ const layerPlatformTest = Layer.mergeAll(
   Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
     runForThread: () => Effect.succeed({ status: "no-script" }),
   }),
-  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
     resolveLink: () => Effect.die("unused title link"),
   }),
@@ -146,13 +148,23 @@ const layerVcsDriverRegistryTest = VcsDriverRegistry.layer.pipe(
 const layerCheckpointStoreTest = CheckpointStore.layer.pipe(
   Layer.provide(layerVcsDriverRegistryTest),
 );
+const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(NodeServices.layer));
+
+const layerGitVcsDriverTest = GitVcsDriver.layer.pipe(
+  Layer.provide(layerServerConfig),
+  Layer.provide(layerVcsProcess),
+  Layer.provide(NodeServices.layer),
+);
+
 const layerGitWorkflowTest = Layer.merge(
-  Layer.mock(GitWorkflow.GitWorkflowService)({
-    pruneWorktrees: () => Effect.void,
-    createWorktree: () => Effect.succeed({} as never),
-  }),
+  GitWorkflow.layerGitOnly.pipe(
+    Layer.provide(layerGitVcsDriverTest),
+    Layer.provide(layerVcsDriverRegistryTest),
+    Layer.provide(NodeServices.layer),
+  ),
   layerNoTaskFolders,
 );
+
 const layerProjectServiceTest = Layer.mock(ProjectService.ProjectService)({
   getById: () => Effect.succeedNone,
 });
@@ -1603,7 +1615,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             ["provider-thread.rollback"],
           );
           const path = yield* Path.Path.pipe(
-            Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Effect.provide(
+              Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
+            ),
           );
           yield* orchestrator.dispatch({
             type: "thread.create",
@@ -10793,7 +10807,7 @@ const layerWorkflowAgentThreadsDependencies = Layer.mergeAll(
   Layer.mock(ThreadIssueService.ThreadIssueService)({}),
   Layer.mock(PeerLinks.PeerLinks)({}),
   Layer.mock(PeerMcpClient.PeerMcpClient)({}),
-  Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+  ProviderRegistry.layerEmpty,
   Layer.mock(ServerEnvironment.ServerEnvironment)({
     getEnvironmentId: Effect.succeed(EnvironmentId.make("workflow-agents")),
   }),
@@ -11650,7 +11664,7 @@ const layerScratchPromotionTest = ThreadWorkspaceService.layer.pipe(
       namedProjectsRoot: "/projects",
     }),
   ),
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
   Layer.provideMerge(layerProjectDeletionTest),
 );
 

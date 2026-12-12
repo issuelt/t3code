@@ -9,6 +9,9 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import createDelivery from "../persistence/ForkMigrations/007_HomeDelivery.ts";
+import createActivity from "../persistence/ForkMigrations/006_HomeActivity.ts";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -73,6 +76,9 @@ it.effect("wakes Home for watched threads here as they change and there as it lo
     const layer = HomeWatcher.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          Layer.effectDiscard(createActivity.pipe(Effect.andThen(createDelivery))).pipe(
+            Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+          ),
           ServerSettings.layerTest({
             home: {
               threadId: home,
@@ -95,7 +101,7 @@ it.effect("wakes Home for watched threads here as they change and there as it lo
             getThreadShell: (threadId) => Effect.succeed(shell(threadId)),
           }),
           Layer.mock(PeerLinks.PeerLinks)({
-            enabled: Effect.succeed(true),
+            disabled: undefined,
             names: Effect.succeed([{ environmentId: studio, label: "Studio" }]),
           }),
           Layer.mock(PeerForwarding.PeerForwarding)({
@@ -117,7 +123,10 @@ it.effect("wakes Home for watched threads here as they change and there as it lo
                   })) as never,
           }),
           Layer.mock(HomeService.HomeService)({
-            report: ({ events: reported }) => Queue.offer(reports, reported).pipe(Effect.asVoid),
+            report: ({ events: reported }) =>
+              reported.length === 0
+                ? Effect.void
+                : Queue.offer(reports, reported).pipe(Effect.asVoid),
           }),
         ),
       ),

@@ -80,6 +80,7 @@ export const WorkflowRun = Schema.Struct({
 export type WorkflowRun = typeof WorkflowRun.Type;
 
 export const WorkflowStep = Schema.Struct({
+  canRetry: Schema.optional(Schema.Boolean),
   name: Schema.String,
   // A sleep's `detail` is when it wakes, as an ISO time. A `queue` step waits for a place in a pool.
   kind: Schema.Literals(["step", "wait", "agent", "ask", "sleep", "queue"]),
@@ -372,6 +373,15 @@ export const WorkflowAnswerInput = Schema.Struct({
   choice: Schema.String,
   reason: Schema.optional(Schema.String),
 });
+
+export const WorkflowStepRetryInput = Schema.Struct({
+  runId: Schema.String,
+  name: Schema.String,
+  attempts: Schema.Int,
+  pauses: Schema.Int,
+  updatedAt: Schema.String,
+});
+export type WorkflowStepRetryInput = typeof WorkflowStepRetryInput.Type;
 
 export const WorkflowRunResumeInput = Schema.Struct({ runId: Schema.String });
 

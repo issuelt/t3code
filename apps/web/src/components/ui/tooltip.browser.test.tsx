@@ -114,9 +114,15 @@ it("closes a nested tooltip when exiting both nested and enclosing triggers dire
 });
 
 it("keeps a held side popup in place when its trigger moves as the pointer enters the popup", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
   await using screen = await render(
     <SharedTooltipProvider>
-      <div className="group flex w-80 justify-end p-2">
+      <style>{`[data-testid="sidebar-row"]:hover button { margin-right: 96px; }`}</style>
+      <div data-testid="sidebar-row" className="flex w-80 justify-end p-2">
         {/* Like a sidebar row whose hover actions push its badge aside, then hide when the row loses hover. */}
         <SharedTooltipTrigger
           label="Linked pull request"
@@ -124,7 +130,7 @@ it("keeps a held side popup in place when its trigger moves as the pointer enter
           align="start"
           sideOffset={0}
           holdPositionOnExit
-          render={<button type="button" className="group-hover:mr-24" />}
+          render={<button type="button" />}
         >
           Badge
         </SharedTooltipTrigger>
@@ -133,10 +139,15 @@ it("keeps a held side popup in place when its trigger moves as the pointer enter
   );
 
   const trigger = screen.getByRole("button", { name: "Badge" });
+  // Enter the row first so the badge has moved before the pointer targets it.
+  await userEvent.hover(screen.getByTestId("sidebar-row"));
+  expect(getComputedStyle(trigger.element()).marginRight).toBe("96px");
   await userEvent.hover(trigger);
   const label = page.getByText("Linked pull request");
   await expect.element(label).toBeVisible();
   const popup = label.element().closest<HTMLElement>('[data-slot="tooltip-popup"]')!;
+  expect(trigger.element().matches(":hover")).toBe(true);
+  expect(popup.dataset.side).toBe("right");
   const triggerLeft = trigger.element().getBoundingClientRect().left;
   await vi.waitFor(() =>
     expect(popup.getBoundingClientRect().left).toBeCloseTo(
@@ -148,7 +159,7 @@ it("keeps a held side popup in place when its trigger moves as the pointer enter
 
   await userEvent.hover(popup);
   await vi.waitFor(() =>
-    expect(trigger.element().getBoundingClientRect().left).toBeGreaterThan(triggerLeft),
+    expect(trigger.element().getBoundingClientRect().left).toBeCloseTo(triggerLeft + 96, 0),
   );
   await expect.element(label).toBeVisible();
   await vi.waitFor(() => expect(document.getAnimations()).toEqual([]));

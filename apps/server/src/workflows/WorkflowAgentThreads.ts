@@ -204,6 +204,10 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(failed("Could not send to the thread")));
         yield* showIssue(input.issue, threadId);
+        if (sent.delivery === "recorded")
+          return yield* new WorkflowAgentError({
+            reason: "Home recorded the message without starting a workflow turn.",
+          });
         return { threadId, turnId: sent.run.id };
       }
 

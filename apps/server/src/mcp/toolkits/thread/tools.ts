@@ -4,7 +4,6 @@ import {
   FleetRequestsListResult,
   FleetThreadOrganizeInput,
   OrchestratorMcpEnvironmentTarget,
-  OrchestratorMcpModelSelection,
   ScheduledTaskId,
   ScheduledTask,
   OrchestrationSearchThreadsInput,
@@ -16,6 +15,7 @@ import {
   RuntimeMode,
   ProviderInteractionMode,
   OrchestratorMcpFailure,
+  OrchestratorMcpModelSelection,
   OrchestrationV2DispatchCommandResult,
   ThreadGroup,
   ThreadId,
@@ -38,7 +38,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread. `snooze` needs `snoozedUntil`. Settling this thread applies at turn end. A failed turn or queued message leaves it active. Home can organize any thread in any environment.",
+    "Pin, snooze (needs `snoozedUntil`), settle, archive or mark unread. Defaults to this thread. Settling this thread takes effect at turn end unless the turn fails or a message is queued. Home can organize across environments.",
   parameters: FleetThreadOrganizeInput,
   success: Schema.Union([
     OrchestrationV2DispatchCommandResult,
@@ -71,7 +71,7 @@ const commandTool = {
 const ThreadGroupTool = Tool.make("t3_thread_group", {
   ...commandTool,
   description:
-    "Put a thread in a group, or take it out. Omit `threadId` for this thread. `group` needs `group` {id, name}: threads that share an id form one group across projects and machines. Reuse a group that `t3_thread_list` shows, or use a new UUID and a short topic name. To organize loose threads, list with `allProjects` and group only threads that have no group. A thread in another group needs `ungroup` first.",
+    "Group or ungroup this or another thread. group needs group {id,name}. Same id groups across projects and machines. Reuse t3_thread_list groups or use a new UUID and short topic. For loose threads list allProjects and group only ungrouped ones. To switch groups, ungroup first.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -93,7 +93,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
   description:
-    "Manage a thread's queued messages. Omit `threadId` for this thread. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay. cancel. reorder: before `beforeRunId` (null: end). promote_to_steer: steer active `targetRunId` with it now. Writes fail after it leaves the queue.",
+    "Queue for this or another thread. list in send order (cursor, limit), read up to 16,000 chars, edit text keeping attachments, cancel, reorder before beforeRunId (null for end), or promote_to_steer into active targetRunId now. Writes fail once the message leaves the queue.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -122,7 +122,7 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
   dependencies: [...commandTool.dependencies, ...homeRoutingDependencies],
   description:
-    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`. Only Home lists, reads, and decides approvals (`decision`), in any thread in any environment.",
+    "Questions for this or another thread. list IDs, read by requestId, respond with answers. Only Home can list, read and decide approvals (decision), across environments.",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -149,7 +149,7 @@ const threadConfiguration = Schema.Struct({
 const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   ...commandTool,
   description:
-    "Read a thread's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`.",
+    "Read provider, model and modes for this or another thread. Set provider, model and options via modelSelection from orchestrator_capabilities. Permissions stay.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -162,7 +162,7 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ...commandTool,
   description:
-    "Move context between threads. Omit `threadId` for this thread. fork: copy it from `sourcePoint` (default latest stable run) into a new thread with the same setup; no turn runs yet. merge_back: merge it from `sourcePoint` into a related `targetThreadId` in the same project. status: its context transfers.",
+    "Transfer context for this or another thread. fork copies sourcePoint (default latest stable run) to an idle new thread with the same setup. merge_back merges sourcePoint into related targetThreadId in this project. status lists transfers.",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "merge_back", "status"]),
     environmentId: OrchestratorMcpEnvironmentTarget,

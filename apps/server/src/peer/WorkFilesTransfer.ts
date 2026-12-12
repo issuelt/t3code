@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- the received archive is written and removed with plain filesystem calls.
+// oxlint-disable effecttsgo/node-builtin-import -- the received archive is written and removed with plain filesystem calls.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

@@ -588,8 +588,11 @@ const boxToolkitLayer = (thread: BoxThread) => {
       Ref.update(thread.sent, (seen) => [...seen, input.text]).pipe(
         Effect.as(
           (input.mode === "queue"
-            ? { run: { id: boxQueuedRunId, status: "queued" }, delivery: "queued" }
-            : { run: { id: boxLaterRunId, status: "running" }, delivery: "started" }) as never,
+            ? { run: { id: boxQueuedRunId, status: "queued", modelSelection }, delivery: "queued" }
+            : {
+                run: { id: boxLaterRunId, status: "running", modelSelection },
+                delivery: "started",
+              }) as never,
         ),
       ),
   } satisfies Partial<Threads>;
@@ -820,14 +823,17 @@ const makeLaptop = (
       ProviderReplayHarness.layerWithRegistry(
         { name: "remote-delegation-laptop" },
         ProviderAdapterRegistry.layerFromAdapters([adapter]),
-        { databaseLayer: layerDatabase, runEffectWorker: false },
-      ),
-    ).pipe(
-      Layer.provide(
-        Layer.succeed(ProviderContinuationRequests.ProviderContinuationRequests, {
-          offer: (request) => SubscriptionRef.update(offers, (seen) => [...seen, request]),
-          take: Effect.never,
-        }),
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: false,
+          continuationRequests: Layer.succeed(
+            ProviderContinuationRequests.ProviderContinuationRequests,
+            {
+              offer: (request) => SubscriptionRef.update(offers, (seen) => [...seen, request]),
+              take: Effect.never,
+            },
+          ),
+        },
       ),
     );
     const layerThreads = ThreadManagement.layer.pipe(
@@ -1359,52 +1365,6 @@ it.effect.each(["no active parent run"] as const)(
         expect(acknowledged.subagents[0]?.completionDelivery).toEqual({
           state: "acknowledged",
           observedByRunId: parentRunId,
-        });
-      }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect(
-  "with the beta off here, a task already running there still ends, and no new one starts",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const thread = yield* makeBoxThread;
-        const b = yield* serveBox(thread);
-        const offers = yield* SubscriptionRef.make<
-          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
-        >([]);
-        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-        const a = yield* makeLaptop(database, offers);
-        yield* linkTo(a.links, b, "full-access");
-        yield* seedParent(a);
-        const delegated = yield* delegateToBox(a);
-
-        yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-        const refused = yield* a.call("delegate_task", {
-          task: "Run the linter on the box.",
-          target: {
-            environmentId: box.environmentId,
-            providerInstanceId: instanceId,
-            model: "gpt-5.4",
-          },
-          mode: "async",
-          clientRequestId: "lint-on-box",
-        });
-        expect(refused.isError).toBe(true);
-        expect(JSON.stringify(refused.content)).toContain(
-          PeerForwarding.linkedEnvironmentsOff.message,
-        );
-        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(
-          1,
-        );
-
-        yield* Ref.set(thread.reply, "All 412 tests pass on the box.");
-        yield* Ref.set(thread.status, "completed");
-        yield* Deferred.succeed(thread.finished, undefined);
-        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
-          status: "completed",
-          result: "All 412 tests pass on the box.",
         });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
@@ -2517,7 +2477,7 @@ const followUpsBehindEachOther = Effect.fnUntraced(function* (
       threadId: remoteThreadId,
       projectId: boxProject,
       title: "Suite on the box",
-      modelSelection,
+      modelSelection: { ...modelSelection, options: [{ id: "reasoningEffort", value: "high" }] },
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
@@ -2536,6 +2496,8 @@ const followUpsBehindEachOther = Effect.fnUntraced(function* (
       .pipe(
         Effect.map((sent) => {
           expect(sent.isError, JSON.stringify(sent.structuredContent)).toBe(false);
+          expect.soft(sent.structuredContent).not.toHaveProperty("modelSelection");
+          expect.soft(JSON.stringify(sent.content)).not.toContain("modelSelection");
           return (sent.structuredContent as { taskId: NodeId }).taskId;
         }),
       );
@@ -2659,6 +2621,24 @@ it.effect(
         }).toEqual({ active: "interrupted", newerHeld: 50 });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("stores and reports the peer run options for started and queued follow-ups", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, started, queued } = yield* followUpsBehindEachOther(true, true);
+      const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
+      const options = [{ id: "reasoningEffort", value: "high" }];
+      for (const taskId of [started, queued]) {
+        const status = yield* a.call("task_status", { taskId });
+        expect.soft(status.structuredContent).toMatchObject({ taskId, options });
+        expect.soft(tasks.find((task) => task.id === taskId)?.modelSelection).toEqual({
+          ...modelSelection,
+          options,
+        });
+      }
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a follow-up queued there is pending here until its run starts there", () =>
@@ -2839,6 +2819,95 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
       expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
       // The result here is still the cancel's.
       expect(yield* taskResult(after, delegated.taskId)).toMatchObject({ status: "cancelled" });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps linked Home progress quiet and delivers a decision once over the peer link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const peer = yield* serveBox(thread);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, peer, "full-access");
+      yield* seedParent(a);
+      const threadId = ThreadId.make("home:linked");
+      yield* a.orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("command:create:home"),
+        threadId,
+        projectId: boxProject,
+        title: "Home",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* Ref.set(thread.real, a.threads);
+      const send = (decision: boolean) =>
+        a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId,
+          clientRequestId: decision ? "decision" : "activity",
+          message: decision ? "Choose the target" : "Work in progress",
+          ...(decision ? { homeSignal: { kind: "decision", runId: parentRunId } } : {}),
+        });
+      yield* a.threads.sendToThread({
+        threadId: parentThreadId,
+        projectId: ProjectId.make("project:laptop"),
+        messageId: MessageId.make("user-followup"),
+        commandId: CommandId.make("user-followup"),
+        text: "I am following this here.",
+        mode: "auto",
+        createdBy: "user",
+        creationSource: "web",
+        attachments: [],
+      });
+      const direct = yield* a.call("t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId,
+        clientRequestId: "direct",
+        message: "The user is already here",
+        homeSignal: { kind: "result", runId: parentRunId },
+      });
+      expect(direct.structuredContent).toMatchObject({ delivery: "recorded" });
+      const saved = yield* send(false);
+      expect(saved.isError, JSON.stringify(saved.content)).toBe(false);
+      expect(saved.structuredContent).toMatchObject({ delivery: "recorded" });
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).runs).toHaveLength(0);
+      const [first, retry] = yield* Effect.all([send(true), send(true)], {
+        concurrency: "unbounded",
+      });
+      expect(first.isError, JSON.stringify(first.content)).toBe(false);
+      expect(first.structuredContent).toMatchObject({ runId: expect.any(String) });
+      expect(retry.structuredContent).toEqual(first.structuredContent);
+      expect((yield* send(true)).structuredContent).toEqual(first.structuredContent);
+      const projection = yield* a.orchestrator.getThreadProjection(threadId);
+      expect(projection.runs).toHaveLength(1);
+      expect(projection.messages.map((m) => m.text)).toEqual([
+        expect.stringContaining("Choose the target"),
+      ]);
+      const blocker = yield* a.call("t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId,
+        clientRequestId: "blocker",
+        message: "Waiting for a required review",
+        homeSignal: { kind: "blocker", runId: parentRunId },
+      });
+      expect(blocker.isError, JSON.stringify(blocker.content)).toBe(false);
+      expect(
+        (yield* a.orchestrator.getThreadProjection(threadId)).messages.map((m) => m.text),
+      ).toEqual([
+        expect.stringContaining("Choose the target"),
+        expect.stringContaining("Waiting for a required review"),
+      ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
