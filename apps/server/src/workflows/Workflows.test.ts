@@ -1749,7 +1749,8 @@ it.effect(
           // An agent that gave up starts its whole job again on resume: a person decides that.
           assert.isNull(paused.resumesAt);
           // A resume cut off before it reached the engine is put back by the sweep, still held.
-          yield* (yield* exposed.store).runUnpaused(runId);
+          const store = yield* exposed.store;
+          yield* store.runUnpaused((yield* store.run(runId))!);
           const putBack = yield* workflows.waitFor(runId, status("paused"));
           assert.deepStrictEqual([putBack.status, putBack.resumesAt], ["paused", null]);
           yield* workflows.resume(runId);
@@ -4122,12 +4123,67 @@ it.effect("a delayed Resume cannot claim the later failure reached by a targeted
         yield* Deferred.succeed(release, undefined);
         const ordinary = yield* Fiber.join(delayed);
         assert.isTrue(Exit.isFailure(ordinary));
-        assert.equal((yield* workflows.get(runId)).run.status, "paused");
-        assert.equal((yield* Ref.get(counts)).publish, 1);
-        assert.equal(
-          (yield* workflows.get(runId)).steps.find((s) => s.name === "publish")!.attempts,
-          1,
+        const { run, steps } = yield* workflows.get(runId);
+        const publish = steps.find((s) => s.name === "publish")!;
+        assert.equal(run.status, "paused");
+        assert.equal(publish.attempts, 1);
+        assert.isUndefined(publish.canRetry);
+        const denied = yield* Effect.flip(
+          workflows.resume(runId, {
+            runId,
+            name: publish.name,
+            attempts: publish.attempts,
+            pauses: run.pauses,
+            updatedAt: run.updatedAt,
+          }),
         );
+        assert.equal(denied._tag, "WorkflowInputError");
+        assert.equal((yield* Ref.get(counts)).publish, 1);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("ordinary Resume rejects a replaced attempt even when the pause fields match", () =>
+  Effect.gen(function* () {
+    let resumeFiber = -1;
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (real) =>
+        WorkflowStore.WorkflowStore.of({
+          ...real,
+          run: (id) =>
+            Effect.tap(real.run(id), (row) => {
+              if (row?.status !== "paused") return Effect.void;
+              return Effect.withFiber((fiber) => {
+                if (fiber.id !== resumeFiber) return Effect.void;
+                resumeFiber = -1;
+                return Effect.andThen(
+                  real.stepStarted(id, "flaky", "step"),
+                  real.stepEnded(id, "flaky", "failed", "the dependency is down"),
+                );
+              });
+            }),
+        }),
+      ),
+    );
+    const { counts, failures, boot } = yield* harness(store);
+    yield* Ref.set(failures, 1);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "flaky",
+          { id: "same" },
+          { idempotencyKey: "same" },
+        );
+        yield* workflows.waitFor(runId, status("paused"));
+        resumeFiber = yield* Effect.withFiber((fiber) => Effect.succeed(fiber.id));
+        const error = yield* Effect.flip(workflows.resume(runId));
+        assert.equal(error._tag, "WorkflowInputError");
+        assert.equal(resumeFiber, -1);
+        assert.equal((yield* workflows.get(runId)).run.status, "paused");
+        assert.deepStrictEqual(yield* Ref.get(counts), { before: 1 });
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

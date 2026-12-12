@@ -118,16 +118,9 @@ it.effect("a run still waits while one of the things it started side by side is 
         ["paused", "again gave up", 1, 1],
       );
       // The sweep's resume is for the pause it read, not for one that came after it.
-      assert.isTrue(yield* store.runUnpaused("r1"));
+      assert.isTrue(yield* store.runUnpaused(paused!));
       yield* store.runPaused("r1", "gave up again");
-      assert.isFalse(
-        yield* store.runUnpaused("r1", {
-          pauses: 1,
-          updatedAt: paused?.updated_at ?? "",
-          detail: paused!.detail,
-          held: Number(paused!.held),
-        }),
-      );
+      assert.isFalse(yield* store.runUnpaused(paused!));
       assert.equal((yield* store.run("r1"))?.status, "paused");
     }),
   ),
@@ -148,15 +141,10 @@ it.effect("claims only the failed step attempt still alone at the journal update
       yield* store.stepStarted("r", "read", "step");
       yield* store.stepEnded("r", "read", "failed", "unavailable");
       yield* store.runPaused("r", "unavailable");
-      const row = (yield* store.run("r"))!;
       const claim = (attempts: number) =>
-        store.runUnpaused("r", {
-          pauses: Number(row.pauses),
-          updatedAt: row.updated_at,
-          held: Number(row.held),
-          detail: row.detail,
-          step: { name: "read", attempts },
-        });
+        Effect.flatMap(store.run("r"), (row) =>
+          store.runUnpaused(row!, { name: "read", attempts }),
+        );
       yield* store.stepStarted("r", "read", "step");
       assert.isFalse(yield* claim(2));
       yield* store.stepEnded("r", "read", "failed", "unavailable");
@@ -527,8 +515,9 @@ it.effect("tells the milestone hub of each run and question transition once", ()
       yield* ask("last", { title: "Anything else?" });
       yield* store.runPaused("r1", "agent failed");
       yield* store.runPaused("r1", "agent failed again");
-      yield* store.runUnpaused("r1");
-      yield* store.runUnpaused("r1");
+      const pause = (yield* store.run("r1"))!;
+      yield* store.runUnpaused(pause);
+      yield* store.runUnpaused(pause);
       // A run another run invoked is muted unless asked for, as a subagent's thread is.
       yield* store.runStarted({
         ...start,
@@ -843,7 +832,10 @@ const pools = Effect.fnUntraced(function* (runIds: ReadonlyArray<string>) {
     /** Resumes the run, and returns the places that gave out. */
     resume: (runId: string) =>
       Effect.andThen(
-        Effect.andThen(store.runUnpaused(runId), store.placesBack(runId)),
+        Effect.andThen(
+          Effect.flatMap(store.run(runId), (row) => store.runUnpaused(row!)),
+          store.placesBack(runId),
+        ),
         Effect.map(store.placesGiven, named),
       ),
     /** Gives a place back, and returns the places that gave out. */

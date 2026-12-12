@@ -27,6 +27,7 @@
     "build:desktop:bundle": "vp run --filter @t3tools/desktop build:bundle",
     "build:resource-monitor": "cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml",
     "check": "vp run --filter @t3tools/marketing typecheck && effect-tsgo vp check",
+    "check:home": "cd apps/server && vp test run --config scripts/home.vitest.ts && cd ../.. && effect-tsgo vp lint apps/server/scripts/home.vitest.ts apps/server/src/home apps/server/src/orchestration-v2/EffectOutbox.ts apps/server/src/orchestration-v2/EffectWorker.ts apps/server/src/orchestration-v2/CoordinationDelivery.ts apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts apps/server/src/orchestration-v2/ThreadLaunchService.test.ts apps/server/src/orchestration-v2/ThreadManagementService.ts apps/server/src/orchestration-v2/EventSink.ts apps/server/src/workflows/WorkflowEngine.ts apps/server/src/workflows/WorkflowStore.ts apps/server/src/workflows/WorkflowStore.test.ts apps/server/src/workflows/Workflows.test.ts",
     "check:changed": "node scripts/check-changed.ts",
     "report:server": "node scripts/metrics/server/server-metrics.ts",
     "report:client": "node scripts/metrics/web/client-metrics.ts",

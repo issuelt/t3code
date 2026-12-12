@@ -811,7 +811,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     new WorkflowInputError({ problem: "This failed step is no longer available for retry." });
   const resumeRun = Effect.fn("WorkflowEngine.resumeRun")(function* (
     runId: string,
-    pause?: WorkflowStore.RunRow,
+    pause?: WorkflowStore.ObservedRun,
     target?: WorkflowStore.StepRow,
   ) {
     const row = yield* requireRun(runId);
@@ -828,13 +828,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // Marked first: once the engine is resumed, the step may fail again and pause the run, and
       // that must be the last word. A crash in between leaves `running`, which the sweep corrects.
       if (pause) {
-        const unpaused = yield* store.runUnpaused(runId, {
-          pauses: Number(pause.pauses),
-          updatedAt: pause.updated_at,
-          detail: pause.detail,
-          held: Number(pause.held),
-          ...(target ? { step: { name: target.name, attempts: Number(target.attempts) } } : {}),
-        });
+        const unpaused = yield* store.runUnpaused(pause, target);
         if (!unpaused) return false;
       }
       // The places its pause gave up come back first, in its old turn.

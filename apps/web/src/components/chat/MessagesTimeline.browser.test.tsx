@@ -1268,19 +1268,20 @@ describe("MessagesTimeline follow", () => {
     await vi.waitFor(() => expect(follow.current?.showScrollToBottom).toBe(true));
     expect(follow.current?.timelineLiveFollowEnabled).toBe(false);
     const box2 = viewport().getBoundingClientRect();
-    const readNote = () =>
-      [...viewport().querySelectorAll("p")].find((element) => {
-        const rect = element.getBoundingClientRect();
-        return (
-          element.textContent?.startsWith("Note ") &&
-          rect.top <= box2.top + box2.height / 2 &&
-          rect.bottom >= box2.top + box2.height / 2
-        );
-      });
-    const noteBeforeEnd = readNote()!;
+    // The midpoint can fall between paragraphs after a wheel scroll.
+    const middle = box2.top + box2.height / 2;
+    const noteBeforeEnd = [...viewport().querySelectorAll("p")]
+      .filter((element) => element.textContent?.startsWith("Note "))
+      .map((element) => ({ element, rect: element.getBoundingClientRect() }))
+      .filter(({ rect }) => rect.bottom > box2.top && rect.top < box2.bottom)
+      .sort(
+        (a, b) =>
+          Math.abs(a.rect.y + a.rect.height / 2 - middle) -
+          Math.abs(b.rect.y + b.rect.height / 2 - middle),
+      )[0]?.element;
     expect(noteBeforeEnd).toBeDefined();
-    const noteText = noteBeforeEnd.textContent;
-    const noteTopBeforeEnd = noteBeforeEnd.getBoundingClientRect().top;
+    const noteText = noteBeforeEnd!.textContent;
+    const noteTopBeforeEnd = noteBeforeEnd!.getBoundingClientRect().top;
     const expectNoteInPlace = (label: string) =>
       vi.waitFor(() => {
         const note = [...viewport().querySelectorAll("p")].find(

@@ -159,6 +159,17 @@ jobs:
           node-version-file: package.json
           cache: true
           run-install: true
+      - name: Check Home delivery and workflow retry
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if ! git diff --quiet "$BASE_REF" HEAD -- package.json .github/workflows/fork-ci-linux.yml \
+            apps/server/scripts/home.vitest.ts apps/server/src/home \
+            apps/server/src/orchestration-v2/{CoordinationDelivery,DelegatedCompletionDelivery.test,EffectOutbox,EffectWorker,EventSink,ThreadManagementService,ThreadLaunchService.test}.ts \
+            apps/server/src/workflows/{WorkflowEngine,WorkflowStore,WorkflowStore.test,Workflows.test}.ts; then
+            vp run check:home
+          fi
       - name: Install test browsers
         if: steps.gate.outputs.skip != 'true'
         run: |

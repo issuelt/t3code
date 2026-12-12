@@ -73,6 +73,9 @@ export interface RunSummaryRow {
 export interface RunRow extends RunSummaryRow {
   readonly input_json: string | null;
 }
+export interface ObservedRun extends RunRow {
+  readonly pause_steps: string | null;
+}
 const CANCEL_STOP_PASS = "engine/cancel-stop-pass";
 
 interface RunningThread {
@@ -285,19 +288,10 @@ export class WorkflowStore extends Context.Service<
     readonly runResumed: (runId: string) => Effect.Effect<void>;
     /** `held` unsaid keeps what the run had: a run put back to paused is still held. */
     readonly runPaused: (runId: string, detail: string, held?: boolean) => Effect.Effect<void>;
-    /**
-     * A paused run is running again. With `current`, only while that is still the pause: the
-     * sweep's deadline was worked out from it. False when the run was not changed.
-     */
+    /** Claims the pause as observed, including unfinished steps that may change independently. */
     readonly runUnpaused: (
-      runId: string,
-      current?: {
-        readonly pauses: number;
-        readonly updatedAt: string;
-        readonly detail: string | null;
-        readonly held: number;
-        readonly step?: { readonly name: string; readonly attempts: number };
-      },
+      current: ObservedRun,
+      step?: Pick<StepRow, "name" | "attempts">,
     ) => Effect.Effect<boolean>;
     /**
      * The resume has reached the engine, so the run no longer waits for a person, and the places
@@ -384,7 +378,7 @@ export class WorkflowStore extends Context.Service<
     /** Every run in this state, however many: the sweep must not miss old ones past a page. */
     readonly everyRun: (
       status: "running" | "waiting" | "paused",
-    ) => Effect.Effect<ReadonlyArray<RunRow>>;
+    ) => Effect.Effect<ReadonlyArray<ObservedRun>>;
     /** What each run that has not ended is a run of, with no limit. */
     readonly unfinished: Effect.Effect<
       ReadonlyArray<{ readonly workflow: string; readonly version: number }>
@@ -498,7 +492,7 @@ export class WorkflowStore extends Context.Service<
     readonly mailSender: (signalId: string) => Effect.Effect<SignalSender | undefined>;
     readonly mailDelete: (signalId: string) => Effect.Effect<void>;
     readonly mailExpire: Effect.Effect<void>;
-    readonly run: (runId: string) => Effect.Effect<RunRow | undefined>;
+    readonly run: (runId: string) => Effect.Effect<ObservedRun | undefined>;
     /** The run a workflow was started as under `key`, of whichever version. */
     readonly runByKey: (workflow: string, key: string) => Effect.Effect<RunRow | undefined>;
     /** Whether a run was started under `key`, including a skipped one the sweep has deleted. */
@@ -595,6 +589,12 @@ export const make = Effect.gen(function* () {
   // healthy run, so a database that cannot take it is a defect of the process instead.
   const write = <A, E>(runId: string, effect: Effect.Effect<A, E>) =>
     effect.pipe(Effect.orDie, Effect.andThen(PubSub.publish(changes, runId)), Effect.asVoid);
+  // A parallel step can change while the run stays paused, even within one clock tick.
+  const pauseSteps = sql`(
+    SELECT json_group_array(json_array(name, kind, status, attempts) ORDER BY name)
+    FROM workflow_steps WHERE run_id = workflow_runs.run_id AND status <> 'completed'
+  )`;
+  const observedRun = sql`*, CASE WHEN status = 'paused' THEN ${pauseSteps} END AS pause_steps`;
   const waitColumns = sql`run_id, name, token, schema_json, request_json, watch_json, deadline, opened_at, woke_json`;
   // A run is also about each issue and pull request it touched, such as one it opened.
   const touchedKinds = [WorkflowReferenceKind.issue, WorkflowReferenceKind.pullRequest];
@@ -991,9 +991,9 @@ export const make = Effect.gen(function* () {
         yield* tell(runId, `${runId}:${at}`, at, { type: "workflow.run_paused", reason });
       }
     }),
-    runUnpaused: Effect.fn("WorkflowStore.runUnpaused")(function* (runId, current) {
+    runUnpaused: Effect.fn("WorkflowStore.runUnpaused")(function* (current, step) {
+      const runId = current.run_id;
       const at = yield* now;
-      const step = current?.step;
       const eligible = step
         ? sql`
         held=0 AND EXISTS (
@@ -1006,12 +1006,9 @@ export const make = Effect.gen(function* () {
       const rows = yield* sql`
         UPDATE workflow_runs SET status = 'running', detail = NULL, updated_at = ${at}
         WHERE run_id = ${runId} AND ended_at IS NULL AND status = 'paused'
-          AND ${
-            current
-              ? sql`pauses=${current.pauses} AND updated_at=${current.updatedAt}
-            AND detail IS ${current.detail} AND held=${current.held}`
-              : sql`1`
-          }
+          AND engine_tag = ${current.engine_tag} AND pauses = ${current.pauses}
+          AND updated_at = ${current.updated_at} AND detail IS ${current.detail}
+          AND held = ${current.held} AND ${pauseSteps} = ${current.pause_steps}
           AND ${eligible}
         RETURNING run_id
       `.pipe(Effect.orDie);
@@ -1384,7 +1381,7 @@ export const make = Effect.gen(function* () {
       Effect.orDie,
     ),
     everyRun: Effect.fn("WorkflowStore.everyRun")(function* (status) {
-      return yield* sql<RunRow>`SELECT * FROM workflow_runs WHERE status = ${status}`.pipe(
+      return yield* sql<ObservedRun>`SELECT ${observedRun} FROM workflow_runs WHERE status = ${status}`.pipe(
         Effect.orDie,
       );
     }),
@@ -1750,9 +1747,10 @@ export const make = Effect.gen(function* () {
       yield* sql`DELETE FROM workflow_signals WHERE kept_until <= ${DateTime.formatIso(at)}`;
     }).pipe(Effect.orDie),
     run: Effect.fn("WorkflowStore.run")(function* (runId) {
-      const rows = yield* sql<RunRow>`SELECT * FROM workflow_runs WHERE run_id = ${runId}`.pipe(
-        Effect.orDie,
-      );
+      const rows =
+        yield* sql<ObservedRun>`SELECT ${observedRun} FROM workflow_runs WHERE run_id = ${runId}`.pipe(
+          Effect.orDie,
+        );
       return rows[0];
     }),
     runSeen: Effect.fn("WorkflowStore.runSeen")(function* (workflow, key) {
