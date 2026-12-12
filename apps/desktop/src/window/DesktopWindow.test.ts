@@ -205,11 +205,12 @@ const layerDesktopServerExposure = Layer.succeed(DesktopServerExposure.DesktopSe
   getAdvertisedEndpoints: Effect.die("unexpected getAdvertisedEndpoints"),
 } satisfies DesktopServerExposure.DesktopServerExposure["Service"]);
 
-const layerElectronTheme = Layer.succeed(ElectronTheme.ElectronTheme, {
-  shouldUseDarkColors: Effect.succeed(false),
-  setSource: () => Effect.void,
-  onUpdated: () => Effect.void,
-} satisfies ElectronTheme.ElectronTheme["Service"]);
+const layerElectronTheme = (shouldUseDarkColors: Effect.Effect<boolean> = Effect.succeed(false)) =>
+  Layer.succeed(ElectronTheme.ElectronTheme, {
+    shouldUseDarkColors,
+    setSource: () => Effect.void,
+    onUpdated: () => Effect.void,
+  } satisfies ElectronTheme.ElectronTheme["Service"]);
 
 const layerDesktopEnvironmentFor = (
   platform: NodeJS.Platform,
@@ -257,6 +258,7 @@ function layerTest(input: {
   readonly fallbackWindow?: Electron.BrowserWindow;
   readonly platform?: NodeJS.Platform;
   readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly shouldUseDarkColors?: Effect.Effect<boolean>;
   readonly appearanceWindows?: ReadonlyArray<{
     readonly window: Electron.BrowserWindow;
     readonly titleBarOverlay: boolean;
@@ -366,7 +368,7 @@ function layerTest(input: {
           copyText: input.onCopyText ?? (() => Effect.void),
           showItemInFolder: () => Effect.void,
         } satisfies ElectronShell.ElectronShell["Service"]),
-        layerElectronTheme,
+        layerElectronTheme(input.shouldUseDarkColors),
         layerElectronWindow,
         Layer.succeed(DesktopPrimaryPaste.DesktopPrimaryPaste, {
           enabled: input.primaryPasteEnabled ?? true,
@@ -1049,6 +1051,58 @@ describe("DesktopWindow", () => {
         ]);
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect.each([
+    { platform: "linux", hide: false, overlay: true },
+    { platform: "linux", hide: true, overlay: false },
+    { platform: "win32", hide: false, overlay: true },
+    { platform: "win32", hide: true, overlay: false },
+    { platform: "darwin", hide: false, overlay: false },
+    { platform: "darwin", hide: true, overlay: false },
+  ] as const)(
+    "syncs only an enabled pop-out overlay on $platform with hidden controls $hide",
+    ({ platform, hide, overlay }) =>
+      Effect.gen(function* () {
+        const main = makeFakeBrowserWindow();
+        const popout = makeFakeBrowserWindow();
+        const dark = yield* Ref.make(false);
+        const layer = layerTest({
+          window: main.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          platform,
+          env: { T3CODE_HIDE_WINDOW_CONTROLS: hide ? "1" : undefined },
+          shouldUseDarkColors: Ref.get(dark),
+          appearanceWindows: [{ window: main.window, titleBarOverlay: overlay }],
+        });
+
+        yield* Effect.gen(function* () {
+          const desktop = yield* DesktopWindow.DesktopWindow;
+          yield* desktop.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          const frameName = "t3-thread-popout:1";
+          yield* desktop.allowThreadPopout(frameName);
+          const open = vi.mocked(main.window.webContents.setWindowOpenHandler).mock.lastCall?.[0];
+          assert.isDefined(open);
+          const admitted = open({ url: "about:blank", frameName } as Electron.HandlerDetails);
+          assert.strictEqual(admitted.action, "allow");
+          const options = admitted.overrideBrowserWindowOptions;
+          assert.equal(options?.titleBarStyle, platform === "darwin" ? "hiddenInset" : "hidden");
+          const initial = options?.titleBarOverlay;
+          assert.equal(typeof initial === "object", overlay);
+
+          main.webContentsListeners.get("did-create-window")?.(popout.window, { frameName });
+          yield* Ref.set(dark, true);
+          yield* desktop.syncAppearance;
+          assert.deepEqual(vi.mocked(popout.window.setBackgroundColor).mock.calls, [["#000000"]]);
+          const updates = vi.mocked(popout.window.setTitleBarOverlay).mock.calls;
+          assert.lengthOf(updates, overlay ? 1 : 0);
+          if (typeof initial === "object") {
+            assert.notEqual(updates[0]?.[0].symbolColor, initial.symbolColor);
+            assert.equal(updates[0]?.[0].height, initial.height);
+          }
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.effect.each([

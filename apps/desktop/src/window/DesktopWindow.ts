@@ -1474,9 +1474,14 @@ export const make = Effect.gen(function* () {
       yield* electronWindow.syncAllAppearance((window, { titleBarOverlay }) =>
         syncWindowAppearance(window, titleBarOverlay, shouldUseDarkColors, environment.platform),
       );
-      // Chromium makes a pop-out's window, so ElectronWindow does not know it has an overlay.
+      // Chromium makes a pop-out's window, so ElectronWindow does not track its overlay.
       for (const popout of threadPopouts.values()) {
-        yield* syncWindowAppearance(popout, true, shouldUseDarkColors, environment.platform);
+        yield* syncWindowAppearance(
+          popout,
+          !environment.hideWindowControls,
+          shouldUseDarkColors,
+          environment.platform,
+        );
       }
     }).pipe(Effect.withSpan("desktop.window.syncAppearance")),
   });
