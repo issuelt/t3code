@@ -59,7 +59,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: version
     name: Build ${{ matrix.platform }}-${{ matrix.arch }}
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -129,7 +129,7 @@ jobs:
             --build-version "${{ needs.version.outputs.version }}" \
             --verbose
 
-      - name: Verify macOS signature pins the fork certificate
+      - name: Verify macOS certificate pin and run packaged Apple Speech helpers
         if: matrix.platform == 'mac'
         run: |
           set -euo pipefail
@@ -148,6 +148,12 @@ jobs:
             helper="$app/Contents/Resources/apple-speech/t3-apple-speech"
             test -x "$helper"
             xcrun lipo "$helper" -verify_arch arm64
+            status=0
+            output=$("$helper" 2>&1) || status=$?
+            if [[ $status != 64 || $output != "Unknown command." ]]; then
+              echo "::error::Apple Speech failed its usage check in $app (exit $status)"
+              exit 1
+            fi
           done
 
       # setup-vp selects engines.node from package.json, the version the CLI executable embeds.
@@ -216,7 +222,7 @@ jobs:
       version: ${{ needs.version.outputs.version }}
 
   signed-linux:
-    needs: version
+    needs: [version, desktop]
     if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
     uses: ./.github/workflows/fork-release-linux.yml
     with:

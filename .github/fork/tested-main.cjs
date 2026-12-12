@@ -186,11 +186,11 @@ tested.build = async ({ github, context, sha, run_id }) => {
         "Recheck tested main before signing",
         "Import fork macOS signing certificate",
         "Build desktop artifact",
-        "Verify macOS signature pins the fork certificate",
+        "Verify macOS certificate pin and run packaged Apple Speech helpers",
         "Smoke-test CLI archive",
         "Remove fork macOS signing keychain",
       ],
-      "macos-15",
+      "macos-26",
     ],
     [
       "signed-linux / Build Android APK",
