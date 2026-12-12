@@ -271,13 +271,20 @@ const make = Effect.gen(function* () {
     const text = latest === undefined ? undefined : reply?.(MessageId.make(latest));
     // A follower of another request this run answers has delivered its reply.
     const delivered = rows.some((row) => row.answered === 1 && row.run_id === runId);
-    if (latest !== undefined && !delivered && text !== undefined) {
+    if (latest !== undefined && (!delivered || waited.status === "failed") && text !== undefined) {
       yield* threads.deliverCoordinationResult(
         {
           threadId: request.requesterThreadId,
           requestMessageId: MessageId.make(latest),
           sourceRunId: runId,
-          ...(waited.status === "failed" ? { failed: true } : {}),
+          ...(waited.status === "failed"
+            ? {
+                failed: true,
+                ...(rows.length > 1
+                  ? { requestMessageIds: rows.map((row) => MessageId.make(row.request_message_id)) }
+                  : {}),
+              }
+            : {}),
           text,
         },
         { environmentId: request.environmentId, threadId: request.threadId },

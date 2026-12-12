@@ -63,6 +63,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { requestResults } from "./CoordinationDelivery.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -74,6 +75,7 @@ import {
   layerTaskFoldersWithGit,
   type TaskFoldersTestState,
 } from "../workspace/TaskFolders.testkit.ts";
+import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -157,6 +159,7 @@ interface HarnessOptions {
   readonly getLaunchSettings?: ServerSettings.ServerSettingsService["Service"]["getSettings"];
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly git?: Partial<GitWorkflow.GitWorkflowService["Service"]>;
+  readonly afterThreadRead?: Effect.Effect<void>;
   readonly dispatch?: (
     command: Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0],
     dispatch: ThreadManagement.ThreadManagementService["Service"]["dispatch"],
@@ -176,6 +179,13 @@ function makeHarness(options: HarnessOptions = {}) {
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase));
   const layerThreadManagement = ThreadManagement.layer.pipe(
     Layer.provide(layerDatabase),
+    Layer.updateService(Orchestrator.OrchestratorV2, (service) => ({
+      ...service,
+      getThreadRecords: (id, fields, filter) =>
+        service
+          .getThreadRecords(id, fields, filter)
+          .pipe(Effect.tap(() => options.afterThreadRead ?? Effect.void)),
+    })),
     Layer.provide(layerOrchestrator),
     Layer.provide(layerServerSettings),
     Layer.provide(layerReceipts),
@@ -626,6 +636,53 @@ it.effect("Home records local and linked sends without creating a message or run
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect(
+  "replaying a changed decision after clear returns the original receipt without restoring its text",
+  () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const { threadId } = yield* launches.launch(
+        launchInput({ command: "create-decision", thread: "home:decision" }),
+      );
+      const send = (text: string) =>
+        threads.sendToThread({
+          threadId,
+          projectId,
+          commandId: CommandId.make("decision-cmd"),
+          messageId: MessageId.make("decision-msg"),
+          linkedSender: {
+            threadId: ThreadId.make("worker"),
+            environmentId: EnvironmentId.make("peer"),
+            title: "Worker",
+          },
+          mode: "auto",
+          text,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "mcp",
+          homeSignal: {
+            kind: "decision",
+            environmentId: EnvironmentId.make("peer"),
+            runId: RunId.make("run"),
+          },
+        });
+      const first = yield* send("Original");
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM home_activity WHERE home_thread_id=${threadId}`;
+      const replay = yield* send("Never delivered");
+      if (first.delivery === "recorded" || replay.delivery === "recorded")
+        return assert.fail("Expected the original dispatch receipt");
+      assert.equal(first.delivery, replay.delivery);
+      assert.equal(first.message.id, replay.message.id);
+      assert.include(replay.message.text, "Original");
+      assert.isEmpty(yield* sql`SELECT id FROM home_activity WHERE home_thread_id=${threadId}`);
+      assert.lengthOf((yield* threads.getThreadProjection(threadId)).runs, 1);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
 it.effect("uses one outcome across linked results and automatic replies in either order", () => {
   const harness = makeHarness();
   return Effect.gen(function* () {
@@ -674,12 +731,24 @@ it.effect("uses one outcome across linked results and automatic replies in eithe
         activity.map((row) => row.text),
         [first === "signal" ? "Requested result" : "Automatic result"],
       );
+      const failure = threads.deliverCoordinationResult(
+        { threadId, requestMessageId, sourceRunId: runId, text: "Terminal failure", failed: true },
+        actor,
+      );
+      yield* Effect.all([failure, failure], { concurrency: "unbounded" });
       yield* sql`DELETE FROM home_activity WHERE home_thread_id=${threadId}`;
       yield* reply;
+      yield* failure;
+      const late = yield* threads.deliverCoordinationResult(
+        { threadId, requestMessageId, text: "Stale direct reply" },
+        actor,
+      );
+      assert.equal(late.delivery, "recorded");
       assert.isEmpty(yield* sql`SELECT id FROM home_activity WHERE home_thread_id=${threadId}`);
       const projection = yield* threads.getThreadProjection(threadId);
-      assert.lengthOf(projection.runs, 1);
-      assert.lengthOf(projection.messages, 1);
+      assert.lengthOf(projection.runs, 2);
+      assert.lengthOf(projection.messages, 2);
+      assert.equal(projection.messages[1]?.text, "Terminal failure");
       assert.include(
         projection.messages[0]!.text,
         first === "signal" ? "Requested result" : "Automatic result",
@@ -687,6 +756,102 @@ it.effect("uses one outcome across linked results and automatic replies in eithe
     }
   }).pipe(Effect.provide(harness.layer));
 });
+
+it.effect.each([
+  { count: 1, suffix: "" },
+  { count: 2, suffix: " with 2 requests" },
+  { count: 4, suffix: " with 4 requests" },
+])("Home rejects a delayed direct answer after its worker fails$suffix", ({ count }) =>
+  Effect.gen(function* () {
+    const matched = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    let delayed = -1;
+    const harness = makeHarness({
+      afterThreadRead: Effect.withFiber((fiber) => {
+        if (fiber.id !== delayed) return Effect.void;
+        delayed = -1;
+        return Deferred.succeed(matched, undefined).pipe(Effect.andThen(Deferred.await(release)));
+      }),
+    });
+    yield* Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const { threadId } = yield* launches.launch(
+        launchInput({ command: "create-delayed", thread: "home:delayed" }),
+      );
+      const actor = {
+        environmentId: EnvironmentId.make("remote"),
+        threadId: ThreadId.make("worker"),
+      };
+      const requestMessageId = MessageId.make("first");
+      const register = (id: MessageId) =>
+        threads.registerCoordinationRequest({
+          requesterThreadId: threadId,
+          requestMessageId: id,
+          responder: actor,
+        });
+      yield* register(requestMessageId);
+      const answer = threads.deliverCoordinationResult(
+        { threadId, requestMessageId, text: "Delayed answer" },
+        actor,
+      );
+      const pending = yield* Effect.forkChild(
+        Effect.withFiber((fiber) => {
+          delayed = fiber.id;
+          return answer;
+        }),
+      );
+      yield* Deferred.await(matched);
+      const ids = [requestMessageId];
+      for (let index = 1; index < count; index++) {
+        const id = MessageId.make("steer-" + index);
+        yield* register(id);
+        ids.push(id);
+      }
+      const next = MessageId.make("next");
+      yield* register(next);
+      const requester = { environmentId: EnvironmentId.make("here"), threadId };
+      const [result] = requestResults({
+        messages: ids.map((id) => ({ id, coordination: { kind: "request", requester } })),
+        sourceRunId: RunId.make("failed-run"),
+        failed: true,
+        text: "Failure",
+        toolItems: [],
+      });
+      assert.equal(result!.requestMessageId, ids.at(-1));
+      const failure = threads.deliverCoordinationResult(
+        { ...result!, threadId, failed: true },
+        actor,
+      );
+      const terminal = yield* failure;
+      yield* Deferred.succeed(release, undefined);
+      const stale = yield* Fiber.join(pending);
+      assert.equal(stale.delivery, "recorded");
+      assert.equal(stale.message.id, terminal.message.id);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM home_activity`;
+      yield* Effect.all([answer, failure, answer], { concurrency: "unbounded" });
+      assert.isEmpty(yield* sql`SELECT id FROM home_activity`);
+      for (const id of ids) {
+        const duplicate = yield* threads.deliverCoordinationResult(
+          { threadId, requestMessageId: id, text: "Stale" },
+          actor,
+        );
+        assert.equal(duplicate.delivery, "recorded");
+        assert.equal(duplicate.message.id, terminal.message.id);
+      }
+      yield* threads.deliverCoordinationResult(
+        { threadId, requestMessageId: next, text: "Later answer" },
+        actor,
+      );
+      const projection = yield* threads.getThreadProjection(threadId);
+      assert.deepStrictEqual(
+        projection.messages.map((m) => m.text),
+        ["Failure", "Later answer"],
+      );
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
 
 it.effect("retains automation and sender attribution while a message waits in the queue", () => {
   const harness = makeHarness({ runSetup: () => Effect.never });

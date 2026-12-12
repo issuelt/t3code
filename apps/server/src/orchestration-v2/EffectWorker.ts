@@ -176,6 +176,9 @@ export const layerExecutor: Layer.Layer<
             const input = {
               threadId: request.requester.threadId,
               requestMessageId: request.requestMessageId,
+              ...(request.requestMessageIds
+                ? { requestMessageIds: request.requestMessageIds }
+                : {}),
               sourceRunId: request.sourceRunId,
               ...(request.failed ? { failed: true } : {}),
               text: request.text,

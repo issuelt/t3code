@@ -1,3 +1,9 @@
+import * as HomeWatcher from "./HomeWatcher.ts";
+import * as Links from "../peer/PeerLinks.ts";
+import * as Forward from "../peer/PeerForwarding.ts";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as Duration from "effect/Duration";
 import * as SqlClient from "effect/sql/SqlClient";
 import { expect, it } from "@effect/vitest";
 import {
@@ -92,6 +98,8 @@ const makeHome = (
           },
         }),
         Layer.mock(ThreadManagement.ThreadManagementService)({
+          streamDomainEvents: Stream.empty,
+          getShellSnapshot: () => Effect.succeed({ threads: [] } as never),
           getThreadShell: (threadId) => Effect.succeed(shell(threadId)),
           getThreadRecords: (threadId) =>
             recordsFailure.failing
@@ -609,8 +617,9 @@ it.effect(
 it.effect("returns the latest answer when a send references an older request", () =>
   Effect.sync(() => {
     const requester = { environmentId, threadId: ThreadId.make("home:current") };
-    const send = (replyToMessageId?: string) =>
+    const send = (replyToMessageId?: string, failed = false) =>
       requestResults({
+        failed,
         sourceRunId: RunId.make("current-run"),
         text: "Final answer B",
         messages: [{ id: MessageId.make("B"), coordination: { kind: "request", requester } }],
@@ -627,6 +636,7 @@ it.effect("returns the latest answer when a send references an older request", (
 
     expect(send()).toHaveLength(1);
     expect(send("B")).toHaveLength(0);
+    expect(send("B", true)).toHaveLength(1);
     expect(send("A")).toHaveLength(1);
   }),
 );
@@ -641,6 +651,9 @@ it.effect("deduplicates each approval when rediscovered in a different group", (
     yield* approvals("approval:a", "approval:b");
     yield* approvals("approval:a", "approval:b");
     yield* approvals("approval:b");
+    yield* home.activity({ threadId, action: { kind: "clear" } });
+    yield* approvals("approval:b", "approval:a");
+    expect((yield* home.activity({ threadId, action: { kind: "list" } })).items).toEqual([]);
 
     expect(sent).toHaveLength(1);
   }).pipe(Effect.provide(layer));
@@ -692,6 +705,8 @@ it.effect("leaves a failed request to its correlated reply", () => {
     });
 
     expect(sent).toHaveLength(0);
+    const archive = yield* home.activity({ threadId, action: { kind: "list" } });
+    expect(archive.items.filter((item) => item.kind === "failed")).toEqual([]);
   }).pipe(Effect.provide(layer));
 });
 
@@ -828,3 +843,119 @@ it.effect("expires old activity on disable", () => {
     expect(yield* sql`SELECT id FROM home_activity`).toHaveLength(0);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect("a resolved peer approval stays resolved after a second unlink", () =>
+  Effect.gen(function* () {
+    const { layer, sent } = makeHome();
+    const ticks = yield* Queue.unbounded<void>();
+    const looks = yield* Queue.unbounded<void>();
+    let connected = true;
+    let pending = true;
+    const worker = ThreadId.make("same-worker");
+    const hosts = ["one", "two"].map((label) => ({
+      environmentId: EnvironmentId.make(label),
+      label,
+    }));
+    const fixture = HomeWatcher.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getDescriptor: Effect.succeed({ environmentId, label: "hub" } as never),
+          }),
+          Layer.mock(Links.PeerLinks)({
+            disabled: undefined,
+            names: Effect.suspend(() => {
+              const visible = connected ? hosts : hosts.slice(1);
+              return Effect.as(Queue.offer(looks, undefined), visible);
+            }),
+          }),
+          Layer.mock(Forward.PeerForwarding)({
+            call: (_scope, tool, id) =>
+              Effect.succeed(
+                (tool.name === "t3_thread_list"
+                  ? {
+                      threads: [
+                        {
+                          threadId: worker,
+                          title: "remote",
+                          latestRunId: "run",
+                          status: pending || id === "two" ? "waiting" : "running",
+                          updatedAt: pending ? "a" : "b",
+                          settled: false,
+                          parentThreadId: null,
+                          relationshipToParent: null,
+                        },
+                      ],
+                      nextCursor: null,
+                    }
+                  : { requestIds: [], approvalRequestIds: ["same-approval"] }) as never,
+              ),
+          }),
+        ),
+      ),
+      Layer.provideMerge(layer),
+    );
+    yield* Effect.gen(function* () {
+      const home = yield* HomeService.HomeService;
+      const { threadId } = yield* home.enable({ modelSelection });
+      yield* home.updateWatches(threadId, (h) => ({
+        ...h,
+        watches: hosts.map(({ environmentId }) => ({
+          environmentId,
+          threadId: worker,
+          reason: "launched",
+        })),
+      }));
+      const watch = yield* HomeWatcher.HomeWatcher;
+      const cycle = Effect.andThen(Queue.offer(ticks, undefined), Queue.take(looks));
+      const check = () =>
+        Effect.gen(function* () {
+          yield* cycle;
+          yield* cycle;
+          const current = (yield* home.activity({ threadId, action: { kind: "catchUp" } })).items
+            .map((i) => i.environmentId)
+            .sort();
+          expect(sent).toHaveLength(1);
+          return current;
+        });
+      yield* watch.start();
+      yield* Queue.take(looks);
+      expect(yield* check()).toEqual(["one", "two"]);
+      connected = false;
+      expect(yield* check()).toEqual(["one", "two"]);
+      pending = false;
+      connected = true;
+      expect(yield* check()).toEqual(["two"]);
+      connected = false;
+      expect(yield* check()).toEqual(["two"]);
+    }).pipe(
+      Effect.provide(fixture),
+      Effect.provideService(HomeWatcher.LinkedLookTicks, Stream.fromQueue(ticks)),
+      Effect.provideService(HomeWatcher.GatherDelay, Duration.zero),
+      Effect.scoped,
+    );
+  }),
+);
+it.effect(
+  "starting fresh preserves pending approvals without copying history or waking Home",
+  () => {
+    const { layer, sent } = makeHome();
+    return Effect.gen(function* () {
+      const h = yield* HomeService.HomeService;
+      const { threadId } = yield* h.enable({ modelSelection });
+      yield* h.updateWatches(threadId, (x) => ({ ...x, watchAll: true }));
+      const report = () =>
+        h.report({ events: [{ ...event("task", "approval"), attentionKeys: ["approval:a"] }] });
+      yield* report();
+      yield* h.report({
+        events: [{ ...event("old", "failed"), attentionKeys: ["failed:yesterday"] }],
+      });
+      const second = yield* h.startFresh({ expectedThreadId: threadId });
+      yield* report();
+      const rows = (yield* h.activity({ ...second, action: { kind: "catchUp" } })).items;
+      expect(sent).toHaveLength(2);
+      expect(rows[0]).toMatchObject({ kind: "approval", status: "saved" });
+      expect(rows.length).toBe(1);
+    }).pipe(Effect.provide(layer));
+  },
+);

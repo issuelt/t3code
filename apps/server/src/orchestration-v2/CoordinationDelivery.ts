@@ -104,43 +104,47 @@ export function answeredBySend(
  * One result per requester: a run that took in several requests from the same thread answers
  * them together, so the requester receives that answer once, for its latest request. A
  * requester whose `t3_thread_send` was the run chain's last completed tool work has its answer and
- * gets none.
+ * gets none unless Home needs to hear that the run subsequently failed.
  */
 export function requestResults(input: {
   readonly messages: ReadonlyArray<Message>;
   readonly sourceRunId: RunId;
+  readonly failed?: boolean;
   readonly text: string;
   /** The run chain's tool items; the last completed one decides whether a send was the answer. */
   readonly toolItems: ReadonlyArray<ToolItem>;
 }) {
-  const latestByRequester = new Map<
+  const byRequester = new Map<
     string,
     {
       readonly requester: NonNullable<
         Extract<Message["coordination"], { kind: "request" }>
       >["requester"];
-      readonly requestMessageId: Message["id"];
+      readonly ids: Array<MessageId>;
     }
   >();
   for (const message of input.messages) {
     if (message.coordination?.kind !== "request") continue;
     const { requester } = message.coordination;
-    latestByRequester.set(JSON.stringify([requester.environmentId, requester.threadId]), {
-      requester,
-      requestMessageId: message.id,
-    });
+    const key = JSON.stringify([requester.environmentId, requester.threadId]);
+    const group = byRequester.get(key);
+    if (group) group.ids.push(message.id);
+    else byRequester.set(key, { requester, ids: [message.id] });
   }
-  return [...latestByRequester.values()]
-    .filter(
-      ({ requester, requestMessageId }) =>
-        !answeredBySend(input.toolItems, requester, requestMessageId),
-    )
-    .map(({ requester, requestMessageId }) => ({
-      requester,
-      requestMessageId,
-      sourceRunId: input.sourceRunId,
-      text: input.text,
-    }));
+  return [...byRequester.values()].flatMap(({ requester, ids }) => {
+    const requestMessageId = ids.at(-1)!;
+    const failedHome = input.failed && isHomeThreadId(requester.threadId);
+    if (!failedHome && answeredBySend(input.toolItems, requester, requestMessageId)) return [];
+    return [
+      {
+        requester,
+        requestMessageId,
+        ...(failedHome && ids.length > 1 ? { requestMessageIds: ids } : {}),
+        sourceRunId: input.sourceRunId,
+        text: input.text,
+      },
+    ];
+  });
 }
 
 export function isCoordinationRun(

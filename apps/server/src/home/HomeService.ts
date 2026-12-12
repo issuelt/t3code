@@ -242,6 +242,16 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(() => fail("Home could not be woken.")));
   });
 
+  const outstanding = sql`json_extract(a.payload_json,'$.reviewed') IS NULL
+            AND (a.kind NOT IN ('approval','question') OR NOT EXISTS (
+              SELECT 1 FROM home_watch_cursors c
+              WHERE c.environment_id=json_extract(a.payload_json,'$.environmentId')
+              AND c.thread_id=json_extract(a.payload_json,'$.threadId')
+              AND (json_extract(c.state,'$.ended') OR NOT EXISTS (
+                SELECT 1 FROM json_each(c.state,'$.attention')
+                WHERE value=json_extract(a.payload_json,'$.attentionKeys[0]')
+              ))
+            ))`;
   const storageError = () => fail("Home activity could not be saved.");
   const flush = Effect.fn("HomeService.flush")(function* (threadId: ThreadId) {
     const rows = yield* sql<{
@@ -281,17 +291,8 @@ const make = Effect.gen(function* () {
           const catchUp =
             action.kind === "catchUp"
               ? sql`
-            a.command_id IS NOT NULL AND a.kind <> 'send'
-            AND json_extract(a.payload_json,'$.reviewed') IS NULL
-            AND (a.kind NOT IN ('approval','question') OR NOT EXISTS (
-              SELECT 1 FROM home_watch_cursors c
-              WHERE c.environment_id=json_extract(a.payload_json,'$.environmentId')
-              AND c.thread_id=json_extract(a.payload_json,'$.threadId')
-              AND (json_extract(c.state,'$.ended') OR NOT EXISTS (
-                SELECT 1 FROM json_each(c.state,'$.attention')
-                WHERE value=json_extract(a.payload_json,'$.attentionKeys[0]')
-              ))
-            ))`
+            (a.command_id IS NOT NULL OR json_extract(a.payload_json,'$.carried')=1) AND a.kind <> 'send'
+            AND ${outstanding}`
               : sql`1`;
           const detail = action.kind === "detail";
           const range = detail
@@ -357,6 +358,12 @@ const make = Effect.gen(function* () {
           const threadId = yield* launchHome(current.modelSelection);
           // The grant moves first; stopping the old run comes after.
           yield* writeHome({ ...home, threadId });
+          // Move only outstanding requests, without replaying them into the new conversation.
+          yield* sql`UPDATE home_activity AS a SET home_thread_id=${threadId},command_id=NULL,
+            payload_json=json_set(a.payload_json,'$.carried',1)
+            WHERE a.home_thread_id=${current.id} AND a.kind IN ('question','approval') AND ${outstanding}`.pipe(
+            Effect.mapError(storageError),
+          );
           yield* sql`DELETE FROM home_pending WHERE home_thread_id=${current.id}`.pipe(
             Effect.mapError(storageError),
           );
@@ -516,6 +523,8 @@ const make = Effect.gen(function* () {
           for (const event of events) {
             if (
               event.kind === "ended" ||
+              // The correlated reply owns both the failure and its activity entry.
+              (event.kind === "failed" && answering.has(event)) ||
               event.threadId === home.threadId ||
               (!home.watchAll && !watched.has(watchKey(event)))
             )
@@ -561,17 +570,24 @@ const make = Effect.gen(function* () {
                 Effect.gen(function* () {
                   const batch = new Set<HomeWatchEvent>();
                   for (const [id, { event, attentionKey }] of pending) {
+                    const receipt =
+                      yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${"activity:" + id},${command}) ON CONFLICT DO NOTHING RETURNING id`;
+                    if (!receipt.length) continue;
                     const key =
                       (event.kind === "completed" || event.kind === "failed") &&
                       event.runId !== undefined
-                        ? outcomeKey(destination, event, event.runId)
+                        ? outcomeKey(destination, event, event.runId, event.kind === "failed")
                         : encodeJson([destination, id]);
                     let included = false;
                     if (eligible.has(event)) {
                       const claimed =
                         yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${key},${command}) ON CONFLICT DO NOTHING RETURNING id`;
                       included = claimed.length > 0;
-                      if (included) batch.add(event);
+                      if (included) {
+                        batch.add(event);
+                        if (event.kind === "failed" && event.runId)
+                          yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${outcomeKey(destination, event, event.runId)},${command}) ON CONFLICT DO NOTHING`;
+                      }
                     }
                     yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json,command_id)
                   VALUES(${id},${destination},${event.kind},${encodeJson({ ...event, attentionKeys: attentionKey === undefined ? undefined : [attentionKey] })},${included ? command : null}) ON CONFLICT DO NOTHING`;

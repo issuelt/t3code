@@ -9,8 +9,15 @@ export function outcomeKey(
   home: ThreadId,
   source: { readonly environmentId: string; readonly threadId: string },
   runId: string,
+  failed = false,
 ) {
-  return encodeActivity([home, source.environmentId, source.threadId, "outcome", runId]);
+  return encodeActivity([
+    home,
+    source.environmentId,
+    source.threadId,
+    failed ? "failure" : "outcome",
+    runId,
+  ]);
 }
 
 export const claimOutcome = Effect.fn("Home.claimOutcome")(function* (

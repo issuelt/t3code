@@ -585,6 +585,7 @@ const layerBase: Layer.Layer<
           const results = requestResults({
             messages,
             sourceRunId: event.payload.id,
+            failed: event.payload.status === "failed",
             text: event.payload.status,
             toolItems,
           });
@@ -605,14 +606,15 @@ const layerBase: Layer.Layer<
                 request: {
                   type: "coordination.result",
                   ...result,
-                  ...(event.payload.status === "failed" ? { failed: true } : {}),
-                  text:
-                    event.payload.status === "failed" && isHomeThreadId(result.requester.threadId)
-                      ? homeFailure({
+                  ...(event.payload.status === "failed" && isHomeThreadId(result.requester.threadId)
+                    ? {
+                        failed: true,
+                        text: homeFailure({
                           environmentId: result.requester.environmentId,
                           threadId: event.threadId,
-                        })
-                      : text,
+                        }),
+                      }
+                    : { text }),
                 },
               }) satisfies EffectOutbox.PendingOrchestrationEffectV2,
           );
