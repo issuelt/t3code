@@ -270,6 +270,41 @@ it.effect("follows a request still owed an answer again after a restart", () =>
   ),
 );
 
+it.effect("groups only the linked requests answered by a failed continuation", () =>
+  withDatabase(
+    Effect.gen(function* () {
+      const { layer, deliveries, held } = yield* follower({ reply: read(null) });
+      yield* Effect.gen(function* () {
+        const requests = yield* HomeRemoteRequests.HomeRemoteRequests;
+        const continued = RunId.make("continued");
+        yield* requests.track(request);
+        const first = yield* Queue.take(held);
+        yield* requests.track({ ...request, messageId: MessageId.make("two") });
+        yield* Queue.take(held);
+        yield* requests.track({ ...request, messageId: MessageId.make("three"), runId: continued });
+        yield* Queue.take(held);
+        yield* requests.track({
+          ...request,
+          messageId: MessageId.make("independent"),
+          runId: RunId.make("later"),
+        });
+        yield* Queue.take(held);
+        yield* Deferred.succeed(first, waited({ status: "failed", runId: continued }));
+        expect((yield* Queue.take(deliveries)).input).toMatchObject({
+          failed: true,
+          sourceRunId: continued,
+          requestMessageId: "home-request:studio:three",
+          requestMessageIds: [
+            requestMessageId,
+            "home-request:studio:two",
+            "home-request:studio:three",
+          ],
+        });
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  ),
+);
+
 it.effect("answers the requests Home steered into one run there once, for the latest", () =>
   withDatabase(
     Effect.gen(function* () {

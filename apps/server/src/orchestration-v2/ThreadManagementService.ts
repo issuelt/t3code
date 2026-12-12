@@ -192,6 +192,8 @@ export interface ThreadManagementSendInput {
 
 /** A responder's answer to a coordination request, delivered into the requester's thread. */
 export interface CoordinationResultInput {
+  /** All requests from this Home answered together by the failed run chain. */
+  readonly requestMessageIds?: ReadonlyArray<MessageId>;
   readonly threadId: ThreadId;
   readonly requestMessageId: MessageId;
   readonly sourceRunId?: RunId | undefined;
@@ -1334,11 +1336,14 @@ const make = Effect.gen(function* () {
       if (original === undefined)
         return yield* new ThreadManagementCoordinationError({ ...input, reason: "unmatched" });
       const { thread } = yield* orchestrator.getThreadRecords(input.threadId, []);
+      const failed =
+        isHomeThreadId(input.threadId) && input.failed === true && input.sourceRunId !== undefined;
+      const ids =
+        failed && input.requestMessageIds
+          ? [...new Set([input.requestMessageId, ...input.requestMessageIds])].sort()
+          : [input.requestMessageId];
+      const terminalKey = (id: MessageId) => encodeActivity(["failed-request", input.threadId, id]);
       const deliver = Effect.gen(function* () {
-        const failed =
-          isHomeThreadId(input.threadId) &&
-          input.failed === true &&
-          input.sourceRunId !== undefined;
         const id = failed
           ? CommandId.make(
               `coordination-failure:${[input.threadId, actor.environmentId, actor.threadId, input.sourceRunId!].map(encodeURIComponent).join(":")}`,
@@ -1346,16 +1351,11 @@ const make = Effect.gen(function* () {
           : CommandId.make(
               `coordination-result:${[actor.environmentId, actor.threadId, input.requestMessageId].map(encodeURIComponent).join(":")}`,
             );
-        const terminalKey = encodeActivity([
-          "failed-request",
-          input.threadId,
-          input.requestMessageId,
-        ]);
         if (isHomeThreadId(input.threadId) && input.sourceRunId === undefined) {
           // Direct replies carry a request ID but no run ID.
           const [failure] = yield* sql<{
             command_id: string;
-          }>`SELECT command_id FROM home_delivery_keys WHERE id=${terminalKey}`.pipe(
+          }>`SELECT command_id FROM home_delivery_keys WHERE id=${terminalKey(input.requestMessageId)}`.pipe(
             Effect.mapError(
               (cause) =>
                 new ThreadManagementCoordinationError({ ...input, reason: "storage", cause }),
@@ -1380,7 +1380,8 @@ const make = Effect.gen(function* () {
                   outcomeKey(input.threadId, actor, input.sourceRunId!, true),
                   id,
                 );
-                yield* claimOutcome(sql, terminalKey, failure);
+                yield* sql`INSERT OR IGNORE INTO home_delivery_keys(id,command_id)
+                  SELECT value, ${failure} FROM json_each(${encodeActivity(ids.map(terminalKey))})`;
                 return failure;
               }),
             )
@@ -1446,9 +1447,9 @@ const make = Effect.gen(function* () {
         }
         return result;
       });
-      // Keep the terminal check and dispatch together, including while a steer waits for its turn.
+      // Lock every request through dispatch in stable order so overlapping groups cannot deadlock.
       return yield* isHomeThreadId(input.threadId)
-        ? homeReplies.withLock(input.requestMessageId, deliver)
+        ? ids.reduceRight((effect, id) => homeReplies.withLock(id, effect), deliver)
         : deliver;
     },
   );

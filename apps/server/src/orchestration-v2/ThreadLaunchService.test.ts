@@ -63,6 +63,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { requestResults } from "./CoordinationDelivery.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -756,7 +757,11 @@ it.effect("uses one outcome across linked results and automatic replies in eithe
   }).pipe(Effect.provide(harness.layer));
 });
 
-it.effect("Home rejects a delayed direct answer after its worker fails", () =>
+it.effect.each([
+  { count: 1, suffix: "" },
+  { count: 2, suffix: " with 2 requests" },
+  { count: 4, suffix: " with 4 requests" },
+])("Home rejects a delayed direct answer after its worker fails$suffix", ({ count }) =>
   Effect.gen(function* () {
     const matched = yield* Deferred.make<void>();
     const release = yield* Deferred.make<void>();
@@ -797,14 +802,25 @@ it.effect("Home rejects a delayed direct answer after its worker fails", () =>
         }),
       );
       yield* Deferred.await(matched);
+      const ids = [requestMessageId];
+      for (let index = 1; index < count; index++) {
+        const id = MessageId.make("steer-" + index);
+        yield* register(id);
+        ids.push(id);
+      }
+      const next = MessageId.make("next");
+      yield* register(next);
+      const requester = { environmentId: EnvironmentId.make("here"), threadId };
+      const [result] = requestResults({
+        messages: ids.map((id) => ({ id, coordination: { kind: "request", requester } })),
+        sourceRunId: RunId.make("failed-run"),
+        failed: true,
+        text: "Failure",
+        toolItems: [],
+      });
+      assert.equal(result!.requestMessageId, ids.at(-1));
       const failure = threads.deliverCoordinationResult(
-        {
-          threadId,
-          requestMessageId,
-          sourceRunId: RunId.make("failed-run"),
-          text: "Failure",
-          failed: true,
-        },
+        { ...result!, threadId, failed: true },
         actor,
       );
       const terminal = yield* failure;
@@ -816,8 +832,14 @@ it.effect("Home rejects a delayed direct answer after its worker fails", () =>
       yield* sql`DELETE FROM home_activity`;
       yield* Effect.all([answer, failure, answer], { concurrency: "unbounded" });
       assert.isEmpty(yield* sql`SELECT id FROM home_activity`);
-      const next = MessageId.make("next");
-      yield* register(next);
+      for (const id of ids) {
+        const duplicate = yield* threads.deliverCoordinationResult(
+          { threadId, requestMessageId: id, text: "Stale" },
+          actor,
+        );
+        assert.equal(duplicate.delivery, "recorded");
+        assert.equal(duplicate.message.id, terminal.message.id);
+      }
       yield* threads.deliverCoordinationResult(
         { threadId, requestMessageId: next, text: "Later answer" },
         actor,

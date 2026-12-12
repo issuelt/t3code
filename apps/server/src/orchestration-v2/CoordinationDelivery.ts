@@ -114,35 +114,37 @@ export function requestResults(input: {
   /** The run chain's tool items; the last completed one decides whether a send was the answer. */
   readonly toolItems: ReadonlyArray<ToolItem>;
 }) {
-  const latestByRequester = new Map<
+  const byRequester = new Map<
     string,
     {
       readonly requester: NonNullable<
         Extract<Message["coordination"], { kind: "request" }>
       >["requester"];
-      readonly requestMessageId: Message["id"];
+      readonly ids: Array<MessageId>;
     }
   >();
   for (const message of input.messages) {
     if (message.coordination?.kind !== "request") continue;
     const { requester } = message.coordination;
-    latestByRequester.set(JSON.stringify([requester.environmentId, requester.threadId]), {
-      requester,
-      requestMessageId: message.id,
-    });
+    const key = JSON.stringify([requester.environmentId, requester.threadId]);
+    const group = byRequester.get(key);
+    if (group) group.ids.push(message.id);
+    else byRequester.set(key, { requester, ids: [message.id] });
   }
-  return [...latestByRequester.values()]
-    .filter(
-      ({ requester, requestMessageId }) =>
-        (input.failed && isHomeThreadId(requester.threadId)) ||
-        !answeredBySend(input.toolItems, requester, requestMessageId),
-    )
-    .map(({ requester, requestMessageId }) => ({
-      requester,
-      requestMessageId,
-      sourceRunId: input.sourceRunId,
-      text: input.text,
-    }));
+  return [...byRequester.values()].flatMap(({ requester, ids }) => {
+    const requestMessageId = ids.at(-1)!;
+    const failedHome = input.failed && isHomeThreadId(requester.threadId);
+    if (!failedHome && answeredBySend(input.toolItems, requester, requestMessageId)) return [];
+    return [
+      {
+        requester,
+        requestMessageId,
+        ...(failedHome && ids.length > 1 ? { requestMessageIds: ids } : {}),
+        sourceRunId: input.sourceRunId,
+        text: input.text,
+      },
+    ];
+  });
 }
 
 export function isCoordinationRun(
