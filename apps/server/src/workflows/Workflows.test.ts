@@ -158,6 +158,16 @@ const definitions = (
               (left) => (left > 0 ? Effect.fail("the dependency is down") : count("flaky")),
             ),
           );
+          if (payload.id === "publish-after-retry")
+            yield* step(
+              "publish",
+              { returns: Schema.Number, ...once },
+              Effect.filterOrFail(
+                count("publish"),
+                (n) => n !== 1,
+                () => "receipt unavailable",
+              ),
+            );
           return `done on attempt ${attempt}`;
         }),
     ),
@@ -4022,6 +4032,76 @@ it.effect("a run cancelled while its start is in flight never executes a step", 
         assert.equal(yield* Ref.get(executed), 0);
       }),
       [effects],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a delayed Resume cannot claim the later failure reached by a targeted retry", () =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    let ordinaryId = -1;
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (real) =>
+        WorkflowStore.WorkflowStore.of({
+          ...real,
+          run: (id) =>
+            Effect.tap(real.run(id), (r) =>
+              Effect.withFiber((f) => {
+                if (f.id !== ordinaryId || r?.status !== "paused") return Effect.void;
+                ordinaryId = -1;
+                return Effect.andThen(
+                  Deferred.succeed(entered, undefined),
+                  Deferred.await(release),
+                );
+              }),
+            ),
+        }),
+      ),
+    );
+    const { counts, failures, boot } = yield* harness(store);
+    yield* Ref.set(failures, 1);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "flaky",
+          { id: "publish-after-retry" },
+          { idempotencyKey: "publish-after-retry" },
+        );
+        const paused = yield* workflows.waitFor(runId, status("paused"));
+        const step = (yield* workflows.get(runId)).steps.find((s) => s.canRetry)!;
+        const retry = {
+          runId,
+          name: step.name,
+          attempts: step.attempts,
+          pauses: paused.pauses,
+          updatedAt: paused.updatedAt,
+        };
+        const delayed = yield* Effect.forkChild(
+          Effect.withFiber((f) => {
+            ordinaryId = f.id;
+            return Effect.exit(workflows.resume(runId));
+          }),
+        );
+        yield* Deferred.await(entered);
+        const targeted = yield* Effect.exit(workflows.resume(runId, retry));
+        assert.isTrue(Exit.isSuccess(targeted));
+        yield* workflows.waitFor(
+          runId,
+          (r) => r.status === "paused" && r.detail?.includes("receipt unavailable") === true,
+        );
+        yield* Deferred.succeed(release, undefined);
+        const ordinary = yield* Fiber.join(delayed);
+        assert.isTrue(Exit.isFailure(ordinary));
+        assert.equal((yield* workflows.get(runId)).run.status, "paused");
+        assert.equal((yield* Ref.get(counts)).publish, 1);
+        assert.equal(
+          (yield* workflows.get(runId)).steps.find((s) => s.name === "publish")!.attempts,
+          1,
+        );
+      }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

@@ -104,11 +104,12 @@ export function answeredBySend(
  * One result per requester: a run that took in several requests from the same thread answers
  * them together, so the requester receives that answer once, for its latest request. A
  * requester whose `t3_thread_send` was the run chain's last completed tool work has its answer and
- * gets none.
+ * gets none unless Home needs to hear that the run subsequently failed.
  */
 export function requestResults(input: {
   readonly messages: ReadonlyArray<Message>;
   readonly sourceRunId: RunId;
+  readonly failed?: boolean;
   readonly text: string;
   /** The run chain's tool items; the last completed one decides whether a send was the answer. */
   readonly toolItems: ReadonlyArray<ToolItem>;
@@ -133,6 +134,7 @@ export function requestResults(input: {
   return [...latestByRequester.values()]
     .filter(
       ({ requester, requestMessageId }) =>
+        (input.failed && isHomeThreadId(requester.threadId)) ||
         !answeredBySend(input.toolItems, requester, requestMessageId),
     )
     .map(({ requester, requestMessageId }) => ({

@@ -311,8 +311,13 @@ const make = Effect.gen(function* () {
       (link) => link.environmentId !== hereId && watchesIn(current.home, link.environmentId),
     );
     for (const environmentId of previous.keys()) {
-      if (environmentId !== hereId && !watched.some((link) => link.environmentId === environmentId))
-        previous.delete(environmentId);
+      if (environmentId === hereId || watched.some((link) => link.environmentId === environmentId))
+        continue;
+      // Unlinking is not an answer. Compare the first complete look on reconnect to the last one.
+      if (!watchesIn(current.home, environmentId)) previous.delete(environmentId);
+      const prefix = homeWatchKey(environmentId, "");
+      for (const key of listedRequests.keys())
+        if (key.startsWith(prefix)) listedRequests.delete(key);
     }
     if (watched.length === 0) return [];
     const scope = yield* HomeRemoteRequests.homeCallScope(threads, hereId, current.homeThreadId);

@@ -121,9 +121,49 @@ it.effect("a run still waits while one of the things it started side by side is 
       assert.isTrue(yield* store.runUnpaused("r1"));
       yield* store.runPaused("r1", "gave up again");
       assert.isFalse(
-        yield* store.runUnpaused("r1", { pauses: 1, updatedAt: paused?.updated_at ?? "" }),
+        yield* store.runUnpaused("r1", {
+          pauses: 1,
+          updatedAt: paused?.updated_at ?? "",
+          detail: paused!.detail,
+          held: Number(paused!.held),
+        }),
       );
       assert.equal((yield* store.run("r1"))?.status, "paused");
+    }),
+  ),
+);
+
+it.effect("claims only the failed step attempt still alone at the journal update", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      yield* store.runStarted({
+        runId: "r",
+        workflow: "one",
+        version: 1,
+        engineTag: "one@1",
+        idempotencyKey: "r",
+        input: {},
+      });
+      yield* store.stepStarted("r", "read", "step");
+      yield* store.stepEnded("r", "read", "failed", "unavailable");
+      yield* store.runPaused("r", "unavailable");
+      const row = (yield* store.run("r"))!;
+      const claim = (attempts: number) =>
+        store.runUnpaused("r", {
+          pauses: Number(row.pauses),
+          updatedAt: row.updated_at,
+          held: Number(row.held),
+          detail: row.detail,
+          step: { name: "read", attempts },
+        });
+      yield* store.stepStarted("r", "read", "step");
+      assert.isFalse(yield* claim(2));
+      yield* store.stepEnded("r", "read", "failed", "unavailable");
+      assert.isFalse(yield* claim(1));
+      yield* store.stepStarted("r", "other", "step");
+      assert.isFalse(yield* claim(2));
+      assert.equal((yield* store.run("r"))?.status, "paused");
     }),
   ),
 );

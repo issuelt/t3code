@@ -626,6 +626,53 @@ it.effect("Home records local and linked sends without creating a message or run
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect(
+  "replaying a changed decision after clear returns the original receipt without restoring its text",
+  () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const { threadId } = yield* launches.launch(
+        launchInput({ command: "create-decision", thread: "home:decision" }),
+      );
+      const send = (text: string) =>
+        threads.sendToThread({
+          threadId,
+          projectId,
+          commandId: CommandId.make("decision-cmd"),
+          messageId: MessageId.make("decision-msg"),
+          linkedSender: {
+            threadId: ThreadId.make("worker"),
+            environmentId: EnvironmentId.make("peer"),
+            title: "Worker",
+          },
+          mode: "auto",
+          text,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "mcp",
+          homeSignal: {
+            kind: "decision",
+            environmentId: EnvironmentId.make("peer"),
+            runId: RunId.make("run"),
+          },
+        });
+      const first = yield* send("Original");
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM home_activity WHERE home_thread_id=${threadId}`;
+      const replay = yield* send("Never delivered");
+      if (first.delivery === "recorded" || replay.delivery === "recorded")
+        return assert.fail("Expected the original dispatch receipt");
+      assert.equal(first.delivery, replay.delivery);
+      assert.equal(first.message.id, replay.message.id);
+      assert.include(replay.message.text, "Original");
+      assert.isEmpty(yield* sql`SELECT id FROM home_activity WHERE home_thread_id=${threadId}`);
+      assert.lengthOf((yield* threads.getThreadProjection(threadId)).runs, 1);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
 it.effect("uses one outcome across linked results and automatic replies in either order", () => {
   const harness = makeHarness();
   return Effect.gen(function* () {
@@ -674,12 +721,19 @@ it.effect("uses one outcome across linked results and automatic replies in eithe
         activity.map((row) => row.text),
         [first === "signal" ? "Requested result" : "Automatic result"],
       );
+      const failure = threads.deliverCoordinationResult(
+        { threadId, requestMessageId, sourceRunId: runId, text: "Terminal failure", failed: true },
+        actor,
+      );
+      yield* Effect.all([failure, failure], { concurrency: "unbounded" });
       yield* sql`DELETE FROM home_activity WHERE home_thread_id=${threadId}`;
       yield* reply;
+      yield* failure;
       assert.isEmpty(yield* sql`SELECT id FROM home_activity WHERE home_thread_id=${threadId}`);
       const projection = yield* threads.getThreadProjection(threadId);
-      assert.lengthOf(projection.runs, 1);
-      assert.lengthOf(projection.messages, 1);
+      assert.lengthOf(projection.runs, 2);
+      assert.lengthOf(projection.messages, 2);
+      assert.equal(projection.messages[1]?.text, "Terminal failure");
       assert.include(
         projection.messages[0]!.text,
         first === "signal" ? "Requested result" : "Automatic result",

@@ -291,7 +291,13 @@ export class WorkflowStore extends Context.Service<
      */
     readonly runUnpaused: (
       runId: string,
-      current?: { readonly pauses: number; readonly updatedAt: string },
+      current?: {
+        readonly pauses: number;
+        readonly updatedAt: string;
+        readonly detail: string | null;
+        readonly held: number;
+        readonly step?: { readonly name: string; readonly attempts: number };
+      },
     ) => Effect.Effect<boolean>;
     /**
      * The resume has reached the engine, so the run no longer waits for a person, and the places
@@ -987,11 +993,26 @@ export const make = Effect.gen(function* () {
     }),
     runUnpaused: Effect.fn("WorkflowStore.runUnpaused")(function* (runId, current) {
       const at = yield* now;
+      const step = current?.step;
+      const eligible = step
+        ? sql`
+        held=0 AND EXISTS (
+          SELECT 1 FROM workflow_steps WHERE run_id=${runId} AND name=${step.name}
+          AND kind='step' AND status='failed' AND attempts=${step.attempts}
+        ) AND NOT EXISTS (
+          SELECT 1 FROM workflow_steps WHERE run_id=${runId} AND name<>${step.name} AND status<>'completed'
+        )`
+        : sql`1`;
       const rows = yield* sql`
         UPDATE workflow_runs SET status = 'running', detail = NULL, updated_at = ${at}
         WHERE run_id = ${runId} AND ended_at IS NULL AND status = 'paused'
-          AND (${current === undefined ? 1 : 0} = 1
-            OR (pauses = ${current?.pauses ?? 0} AND updated_at = ${current?.updatedAt ?? ""}))
+          AND ${
+            current
+              ? sql`pauses=${current.pauses} AND updated_at=${current.updatedAt}
+            AND detail IS ${current.detail} AND held=${current.held}`
+              : sql`1`
+          }
+          AND ${eligible}
         RETURNING run_id
       `.pipe(Effect.orDie);
       yield* PubSub.publish(changes, runId);
