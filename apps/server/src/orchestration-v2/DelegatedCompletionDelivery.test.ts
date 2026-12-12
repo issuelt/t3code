@@ -760,6 +760,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
           requestMessageId: unrelatedRequestId,
           sourceRunId: unrelatedRunId,
           text: "failed",
+          failed: true,
         });
         yield* outbox.reconcileAfterProcessLoss;
         assert.equal((yield* outbox.listByCommandId(commandId))[0]?.status, "pending");
