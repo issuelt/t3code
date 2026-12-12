@@ -239,13 +239,12 @@ jobs:
           echo "EXPO_UPDATES_FINGERPRINT_OVERRIDE=$runtime" >> "$GITHUB_ENV"
           echo "Android runtime version: \`$runtime\`" >> "$GITHUB_STEP_SUMMARY"
 
-      # Current Android phones are arm64; each extra ABI recompiles every native library.
       - name: Build APK
         working-directory: apps/mobile
         run: |
           node_modules/.bin/expo prebuild --clean --platform android
           cd android
-          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a \
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64 \
             "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m"
 
       # Android installs an update only when it is signed with the installed
@@ -278,6 +277,9 @@ jobs:
             echo "::error::The APK embeds runtime $embedded, but the update runtime is $EXPO_UPDATES_FINGERPRINT_OVERRIDE."
             exit 1
           fi
+
+      - name: Require phone and emulator libraries
+        run: python3 -I .github/fork/check-apk.py "release-android/T3-Code-$VERSION-android.apk"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:

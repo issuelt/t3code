@@ -19,6 +19,7 @@ function requireJob(jobs, name, steps, label = linux) {
   assert.equal(matches.length, 1, `Expected one ${name} job`);
   const [job] = matches;
   assert(success(job), `Unsuccessful ${name}`);
+  assert.equal(job.runner_group_name, "GitHub Actions", `Unexpected runner group for ${name}`);
   assert.deepEqual(job.labels, [label], `Unexpected runner for ${name}`);
   for (const step of steps) {
     const found = job.steps.filter((item) => item.name === step);
@@ -32,7 +33,10 @@ async function evidence(github, repo, run, file, sha, event) {
   assert.equal(run.path, `.github/workflows/${file}.yml`);
   assert.equal(run.name, workflowNames[file]);
   assert.equal(run.event, event);
+  assert.equal(run.repository.full_name, repository);
+  assert.equal(run.repository.private, false);
   assert.equal(run.head_repository.full_name, repository);
+  assert.equal(run.head_repository.private, false);
   assert.equal(run.head_sha, sha);
   assert.equal(run.run_attempt, 1);
   if (event !== "pull_request") assert.equal(run.head_branch, "main");
@@ -150,6 +154,7 @@ async function tested({ github, context, sha }) {
     ["Agent context budget", [`Compare fork budget ${synthetic}`]],
   ]);
   requireJobs(await jobs(packaging, "pull_request"), [
+    ["Check Apple Speech", [`Compile required Apple Speech helper ${synthetic}`], "macos-15-intel"],
     ["version / version", []],
     ["linux / Build linux-x64", ["Build desktop artifact", `Smoke-test CLI archive ${synthetic}`]],
   ]);
@@ -194,6 +199,7 @@ tested.build = async ({ github, context, sha, run_id }) => {
         "Build APK",
         "Recheck tested main before signing",
         "Sign APK with the fork release key",
+        "Require phone and emulator libraries",
       ],
     ],
     [
