@@ -19,7 +19,34 @@ permissions:
   actions: read
   pull-requests: read
 
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+
 jobs:
+  speech:
+    name: Check Apple Speech
+    if: github.repository == 'issuelt/t3code' && github.event_name == 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            apps/desktop/scripts
+            native/apple-speech
+      - name: Compile required Apple Speech helper ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          helper="$RUNNER_TEMP/t3-apple-speech"
+          node apps/desktop/scripts/build-apple-speech.mjs --arch arm64 --output "$helper"
+          test -x "$helper"
+          xcrun lipo "$helper" -verify_arch arm64
+
   version:
     if: github.repository == 'issuelt/t3code' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1))
     uses: ./.github/workflows/fork-release-linux.yml
@@ -109,11 +136,19 @@ jobs:
           fingerprint="$(openssl x509 -in .github/fork/mac-signing-cert.pem -noout -fingerprint -sha1 | cut -d= -f2 | tr -d : | tr '[:upper:]' '[:lower:]')"
           unpacked="$RUNNER_TEMP/verify-zip"
           ditto -x -k "$(find release -maxdepth 1 -name '*.zip' | head -n 1)" "$unpacked"
-          app="$(find "$unpacked" -maxdepth 1 -name '*.app' -type d | head -n 1)"
-          codesign --verify --deep --strict "$app"
-          requirement="$(codesign -d -r- "$app" 2>&1)"
-          echo "$requirement"
-          grep -q "H\"$fingerprint\"" <<<"$requirement"
+          mount="$RUNNER_TEMP/verify-dmg"
+          mkdir "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" release/*.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          for app in "$unpacked"/*.app "$mount"/*.app; do
+            codesign --verify --deep --strict "$app"
+            requirement="$(codesign -d -r- "$app" 2>&1)"
+            echo "$requirement"
+            grep -q "H\"$fingerprint\"" <<<"$requirement"
+            helper="$app/Contents/Resources/apple-speech/t3-apple-speech"
+            test -x "$helper"
+            xcrun lipo "$helper" -verify_arch arm64
+          done
 
       # setup-vp selects engines.node from package.json, the version the CLI executable embeds.
       - name: Build CLI single-executable
