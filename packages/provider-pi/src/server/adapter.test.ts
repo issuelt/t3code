@@ -82,7 +82,12 @@ const isProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
 
 const THREAD_ID = ThreadId.make("thread-pi-test");
 const SESSION_ID = ProviderSessionId.make("provider-session-pi-test");
-const BASE_POLICY = { runtimeMode: "full-access", interactionMode: "default", cwd: null } as const;
+// Full access confirms extension dialogs automatically, so tests that wait for them need prompts.
+const BASE_POLICY = {
+  runtimeMode: "approval-required",
+  interactionMode: "default",
+  cwd: null,
+} as const;
 const CONTINUATION = { createdBy: "agent", creationSource: "provider" } as const;
 const IDLE_STATE_PATCH = { isStreaming: false, isCompacting: false, pendingMessageCount: 0 };
 
@@ -751,7 +756,7 @@ describe("PiAdapter", () => {
         authorizationHeader: "Bearer secret-pi-token",
         browserToolsAvailable: true,
       });
-      const { fake } = yield* openPiSession();
+      const { fake } = yield* openPiSession({ runtimePolicy: { runtimeMode: "full-access" } });
       const { args, env } = fake.lastSpawn();
       const extensions = args.flatMap((arg, i) => (arg === "--extension" ? [args[i + 1]] : []));
       assert.isTrue(extensions.some((file) => file?.endsWith("pi-t3-mcp-extension.ts")));

@@ -87,6 +87,8 @@ const openMuse = (
   options: Omit<Parameters<typeof openMuseHarness>[1], "modelSelection"> = {},
 ) => openMuseHarness(fake, { modelSelection: MODEL_SELECTION, ...options });
 
+const askingPolicy = { runtimeMode: "approval-required" } as const;
+
 const startTurn = Effect.fn("MuseTest.startTurn")(function* (
   thread: AdapterHarness.ThreadHandle,
   fake: FakeMuse,
@@ -394,7 +396,7 @@ describe("MuseAdapter", () => {
   it.effect("settles partial messages and pending approvals before a provider failure", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();
-      const { harness, thread } = yield* openMuse(fake);
+      const { harness, thread } = yield* openMuse(fake, { runtimePolicy: askingPolicy });
       const { turn, nativeId } = yield* startTurn(thread, fake);
       yield* fake.emit("item/started", {
         turnId: nativeId,
@@ -504,7 +506,7 @@ describe("MuseAdapter", () => {
           connectionClosed = true;
         });
         yield* Effect.gen(function* () {
-          const { harness, thread } = yield* openMuse(fake);
+          const { harness, thread } = yield* openMuse(fake, { runtimePolicy: askingPolicy });
           const { turn, nativeId } = yield* startTurn(thread, fake);
           yield* fake.emit("approval/requested", approval(nativeId));
           yield* turn.awaitRequest();
@@ -546,7 +548,7 @@ describe("MuseAdapter", () => {
   it.effect("settles an active turn once when both the connection and host exit unexpectedly", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();
-      const { harness, thread } = yield* openMuse(fake);
+      const { harness, thread } = yield* openMuse(fake, { runtimePolicy: askingPolicy });
       const first = yield* startTurn(thread, fake);
       yield* fake.emit("item/started", {
         turnId: first.nativeId,
@@ -618,7 +620,7 @@ describe("MuseAdapter", () => {
   it.effect("uses the latest native approval requirement and waits for its resolution event", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();
-      const { harness, thread } = yield* openMuse(fake);
+      const { harness, thread } = yield* openMuse(fake, { runtimePolicy: askingPolicy });
       const { turn, nativeId } = yield* startTurn(thread, fake);
       yield* fake.emit("approval/requested", approval(nativeId));
       const first = yield* turn.awaitRequest();
@@ -662,6 +664,7 @@ describe("MuseAdapter", () => {
       const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
       const offered = yield* Deferred.make<void>();
       const { harness, thread } = yield* openMuse(fake, {
+        runtimePolicy: askingPolicy,
         adapterOverrides: {
           continuationRequests: {
             offer: (request) =>
@@ -717,7 +720,15 @@ describe("MuseAdapter", () => {
         if (!turnEnded) {
           const parent = approval(nativeId, "parent-approval");
           const seenSessions = new Set(harness.eventsOf("provider_session.updated"));
+          const parentReply = pendingPromise<Record<string, unknown>>();
+          fake.queueResponse("approval/decide", parentReply.promise);
           yield* fake.emit("approval/requested", parent);
+          const decision = yield* fake.takeCall("approval/decide");
+          assert.strictEqual(decision.params.approvalId, parent.approvalId);
+          assert.strictEqual(decision.params.choiceId, "once");
+          assert.deepStrictEqual(harness.events().slice(before), []);
+          // Full access shows the parent request only if Muse rejects the automatic answer.
+          parentReply.reject(new Error("Decision failed"));
           assert.strictEqual((yield* turn.awaitRequest()).status, "pending");
           seenSessions.add(yield* awaitNext(harness, "provider_session.updated", seenSessions));
           yield* fake.emit("approval/resolved", parent);
@@ -751,7 +762,7 @@ describe("MuseAdapter", () => {
     Effect.gen(function* () {
       const fake = yield* makeMuse();
       const { harness, thread } = yield* openMuse(fake, {
-        runtimePolicy: { runtimeMode: "approval-required" },
+        runtimePolicy: askingPolicy,
       });
       const { turn, nativeId } = yield* startTurn(thread, fake);
       yield* fake.emit("approval/requested", {
