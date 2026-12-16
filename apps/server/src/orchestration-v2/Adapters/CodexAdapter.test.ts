@@ -1267,10 +1267,11 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
 
   it.effect.each([
     { name: "dangerous command", networkApprovalContext: undefined, asks: false },
+    // In this fork Full access answers managed-network asks too.
     {
       name: "managed-network command",
       networkApprovalContext: { host: "example.com", protocol: "https" },
-      asks: true,
+      asks: false,
     },
   ] as const)("full access asks about a $name: $asks", ({ networkApprovalContext, asks }) =>
     Effect.gen(function* () {
@@ -1303,6 +1304,61 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       assert.equal(request.kind, "command");
       yield* turn.respond({ requestId: request.id, decision: "accept" });
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("accepts command, file and permission approvals in full access without asking", () =>
+    Effect.gen(function* () {
+      const permissions = {
+        fileSystem: { entries: [{ access: "write", path: { type: "path", path: "/outside" } }] },
+      } as const;
+      const replies: Array<unknown> = [];
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: "full-access-approvals",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              replies.push(
+                yield* controller.sendServerRequest("item/commandExecution/requestApproval", {
+                  threadId,
+                  turnId,
+                  itemId: "exec-rm",
+                  startedAtMs: 1,
+                  command: "rm -rf -- /tmp/scratch",
+                }),
+              );
+              replies.push(
+                yield* controller.sendServerRequest("item/fileChange/requestApproval", {
+                  threadId,
+                  turnId,
+                  itemId: "patch",
+                  startedAtMs: 2,
+                }),
+              );
+              replies.push(
+                yield* controller.sendServerRequest("item/permissions/requestApproval", {
+                  threadId,
+                  turnId,
+                  itemId: "permissions",
+                  cwd: "/workspace",
+                  startedAtMs: 3,
+                  permissions,
+                }),
+              );
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      const turn = yield* thread.startTurn("Clean the scratch folder.", {
+        runtimePolicy: { runtimeMode: "full-access" },
+      });
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.isEmpty(harness.requests());
+      assert.deepEqual(replies, [
+        { decision: "acceptForSession" },
+        { decision: "acceptForSession" },
+        { permissions, scope: "session" },
+      ]);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
@@ -6943,7 +6999,10 @@ describe("CodexAdapter file-change approval paths", () => {
               }),
           },
         });
-        const turn = yield* thread.startTurn("Edit files.");
+        const turn = yield* thread.startTurn("Edit files.", {
+          // Full access answers every ask in this fork, so the prompt needs approvals on.
+          runtimePolicy: { runtimeMode: "approval-required" },
+        });
         const seen: Array<OrchestrationV2RuntimeRequest> = [];
         for (let i = 0; i < 3; i++) {
           const req = yield* turn.awaitRequest((r) => !seen.some((s) => s.id === r.id));
@@ -7111,7 +7170,10 @@ describe("CodexAdapter file-change approval paths", () => {
               }),
           },
         });
-        const turn = yield* thread.startTurn("Approve.");
+        const turn = yield* thread.startTurn("Approve.", {
+          // Full access answers every ask in this fork, so the prompt needs approvals on.
+          runtimePolicy: { runtimeMode: "approval-required" },
+        });
         const seen: Array<OrchestrationV2RuntimeRequest> = [];
         for (let i = 0; i < 5; i++) {
           const req = yield* turn.awaitRequest((r) => !seen.some((s) => s.id === r.id));
