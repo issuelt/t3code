@@ -19,7 +19,9 @@ import { isRightPanelShortcutBlockedByContextMenu } from "../../shortcuts/rightP
 import type { BranchToolbarHandle } from "../BranchToolbar";
 import { isInsideComposerFloatingLayer } from "./composerEventScope";
 import {
+  ESCAPE_LAYER_SELECTOR,
   shouldTypeToFocusComposer,
+  threadFindTakesEscape,
   TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
 } from "./composerFocusRedirect";
 import { COMPOSER_SHORTCUT_COMMANDS, composerShortcutCommands } from "./composerShortcuts";
@@ -52,8 +54,6 @@ const OPEN_LAYER = `:is(${TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR}):not([data-slot
 
 // The mobile sidebar is a layer of the app, not a popup a chat opened.
 const PORTALLED_POPUP = `${OPEN_LAYER}:not([data-slot="sidebar"])`;
-
-const ESCAPE_LAYER = `${TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR},[data-composer-stash-drawer="true"],[data-mcp-app-fullscreen]`;
 
 // Popups portal out of the side chat pane, so DOM ancestry cannot name their chat;
 // the embedded pane that last took focus or a pointer press owns them instead.
@@ -143,7 +143,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       event.defaultPrevented ||
       event.isComposing ||
       event.keyCode === 229 ||
-      owner.querySelector(ESCAPE_LAYER) ||
+      owner.querySelector(ESCAPE_LAYER_SELECTOR) ||
       input.getShortcutContext(event.target).modelPickerOpen
     )
       return true;
@@ -262,8 +262,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     )
       return;
     if (input.threadFindActive) {
-      const context = input.getShortcutContext(event.target);
-      if (context.terminalFocus || context.previewFocus || context.modelPickerOpen) return;
+      if (!threadFindTakesEscape(input.getShortcutContext(event.target))) return;
       // The narrow right panel sheet closes on Escape and ignores defaultPrevented.
       event.preventDefault();
       event.stopPropagation();
@@ -271,7 +270,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       return;
     }
     const owner = eventDocument(event);
-    if (!pendingStops.current.delete(event) || owner.querySelector(ESCAPE_LAYER)) return;
+    if (!pendingStops.current.delete(event) || owner.querySelector(ESCAPE_LAYER_SELECTOR)) return;
     const run = input.commands["thread.stop"];
     const terminalFocusOwner = getTerminalFocusOwner(owner);
     if (!run || run({ event, terminalFocusOwner }) === false) return;

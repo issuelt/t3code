@@ -361,9 +361,22 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   );
 
   const { ref, base } = yield* comparisonBase(root, input.ref);
-  // --no-renames lists a rename as its old and new path, as CI does.
-  const changedFiles = gitPaths(root, "diff", ["--name-only", "--no-renames", base, "--"]);
-  const untrackedFiles = gitPaths(root, "ls-files", ["--others", "--exclude-standard"]);
+  // --no-renames lists a rename as its old and new path, as CI does. Vendored .repos sources are
+  // read-only references: formatting or testing them is not this repo's check, and a refresh
+  // lists tens of thousands of paths, past the argument limit.
+  const changedFiles = gitPaths(root, "diff", [
+    "--name-only",
+    "--no-renames",
+    base,
+    "--",
+    ":(exclude).repos",
+  ]);
+  const untrackedFiles = gitPaths(root, "ls-files", [
+    "--others",
+    "--exclude-standard",
+    "--",
+    ":(exclude).repos",
+  ]);
   const listChangedFiles = Effect.gen(function* () {
     return [...new Set([...(yield* changedFiles), ...(yield* untrackedFiles)])].sort();
   });
