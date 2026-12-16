@@ -99,7 +99,6 @@ export function createDesktopBootstrapsReader(
 }
 
 export const {
-  readResult: readDesktopBootstrapsResult,
   refresh: refreshDesktopBootstraps,
   readSecondarySnapshot: readDesktopSecondaryBootstraps,
 } = createDesktopBootstrapsReader(() => window.desktopBridge);
