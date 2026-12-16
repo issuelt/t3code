@@ -242,6 +242,7 @@ const makeLinuxPackagedAppFixture = Effect.fn("test.makeLinuxPackagedAppFixture"
 it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
   it("installs optional native dependencies for the target desktop architecture", () => {
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "mac", arch: "x64" }), {
+      enableGlobalVirtualStore: false,
       nodeLinker: "hoisted",
       supportedArchitectures: {
         os: ["darwin"],
@@ -250,6 +251,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       packageExtensions: stagePackageExtensions,
     });
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "linux", arch: "x64" }), {
+      enableGlobalVirtualStore: false,
       nodeLinker: "hoisted",
       supportedArchitectures: {
         os: ["linux"],
@@ -261,6 +263,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     // Windows stages only win32 natives; WSL runs the separately built Linux
     // CLI archive rather than anything installed here.
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "win", arch: "x64" }), {
+      enableGlobalVirtualStore: false,
       nodeLinker: "hoisted",
       supportedArchitectures: {
         os: ["win32"],
@@ -269,6 +272,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       packageExtensions: stagePackageExtensions,
     });
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "win", arch: "arm64" }), {
+      enableGlobalVirtualStore: false,
       nodeLinker: "hoisted",
       supportedArchitectures: {
         os: ["win32"],
@@ -277,6 +281,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       packageExtensions: stagePackageExtensions,
     });
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "mac", arch: "universal" }), {
+      enableGlobalVirtualStore: false,
       nodeLinker: "hoisted",
       supportedArchitectures: {
         os: ["darwin"],
