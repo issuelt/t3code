@@ -209,6 +209,25 @@ describe("Antigravity usage limits", () => {
       }).pipe(Effect.scoped),
     );
 
+    it.effect("names an email-less sign-in by its login status so hosts count it once", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const script = [
+          `if [ "$1 $2" = "login --status" ]; then echo 'Signed in as Person@X.com (Google OAuth).'; exit 0; fi`,
+          `[ "$1 $3 $4" = "--log-file usage --json" ] || exit 9`,
+          `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+        ].join("\n");
+        const laptopUsage = yield* probeWith({ script });
+        const laptop = yield* laptopUsage.probe;
+        const server = yield* (yield* probeWith({ script })).probe;
+        expect(laptop.unavailable).toBeUndefined();
+        // A separate command's email names the account for counting only; it is never shown.
+        expect(yield* laptopUsage.accountEmail).toBeUndefined();
+        expect(laptop.credentialFingerprint).toMatch(/^[0-9a-f]{64}$/u);
+        expect(server.credentialFingerprint).toBe(laptop.credentialFingerprint);
+      }).pipe(Effect.scoped),
+    );
+
     it.effect("groups Gemini 5-hour and weekly ahead of Claude and GPT windows", () =>
       Effect.gen(function* () {
         if (yield* HostProcess.isWindows) return;

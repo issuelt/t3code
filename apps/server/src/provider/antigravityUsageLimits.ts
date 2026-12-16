@@ -235,6 +235,29 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       token ? usageHome : undefined,
       caBundlePath,
     );
+    const readStatusEmail = Effect.fnUntraced(function* (statusEnv: typeof env) {
+      const statusArgs = ["login", "--status"];
+      const statusCommand = yield* resolveSpawnCommand(executable.executablePath, statusArgs, {
+        env: statusEnv,
+      });
+      const status = yield* spawner.spawn(
+        ChildProcess.make(statusCommand.command, statusCommand.args, {
+          cwd: usageHome,
+          env: statusEnv,
+          extendEnv: false,
+          shell: statusCommand.shell,
+          stdin: "ignore",
+        }),
+      );
+      const [statusOut, statusCode] = yield* Effect.all(
+        [collectUint8StreamText({ stream: status.stdout, maxBytes: 4096 }), status.exitCode],
+        { concurrency: "unbounded" },
+      );
+      if (Number(statusCode) !== 0) return undefined;
+      return /^Signed in as ([^\s@()]+@[^\s@()]+) \(Google OAuth\)\.$/u.exec(
+        statusOut.text.trim(),
+      )?.[1];
+    }, Effect.timeout("3 seconds"));
     const args = ["--log-file", logFile, "usage", "--json"];
     const resolved = yield* resolveSpawnCommand(executable.executablePath, args, { env });
     const child = yield* spawner.spawn(
@@ -279,7 +302,19 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           /server_oauth\.go:\d+\] applyAuthResult: email=([^,\s@]+@[^,\s@]+), authMethod=/u,
         )?.[1] ?? stored?.email;
       lastRead = { token, fingerprint: stored?.fingerprint, email };
-      return { ...limits, cliEmail: email };
+      if (email !== undefined) return { ...limits, cliEmail: email };
+      // Neither the log nor the token named the account. `login --status` is a separate command,
+      // so its email only identifies the account across environments; it is never shown.
+      const statusEmail =
+        input.authMethod === "oauth-personal"
+          ? yield* readStatusEmail(env).pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+      if (statusEmail === undefined) return { ...limits, cliEmail: email };
+      const accountDigest = yield* digest.digest(
+        Digest.sha256,
+        new TextEncoder().encode(`antigravity\0${statusEmail.toLowerCase()}`),
+      );
+      return { ...limits, cliEmail: email, credentialFingerprint: Hex.encode(accountDigest) };
     }
     if (/please sign in/i.test(stderr.text)) {
       lastRead = undefined;
