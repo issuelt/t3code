@@ -18,14 +18,19 @@ import {
   type ThreadToolOverrides,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Scope from "effect/Scope";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -928,6 +933,61 @@ function makePendingRuntimeRequestEvents(input: {
   });
 }
 
+it.effect(
+  "ProviderSessionManagerV2 keeps a session with native resume while its thread is open, up to 30 minutes",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const capabilities = {
+        ...CodexCapabilities,
+        turns: { ...CodexCapabilities.turns, supportsNativeResume: true },
+      };
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadViewers = yield* ThreadViewers.ThreadViewers;
+        const openSession = Effect.fn(function* (threadId: ThreadId) {
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* eventSink.write({
+            events: [
+              yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+            ],
+          });
+          yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+          return providerSessionId;
+        });
+        const viewedThreadId = ThreadId.make("thread-viewed-idle");
+        const viewedSession = yield* openSession(viewedThreadId);
+        const closedViewer = yield* Scope.make();
+        yield* threadViewers.view(viewedThreadId).pipe(Scope.provide(closedViewer));
+        const leftViewer = yield* Scope.make();
+        yield* threadViewers.view(viewedThreadId).pipe(Scope.provide(leftViewer));
+        yield* Scope.close(closedViewer, Exit.void);
+
+        yield* TestClock.adjust("29 minutes");
+        assert.isTrue(yield* manager.isLive(viewedSession));
+        yield* TestClock.adjust("1 minute");
+        assert.isFalse(yield* manager.isLive(viewedSession));
+
+        // Closing the thread lets the usual 2 minutes apply again.
+        const closedThreadId = ThreadId.make("thread-closed-idle");
+        const closedSession = yield* openSession(closedThreadId);
+        const viewer = yield* Scope.make();
+        yield* threadViewers.view(closedThreadId).pipe(Scope.provide(viewer));
+        yield* TestClock.adjust("3 minutes");
+        assert.isTrue(yield* manager.isLive(closedSession));
+        yield* Scope.close(viewer, Exit.void);
+        yield* TestClock.adjust("2 minutes");
+        assert.isFalse(yield* manager.isLive(closedSession));
+        yield* Scope.close(leftViewer, Exit.void);
+      }).pipe(Effect.provide(layerTest({ state, capabilities })));
+    }),
+);
+
 it.effect("ProviderSessionManagerV2 revokes MCP credentials when release persistence fails", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -1221,5 +1281,100 @@ it.effect("ProviderSessionManagerV2 marks pending runtime requests non-live on r
     });
 
     yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1000 })));
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 overlapping closes leave a replacement runtime alive", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const flaky: FlakyReleaseWrites = {
+      failing: yield* Ref.make<"none" | "session" | "session-and-requests">("none"),
+      failures: yield* Queue.unbounded<void>(),
+      pauseRequestWrites: {
+        paused: yield* Deferred.make<void>(),
+        resume: yield* Deferred.make<void>(),
+      },
+    };
+    const pause = flaky.pauseRequestWrites!;
+    const effect = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-overlapping-close");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      const createdAt = now;
+      const pendingRequest = yield* makePendingRuntimeRequestEvents({
+        idAllocator,
+        threadId,
+        providerSessionId,
+        providerThread: makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now: createdAt,
+        }),
+        now: createdAt,
+      });
+      const adapterEvents = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+      assert.isDefined(adapterEvents);
+      yield* Queue.offer(adapterEvents!, pendingRequest.providerEvents[0]!);
+      // The event pump holds the request permit while it persists the request.
+      yield* Deferred.await(pause.paused);
+      const removed = yield* Deferred.make<void>();
+      const finishCutoff = yield* Deferred.make<void>();
+      const clock = yield* Clock.Clock;
+      // Pause the cleanup cutoff after removal while the old runtime still owns its permit: the
+      // first clock read once the entry is gone, whichever step of the close makes it.
+      const paused = yield* Ref.make(false);
+      const cutoffClock: Clock.Clock = {
+        ...clock,
+        currentTimeMillis: Effect.gen(function* () {
+          const gone = Option.isNone(yield* manager.get(providerSessionId).pipe(Effect.orDie));
+          if (gone && !(yield* Ref.getAndSet(paused, true))) {
+            yield* Deferred.succeed(removed, undefined);
+            yield* Deferred.await(finishCutoff);
+          }
+          return yield* clock.currentTimeMillis;
+        }),
+      };
+      const firstClose = yield* manager
+        .close(providerSessionId)
+        .pipe(
+          Effect.provideService(Clock.Clock, cutoffClock),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+      const secondClose = yield* manager
+        .close(providerSessionId)
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* Deferred.succeed(pause.resume, undefined);
+      yield* Deferred.await(removed);
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      yield* Deferred.succeed(finishCutoff, undefined);
+      yield* Fiber.join(firstClose);
+      yield* Fiber.join(secondClose);
+      const runtimeState = yield* Ref.get(state);
+      assert.equal(runtimeState.openCount, 2);
+      assert.equal(runtimeState.closeCount, 1);
+      assert.isTrue(Option.isSome(yield* manager.get(providerSessionId)));
+
+      const projection = yield* projectionStore.getThreadProjection(threadId);
+      const request = projection.runtimeRequests.find(
+        (candidate) => candidate.id === pendingRequest.requestId,
+      );
+      assert.equal(request?.responseCapability.type, "not_resumable");
+    });
+
+    yield* effect.pipe(
+      Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, flakyReleaseWrites: flaky })),
+    );
   }),
 );

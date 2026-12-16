@@ -100,6 +100,11 @@ import * as ThreadViewers from "./ThreadViewers.ts";
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
 const NO_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+// Resuming a long thread can take tens of seconds, so a thread open in a client stays loaded.
+const OPEN_THREAD_IDLE_POLICY: ProviderAdapter.ViewedIdlePolicy = {
+  timeoutMs: 30 * 60 * 1000,
+  invalidated: Effect.never,
+};
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
@@ -714,7 +719,12 @@ export const layerWithOptions = (
       }) => `${input.providerSessionId}\u0000${input.threadId}`;
       const isViewed = (entry: LiveSessionEntry, providerThreadId?: ProviderThreadId) => {
         if (providerThreadId === undefined) {
-          return [...entry.loadedProviderThreadKeyByThread.keys()].some(threadViewers.isViewed);
+          // The open-thread fallback counts a thread from attach, before its first turn loads it.
+          const threadIds =
+            entry.viewedIdlePolicy === OPEN_THREAD_IDLE_POLICY
+              ? entry.attachedThreadIds
+              : entry.loadedProviderThreadKeyByThread.keys();
+          return [...threadIds].some(threadViewers.isViewed);
         }
         const pending = entry.idleThreadUnloads.get(providerThreadId);
         if (pending === undefined || !threadViewers.isViewed(pending.threadId)) return false;
@@ -1762,9 +1772,11 @@ export const layerWithOptions = (
             Effect.zip(
               Ref.modify(sessions, (current) => {
                 const existing = current.get(key);
-                if (existing !== candidate) {
-                  return [existing === undefined ? "gone" : "changed", current] as const;
+                // A replacement runtime opened since the read is not this close's to remove.
+                if (existing === undefined || existing.runtime !== candidate.runtime) {
+                  return ["gone", current] as const;
                 }
+                if (existing !== candidate) return ["changed", current] as const;
                 if (
                   input.onlyIfIdleFiber !== undefined &&
                   (existing.busyTurns.size > 0 || existing.idleFiber !== input.onlyIfIdleFiber)
@@ -3762,7 +3774,13 @@ export const layerWithOptions = (
                     ? new Map()
                     : new Map([[input.threadId, mcpCredentialId]]),
                 supportsMultipleProviderThreads: shared,
-                viewedIdlePolicy: shared ? viewedIdlePolicy : undefined,
+                // Without its own policy, a resumable thread open in a client stays loaded this long.
+                viewedIdlePolicy:
+                  viewedIdlePolicy === undefined
+                    ? OPEN_THREAD_IDLE_POLICY
+                    : shared
+                      ? viewedIdlePolicy
+                      : undefined,
                 runtime,
                 exposedRuntime,
                 eventSubscribers,
