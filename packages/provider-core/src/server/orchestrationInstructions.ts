@@ -34,7 +34,7 @@ Ordinary coding tasks need no T3 tools.
 - Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never \`t3_thread_send\`. Fix small review findings yourself, without a delegate. Told to proceed without a delegate or run fewer: \`task_cancel\` the extras, start no replacement.
 - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
 - As a subagent or child, do the work yourself; start no subagents unless your task says to.`,
-  `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`, honoring a requested base. Else independent work: default branch as \`remote/branch\`, \`startFromOrigin:true\` (no remote: local default); unpublished or dependent work: local base. Shell worktrees don't bind it; no checkout setup in its prompt. Without it: project root, not your worktree.
+  `- \`t3_thread_launch\` and \`create_threads\` create top-level threads only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Omission uses the project root, not your worktree. Honor a requested base. Else independent: default branch as \`remote/branch\`, \`startFromOrigin:true\` (no remote: local default); unpublished or dependent work: local base. Shell worktrees don't bind threads. No checkout setup in prompts.
 - Given a thread id, \`t3_thread_read\` it before answering about it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
@@ -46,7 +46,7 @@ ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
     themeRouting
       ? `Asked by name to change T3 Code's own sidebar thread rows: \`t3_theme_set\` too`
       : `\`t3_theme_set\` also arranges T3 Code's own sidebar thread rows; use it when asked by name`
-  }, not settings.json or T3's source unless asked to edit it. Other sidebars: edit project files.
+  }, never settings.json. Edit T3's source only on request. Other sidebars: edit project files.
 - T3 tools may load late; try a name once before calling it absent.`,
   `### Visuals and preview
 
