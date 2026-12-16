@@ -672,8 +672,9 @@ export function ChunkedMarkdown(props: {
         drawDistance={800}
         recycleItems={false}
         // Keyboard scrolling only moves the focused element, and clicks keep Select All inside
-        // the preview; F6 and opening the file (from the tree too) land here.
-        tabIndex={-1}
+        // the preview; F6 and opening the file (from the tree too) land here. 0, not -1, keeps the
+        // Tab stop Chromium gives a scroller by default.
+        tabIndex={0}
         aria-keyshortcuts="Space Shift+Space"
         data-workspace-focus-default
         data-file-content-focus

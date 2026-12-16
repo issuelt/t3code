@@ -1019,6 +1019,24 @@ describe("rendered Markdown keyboard scrolling", () => {
     await vi.waitFor(() => expect(scroller().scrollTop).toBeGreaterThan(0));
   });
 
+  it("reaches the rendered preview with Tab so the keyboard can scroll it", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    await using _screen = await render(
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <button type="button">Before</button>
+        {markdownPreview(false, longMarkdown, "long.md")}
+      </div>,
+    );
+    await vi.waitFor(() => expect(document.querySelector("h2")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>("button")!.focus();
+    // The preview's own controls come first; the scroller must be somewhere in the Tab order.
+    for (let presses = 0; presses < 10 && document.activeElement !== scroller(); presses++) {
+      await userEvent.keyboard("{Tab}");
+    }
+    expect(document.activeElement).toBe(scroller());
+  });
+
   it("pages with Space and Shift+Space instead of typing into the composer", async () => {
     using _settings = setup();
     using _style = withAppCss();
