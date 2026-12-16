@@ -1685,6 +1685,52 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("keeps Home's full history on resume without asking", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({ threadId: ThreadId.make("home:wake") });
+      yield* h.startTurn("continue");
+      const dialog = yield* h.claude
+        .requestUserDialog(
+          {
+            dialogKind: "resume_return",
+            payload: { sessionAgeMinutes: 90, estimatedTokens: 120000 },
+          },
+          { requestId: "dialog-home-resume" },
+        )
+        .pipe(Effect.forkScoped);
+      const outcome = yield* Effect.raceFirst(
+        Fiber.join(dialog),
+        h.harness.awaitRequest((r) => r.kind === "user_input").pipe(Effect.as("asked the user")),
+      );
+      assert.deepEqual(outcome, { behavior: "completed", result: "continue" });
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("finishes a sign-in with no address only once the browser already finished it", () =>
+    Effect.gen(function* () {
+      let linear: "needs-auth" | "connected" = "needs-auth";
+      const h = yield* makeClaudeHarness({
+        query: {
+          mcp: {
+            mcpServerStatus: Effect.sync(() => [{ name: "linear", status: linear }]),
+            readMcpResource: () => Effect.die("unexpected MCP resource read"),
+            callMcpTool: () => Effect.die("unexpected MCP tool call"),
+          },
+        },
+      });
+      yield* h.startTurn("Plan the sprint");
+      const mcpSignIn = h.runtime.mcpSignIn;
+      assert.isDefined(mcpSignIn);
+      const input = { providerThread: h.providerThread, server: "linear" };
+      // Nothing to paste and nothing signed in yet: the user still needs the address.
+      const error = yield* Effect.flip(mcpSignIn!.complete(input));
+      assert.include(error.message, "Paste the address your browser opened");
+      // Claude's own page in this browser finished it: no address is needed.
+      linear = "connected";
+      yield* mcpSignIn!.complete(input);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "handles full-access safety checks, AskUserQuestion, ExitPlanMode, and SDK resume dialog",
     () =>
