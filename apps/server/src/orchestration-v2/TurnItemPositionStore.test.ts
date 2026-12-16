@@ -3,7 +3,6 @@ import { type OrchestrationV2TurnItem, RunId, ThreadId, TurnItemId } from "@t3to
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as Statement from "effect/sql/Statement";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -72,23 +71,26 @@ it.effect("moves a delivered queued message only when its position is outside th
     } as unknown as Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
     assert.equal((yield* positions.normalize(pending, 2)).ordinal, 2_000_001);
 
-    const updates: Array<string> = [];
-    const countUpdates: Statement.Transformer = (statement) => {
-      const [text] = statement.compile();
-      if (/^\s*UPDATE/i.test(text)) updates.push(text);
-      return Effect.succeed(statement);
-    };
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TEMP TABLE position_updates (previous INTEGER, current INTEGER)`;
+    yield* sql`
+      CREATE TEMP TRIGGER record_position_update
+      AFTER UPDATE ON orchestration_v2_turn_item_positions
+      BEGIN
+        INSERT INTO position_updates VALUES (OLD.ordinal, NEW.ordinal);
+      END
+    `;
+    const updates = sql`SELECT previous, current FROM position_updates`;
     const completed = { ...pending, status: "completed" as const };
-    const inPlace = yield* positions
-      .normalize(completed, 2)
-      .pipe(Effect.provideService(Statement.CurrentTransformer, countUpdates));
+    const inPlace = yield* positions.normalize(completed, 2);
     assert.equal(inPlace.ordinal, 2_000_001);
-    assert.deepEqual(updates, []);
+    assert.deepEqual(yield* updates, []);
 
-    const steered = yield* positions
-      .normalize({ ...completed, inputIntent: "promoted_queued_to_steer" }, 3)
-      .pipe(Effect.provideService(Statement.CurrentTransformer, countUpdates));
+    const steered = yield* positions.normalize(
+      { ...completed, inputIntent: "promoted_queued_to_steer" },
+      3,
+    );
     assert.equal(steered.ordinal, 3_000_001);
-    assert.equal(updates.length, 1);
+    assert.deepEqual(yield* updates, [{ previous: 2_000_001, current: 3_000_001 }]);
   }).pipe(Effect.provide(layerTest)),
 );

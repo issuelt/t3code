@@ -148,6 +148,10 @@ const setup = (threadManagement?: Partial<ThreadManagement.ThreadManagementServi
             Effect.succeed(candidate === "/home" || candidate.startsWith("/home/")),
         }),
         Layer.mock(ThreadLaunch.ThreadLaunchService)({
+          resolveClientWorkspaceStrategy: ({ workspaceStrategy }) => {
+            expect(workspaceStrategy).toEqual({ type: "root" });
+            return Effect.succeed({ type: "root" });
+          },
           launch: (input) => {
             launched.push(input);
             return Effect.succeed({
@@ -615,6 +619,8 @@ it.effect("replays a Home launch with the same thread id", () => {
     };
     yield* fleet.execute({ actor, request: { op: "threads.launch", input } });
     yield* fleet.execute({ actor, request: { op: "threads.launch", input } });
+    expect(launched).toHaveLength(2);
+    expect(launched[0]?.workspaceStrategy).toEqual({ type: "root" });
     expect(launched[0]?.homeJob).toBe("Release audit");
     expect(launched[0]?.commandId).toBe(launched[1]?.commandId);
     expect(launched[0]?.initialMessage?.messageId).toBe(launched[1]?.initialMessage?.messageId);

@@ -119,6 +119,7 @@ const project = (id: string, workspaceRoot: string) => ({
 });
 const launched = {
   threadId: "thread-1",
+  link: "t3-thread://v2/env-b/thread-1",
   projectId: "p-app",
   modelSelection: { provider: "codex", instanceId: "codex", model: "gpt-5" },
   runId: "turn-1",
@@ -126,6 +127,7 @@ const launched = {
 };
 const threadDetail = {
   threadId: "thread-1",
+  link: "t3-thread://v2/env-b/thread-1",
   projectId: "p-app",
   title: "fix: write",
   createdBy: "agent",
