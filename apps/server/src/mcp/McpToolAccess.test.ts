@@ -600,16 +600,24 @@ const linkedProbe = {
   ...probe,
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
-    threadId: Schema.optional(ThreadId),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
   }),
 };
+// Only tools that take a thread id get one: without it they act on "this thread", which is here.
+const linkedThreadProbe = {
+  ...probe,
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: Schema.optional(ThreadId),
+  }),
+};
 const LinkedProbeToolkit = Toolkit.make(
   Tool.make("reads", linkedProbe),
+  Tool.make("reads_thread", linkedThreadProbe),
   Tool.make("writes", linkedProbe),
   Tool.make("writes_with_capability", linkedProbe),
-  Tool.make("writes_threads", linkedProbe),
+  Tool.make("writes_threads", linkedThreadProbe),
   Tool.make("starts_threads", linkedProbe),
   Tool.make("writes_environment", linkedProbe),
 );
@@ -638,6 +646,7 @@ const makeLinkedProbeServer = () => {
     LinkedProbeToolkit,
     McpToolAccess.toLayer(LinkedProbeToolkit, {
       reads: McpToolAccess.reads(ranHere),
+      reads_thread: McpToolAccess.reads(ranHere),
       writes: McpToolAccess.writes(ranHere),
       writes_with_capability: McpToolAccess.writesWithCapability(ranHere),
       writes_threads: McpToolAccess.writesThreads((input) => [input.threadId], ranHere),
@@ -674,6 +683,17 @@ it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
       fullAccess,
       { environmentId: box },
       "writes_environment in environment-box",
+    ],
+
+    // "This thread" is here, so another environment needs a thread id from there.
+    ["reads_thread", supervised, { environmentId: box }, "invalid_request"],
+    ["writes_threads", supervised, { environmentId: box }, "invalid_request"],
+    ["reads_thread", supervised, { environmentId: here }, "here"],
+    [
+      "reads_thread",
+      supervised,
+      { environmentId: box, threadId: fullAccessThreadId },
+      "reads_thread in environment-box",
     ],
 
     // A thread id names a thread where the call runs, and is checked there.

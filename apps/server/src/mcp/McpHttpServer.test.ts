@@ -579,8 +579,8 @@ it.effect("decodes a JSON-stringified delegate target as the same object", () =>
     yield* callTool("delegate_task", { task, target: JSON.stringify(target) });
 
     for (const invalidTarget of ["{model:", '{"model":42}']) {
-      const error = yield* Effect.flip(callTool("delegate_task", { task, target: invalidTarget }));
-      expect(error).toBeInstanceOf(McpSchema.InvalidParams);
+      const result = yield* callTool("delegate_task", { task, target: invalidTarget });
+      expect(result.isError).toBe(true);
     }
     expect(calls).toHaveLength(2);
     expect(calls[0]).toEqual({
@@ -597,16 +597,38 @@ it.effect("decodes a JSON-stringified delegate target as the same object", () =>
 it.effect("rejects arguments a tool does not declare instead of dropping them", () => {
   const calls: Array<unknown> = [];
   return Effect.gen(function* () {
-    const launch = yield* Effect.flip(
-      callTool("t3_thread_launch", { title: "Repro", scratch: true, prompt: "say hi" }),
-    );
-    const wait = yield* Effect.flip(
-      callTool("t3_thread_wait", { threadId: "thread-excess-arguments", timeout: 5_000 }),
-    );
+    const traced = recordSpans();
+    const launch = yield* callTool("t3_thread_launch", {
+      title: "Repro",
+      scratch: true,
+      prompt: "say hi",
+    }).pipe(Effect.withTracer(traced.tracer));
+    const wait = yield* callTool("t3_thread_wait", {
+      threadId: "thread-excess-arguments",
+      timeout: 5_000,
+    });
 
     expect(calls).toEqual([]);
-    expect(launch.message).toContain('Unknown argument "prompt"');
-    expect(wait.message).toContain('Unknown argument "timeout"');
+    expect(launch.isError).toBe(true);
+    expect(launch.content).toEqual([
+      { type: "text", text: expect.stringContaining('Unknown argument "prompt"') },
+    ]);
+    expect(wait.isError).toBe(true);
+    expect(wait.content).toEqual([
+      { type: "text", text: expect.stringContaining('Unknown argument "timeout"') },
+    ]);
+    // Invalid arguments still fail the tool's trace span without recording argument values.
+    const toolSpans = traced.spans.filter((span) => span.name === "mcp.tool.t3_thread_launch");
+    expect(toolSpans).toHaveLength(1);
+    expect(toolSpans[0]?.status._tag).toBe("Ended");
+    expect(toolSpans[0]?.status._tag === "Ended" ? toolSpans[0].status.exit._tag : undefined).toBe(
+      "Failure",
+    );
+    expect(Object.fromEntries(toolSpans[0]?.attributes ?? [])).toEqual({
+      "rpc.system": "mcp",
+      "rpc.method": "tools/call",
+      "mcp.tool.name": "t3_thread_launch",
+    });
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
 

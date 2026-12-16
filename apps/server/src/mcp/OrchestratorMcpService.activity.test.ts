@@ -965,6 +965,11 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           ],
         });
 
+      const coordinationRequests: Array<
+        Parameters<
+          ThreadManagementService.ThreadManagementService["Service"]["registerCoordinationRequest"]
+        >[0]
+      > = [];
       const layer = layerService({
         getThreadRecords: (threadId) => {
           if (threadId === parentThreadId) {
@@ -999,6 +1004,8 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
                 }),
               ),
         sendToThread: (input) => Effect.succeed(makeSendResult(input, RunId.make("run-foreign"))),
+        registerCoordinationRequest: (input) =>
+          Effect.sync(() => void coordinationRequests.push(input)),
       });
 
       yield* Effect.gen(function* () {
@@ -1026,6 +1033,13 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           message: "hi",
         });
         expect(sent.threadId).toBe(foreignThreadId);
+        // A send to a thread that is not its subagent registers the sender as the requester.
+        expect(coordinationRequests).toMatchObject([
+          {
+            requesterThreadId: parentThreadId,
+            responder: { threadId: foreignThreadId },
+          },
+        ]);
 
         parentRuns = [];
         yield* service.readThread(makeScope(), { threadId: foreignThreadId });
