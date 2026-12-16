@@ -93,10 +93,15 @@ describe("buildThreadActionMenuItems", () => {
       canTurnIntoProject: true,
       canContinueElsewhere: true,
     });
-    expect(items.map((item) => item.id)).toEqual(["find", "mark-unread", "copy", "start-fresh"]);
+    expect(items.map((item) => item.id)).toEqual([
+      "find",
+      "mark-unread",
+      "copy-thread",
+      "copy",
+      "start-fresh",
+    ]);
     expect(items.find((item) => item.id === "copy")?.children?.map((child) => child.id)).toEqual([
       "copy-path",
-      "copy-thread",
       "copy-thread-id",
     ]);
 

@@ -31,7 +31,7 @@ function socket(bytes, count) {
 
 const inventory = {
   "short turn resume": socket(13_000, 1),
-  "long turn running, cold open": http(115_000, 75),
+  "long turn running, cold open": http(115_000, 76),
   "long turn running, history page": http(1_250_000, 845),
   "long turn finished, cold open": http(100_000, 35),
   "long turn finished, socket cold open": { ...socket(100_000, 1), rows: 35 },
@@ -45,7 +45,7 @@ const inventory = {
   "long gap shell resume check": http(100, 0),
   "long gap shell resume": socket(2_250, 2),
   "stale todo list cold open": {
-    ...http(85_000, 75),
+    ...http(85_000, 76),
     nodes: 4,
     subagents: 4,
     plans: 2,
@@ -129,7 +129,7 @@ const wireSchema = {
   "command-output-stream": ["active-streaming-ws", "ws", [1000, 5900], [6100, 5900]],
   "ws-control-and-activity-tx": ["active-streaming-ws", "ws", [1150, 4600], [4700, 4600]],
   "shell-resume-check": ["reconnect-resume", "http-get", [500, 100], [500, 100]],
-  "resume-idle-thread": ["reconnect-resume", "ws", [500, 650], [700, 650]],
+  "resume-idle-thread": ["reconnect-resume", "ws", [500, 700], [700, 700]],
   "resume-short-turn": ["reconnect-resume", "ws", [1450, 12200], [12200, 12200]],
   "terminal-burst-and-reattach": ["terminal-vcs-diff-sse", "ws", [4200, 26000], [26500, 26000]],
   "vcs-status-stream": ["terminal-vcs-diff-sse", "ws", [1350, 12300], [12400, 12300]],
@@ -147,6 +147,7 @@ const clientSchema = {
   "ws-client-ack-payload-bytes-per-50-chunks": ["bytes", 1550],
   "thread-visit-dispatches-per-60s-stream": ["count", 7],
   "pr-unrelated-refresh-refetches": ["count", 0],
+  "gitlab-linked-issue-reads": ["count", 2],
 };
 
 for (const { mode, composite, buckets } of Object.values(wire.modes)) {

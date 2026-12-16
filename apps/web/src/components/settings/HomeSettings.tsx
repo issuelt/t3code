@@ -7,7 +7,7 @@ import {
 import type { EnvironmentId, ModelSelection, ThreadId } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { mSource, msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { useOpenInPreferredEditor } from "../../editorPreferences";
@@ -29,7 +29,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { Button } from "../ui/button";
-import { m } from "../../i18n/messages";
 import { toastManager } from "../ui/toast";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -79,7 +78,7 @@ function reportHomeFailure(title: string, error: unknown) {
   toastManager.add({
     type: "error",
     title,
-    description: error instanceof Error ? error.message : m(msg("An error occurred.")),
+    description: error instanceof Error ? error.message : mSource(msg("An error occurred.")),
   });
 }
 

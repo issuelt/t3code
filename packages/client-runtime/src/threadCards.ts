@@ -4,7 +4,7 @@ import type {
   ThreadPullRequestWatchChecks,
 } from "@t3tools/contracts";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
-import { mFallback, msg, type M } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
 
 export type ThreadCard = {
   readonly kind: "pull-request-checks";
@@ -34,7 +34,7 @@ export function resolveThreadCards(
 
 export function summarizeWatchChecks(
   counts: ThreadPullRequestWatchCheckCounts,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   const total = countedTotal(counts);
   if (counts.failed > 0) return resolve(msg`${{ count: counts.failed }} of ${{ total }} failing`);

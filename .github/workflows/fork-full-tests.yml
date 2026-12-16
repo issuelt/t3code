@@ -274,8 +274,8 @@ jobs:
           T3CODE_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/wire-transfer-benchmark.json
         run: >-
           vp run test:cached -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --concurrency 4
-          --uncached apps/server/integration/transferBudgetV2.integration.test.ts
-          --uncached apps/server/integration/wireTransferBenchmark.integration.test.ts
+          --uncached apps/server/benchmarks/transferBudgetV2.integration.test.ts
+          --uncached apps/server/benchmarks/wireTransferBenchmark.integration.test.ts
           --verify-hits 1 apps/server
 
       - name: Save Vitest module cache

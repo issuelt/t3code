@@ -71,7 +71,9 @@ const descriptor = {
     sideChats: true,
     freshContext: true,
     cloudVoiceTranscription: true,
+    worktreeLaunchWithoutBaseRef: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
+    threadStop: true,
   },
 };
 const auth = {

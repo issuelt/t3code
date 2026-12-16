@@ -28,11 +28,11 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
-import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -148,6 +148,10 @@ const setup = (threadManagement?: Partial<ThreadManagement.ThreadManagementServi
             Effect.succeed(candidate === "/home" || candidate.startsWith("/home/")),
         }),
         Layer.mock(ThreadLaunch.ThreadLaunchService)({
+          resolveClientWorkspaceStrategy: ({ workspaceStrategy }) => {
+            expect(workspaceStrategy).toEqual({ type: "root" });
+            return Effect.succeed({ type: "root" });
+          },
           launch: (input) => {
             launched.push(input);
             return Effect.succeed({
@@ -296,7 +300,7 @@ it.effect("reads newest thread history by default and follows explicit cursors",
       {
         instanceId,
         driver: ProviderDriverKind.make("codex"),
-        getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
         planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
         openSession: () => Effect.die("History reads do not execute provider turns."),
       },
@@ -615,6 +619,8 @@ it.effect("replays a Home launch with the same thread id", () => {
     };
     yield* fleet.execute({ actor, request: { op: "threads.launch", input } });
     yield* fleet.execute({ actor, request: { op: "threads.launch", input } });
+    expect(launched).toHaveLength(2);
+    expect(launched[0]?.workspaceStrategy).toEqual({ type: "root" });
     expect(launched[0]?.homeJob).toBe("Release audit");
     expect(launched[0]?.commandId).toBe(launched[1]?.commandId);
     expect(launched[0]?.initialMessage?.messageId).toBe(launched[1]?.initialMessage?.messageId);

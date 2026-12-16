@@ -125,7 +125,11 @@ const create = (config: Partial<PiSettings> = {}, enabled = true) =>
     instanceId: ProviderInstanceId.make("pi-workspace-test"),
     displayName: "My Pi",
     accentColor: "#abcdef",
-    environment: [{ name: "PI_CODING_AGENT_DIR", value: "/isolated-pi", sensitive: false }],
+    environment: [
+      { name: "PI_CODING_AGENT_DIR", value: "/isolated-pi", sensitive: false },
+      // The fake Pi process would never finish a host package manager probe like `mise which pi`.
+      { name: "PATH", value: "", sensitive: false },
+    ],
     enabled,
     config: { ...PiDriver.defaultConfig(), binaryPath: "custom-pi", ...config },
   });
@@ -263,6 +267,7 @@ it.layer(layerTest)("PiDriver maintenance", (it) => {
 
         const capabilities = yield* instance.snapshot.resolveMaintenance();
 
+        assert.equal(capabilities.installPath, yield* fileSystem.realPath(wrapper));
         assert.isNull(capabilities.update);
       }).pipe(Effect.scoped),
   );

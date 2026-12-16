@@ -24,11 +24,13 @@ import {
   createStageWorkspaceConfig,
   DESKTOP_FILE_EXCLUSIONS,
   packWindowsServerAsar,
+  pruneOnnxBindings,
   renderMacPasskeyEntitlements,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
   resolveMergedStageDependencies,
+  StagePackageMutationOutsideStageError,
   stageWslRuntimeArchive,
   validateLinuxPackagedPayload,
   validateMacPackagedPayload,
@@ -240,6 +242,7 @@ const makeLinuxPackagedAppFixture = Effect.fn("test.makeLinuxPackagedAppFixture"
 it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
   it("installs optional native dependencies for the target desktop architecture", () => {
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "mac", arch: "x64" }), {
+      enableGlobalVirtualStore: false,
       nodeLinker: "hoisted",
       supportedArchitectures: {
         os: ["darwin"],
@@ -248,6 +251,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       packageExtensions: stagePackageExtensions,
     });
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "linux", arch: "x64" }), {
+      enableGlobalVirtualStore: false,
       nodeLinker: "hoisted",
       supportedArchitectures: {
         os: ["linux"],
@@ -259,6 +263,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     // Windows stages only win32 natives; WSL runs the separately built Linux
     // CLI archive rather than anything installed here.
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "win", arch: "x64" }), {
+      enableGlobalVirtualStore: false,
       nodeLinker: "hoisted",
       supportedArchitectures: {
         os: ["win32"],
@@ -267,6 +272,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       packageExtensions: stagePackageExtensions,
     });
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "win", arch: "arm64" }), {
+      enableGlobalVirtualStore: false,
       nodeLinker: "hoisted",
       supportedArchitectures: {
         os: ["win32"],
@@ -275,6 +281,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       packageExtensions: stagePackageExtensions,
     });
     assert.deepStrictEqual(createStageWorkspaceConfig({ platform: "mac", arch: "universal" }), {
+      enableGlobalVirtualStore: false,
       nodeLinker: "hoisted",
       supportedArchitectures: {
         os: ["darwin"],
@@ -1105,6 +1112,111 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         assert.deepStrictEqual(staged, source);
         const hash = yield* fs.readFileString(hashPath);
         assert.equal(hash, `${NodeCrypto.createHash("sha256").update(source).digest("hex")}\n`);
+      }),
+    ),
+  );
+
+  it.effect("refuses to prune onnxruntime-node bindings that resolve outside the stage", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-stage-gvs-guard-" });
+        const externalStore = path.join(root, "global-virtual-store/onnxruntime-node");
+        const stageDir = path.join(root, "stage");
+
+        yield* fs.makeDirectory(path.join(externalStore, "bin/napi-v6/linux/x64"), {
+          recursive: true,
+        });
+        yield* fs.makeDirectory(path.join(externalStore, "bin/napi-v6/darwin/arm64"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          path.join(externalStore, "bin/napi-v6/darwin/arm64/onnxruntime_binding.node"),
+          "darwin-binary",
+        );
+        yield* fs.makeDirectory(path.join(stageDir, "node_modules"), { recursive: true });
+
+        if (symlinksSupported) {
+          yield* fs.symlink(externalStore, path.join(stageDir, "node_modules/onnxruntime-node"));
+
+          const exit = yield* Effect.exit(pruneOnnxBindings(stageDir, "linux", "x64"));
+          assert.isTrue(Exit.isFailure(exit));
+          if (Exit.isFailure(exit)) {
+            const err = Cause.squash(exit.cause);
+            assert.instanceOf(err, StagePackageMutationOutsideStageError);
+          }
+          assert.isTrue(
+            yield* fs.exists(
+              path.join(externalStore, "bin/napi-v6/darwin/arm64/onnxruntime_binding.node"),
+            ),
+          );
+
+          yield* fs.remove(path.join(stageDir, "node_modules/onnxruntime-node"));
+        }
+
+        const localStore = path.join(
+          stageDir,
+          "node_modules/.pnpm/onnxruntime-node@1.0.0/node_modules/onnxruntime-node",
+        );
+        yield* fs.makeDirectory(path.join(localStore, "bin/napi-v6/linux/x64"), {
+          recursive: true,
+        });
+        yield* fs.makeDirectory(path.join(localStore, "bin/napi-v6/linux/arm64"), {
+          recursive: true,
+        });
+        yield* fs.makeDirectory(path.join(localStore, "bin/napi-v6/darwin/arm64"), {
+          recursive: true,
+        });
+        if (symlinksSupported) {
+          yield* fs.symlink(localStore, path.join(stageDir, "node_modules/onnxruntime-node"));
+        } else {
+          yield* fs.copy(localStore, path.join(stageDir, "node_modules/onnxruntime-node"));
+        }
+
+        yield* pruneOnnxBindings(stageDir, "linux", "x64");
+        assert.isTrue(
+          yield* fs.exists(
+            path.join(stageDir, "node_modules/onnxruntime-node/bin/napi-v6/linux/x64"),
+          ),
+        );
+        assert.isFalse(
+          yield* fs.exists(
+            path.join(stageDir, "node_modules/onnxruntime-node/bin/napi-v6/linux/arm64"),
+          ),
+        );
+        assert.isFalse(
+          yield* fs.exists(path.join(stageDir, "node_modules/onnxruntime-node/bin/napi-v6/darwin")),
+        );
+      }),
+    ),
+  );
+
+  it.effect("keeps only the ONNX dylib the macOS binding loads", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stageDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-stage-onnx-dylib-" });
+        const machineDir = path.join(
+          stageDir,
+          "node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64",
+        );
+        yield* fs.makeDirectory(machineDir, { recursive: true });
+        for (const file of [
+          "onnxruntime_binding.node",
+          "libonnxruntime.1.dylib",
+          "libonnxruntime.1.31.1.dylib",
+        ]) {
+          yield* fs.writeFileString(path.join(machineDir, file), file);
+        }
+
+        yield* pruneOnnxBindings(stageDir, "mac", "arm64");
+
+        assert.deepStrictEqual((yield* fs.readDirectory(machineDir)).toSorted(), [
+          "libonnxruntime.1.dylib",
+          "onnxruntime_binding.node",
+        ]);
       }),
     ),
   );

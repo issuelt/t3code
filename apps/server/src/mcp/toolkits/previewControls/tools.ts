@@ -26,7 +26,7 @@ const shared = {
 const PreviewListTool = Tool.make("t3_preview_list", {
   ...shared,
   description:
-    "List this thread's preview tabs. Only `runtime:'server'` entries can be automated here. Others are in the user's local desktop app. Never pass a non-server `tabId` to a `preview_*` tool. Tell the user that tab is on their local desktop and this environment cannot reach it.",
+    "List this thread's preview tabs. Only `runtime:'server'` entries can be automated here; others are in the user's local desktop app. Never pass a non-server `tabId` to `preview_*`; tell the user that tab is on their local desktop, out of this environment's reach.",
   parameters: Schema.Struct({
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(50)),
@@ -42,7 +42,7 @@ const PreviewListTool = Tool.make("t3_preview_list", {
 const PreviewCloseTool = Tool.make("t3_preview_close", {
   ...shared,
   description:
-    "Close one preview tab this thread owns. Use it on a tab you opened for your own check when you finish.",
+    "Close one preview tab this thread owns. Use it when done with a tab you opened for your own check.",
   parameters: Schema.Struct({ tabId: PreviewTabId }),
   success: Schema.Struct({}),
 })

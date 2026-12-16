@@ -3,6 +3,7 @@
  * calling through a full-access link. It acts with the user's reach: any project, no
  * calling-project limit. Nothing here deletes data.
  */
+import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import {
   CommandId,
   type FleetActor,
@@ -16,7 +17,7 @@ import {
   MessageId,
   type ProjectId,
   type OrchestrationV2Command,
-  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  type OrchestrationV2ThreadLaunchInput,
   OrchestratorMcpFailure,
   OrchestratorMcpCapabilitiesInput,
   ThreadId,
@@ -93,7 +94,7 @@ export const refuseHomeFolder = Effect.fn("FleetService.refuseHomeFolder")(funct
   },
   input: {
     readonly projectId: ProjectId;
-    readonly workspaceStrategy?: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+    readonly workspaceStrategy?: OrchestrationV2ThreadLaunchInput["workspaceStrategy"] | undefined;
   },
 ) {
   const project = yield* services.projects
@@ -402,6 +403,13 @@ const make = Effect.gen(function* () {
           ? yield* commandId(actor, "launch")
           : CommandId.make(`fleet:launch:${input.threadId}`);
       const messageId = MessageId.make(id);
+      // A worktree without baseRef starts from the project's default branch, as other launches do.
+      const workspaceStrategy = yield* launches
+        .resolveClientWorkspaceStrategy({
+          projectId,
+          workspaceStrategy: input.workspaceStrategy ?? { type: "root" },
+        })
+        .pipe(Effect.mapError((error) => failure("invalid_request", error.message)));
       const result = yield* launches
         .launch({
           commandId: id,
@@ -412,7 +420,7 @@ const make = Effect.gen(function* () {
           modelSelection,
           runtimeMode: input.runtimeMode ?? current.defaultRuntimeMode,
           interactionMode: input.interactionMode ?? "default",
-          workspaceStrategy: input.workspaceStrategy ?? { type: "root" },
+          workspaceStrategy,
           ...(input.message === undefined
             ? {}
             : {
@@ -552,13 +560,10 @@ const make = Effect.gen(function* () {
       const common = { commandId: yield* commandId(actor, "organize"), threadId };
       switch (input.action) {
         case "snooze":
-          if (input.snoozedUntil === undefined) {
-            return yield* failure("invalid_request", "snooze requires snoozedUntil.");
-          }
           return yield* dispatch({
             ...common,
             type: "thread.snooze",
-            snoozedUntil: input.snoozedUntil,
+            snoozedUntil: input.snoozedUntil ?? INDEFINITE_SNOOZE_UNTIL,
           });
         case "unsnooze":
         case "unsettle":
