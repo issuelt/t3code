@@ -58,6 +58,7 @@ import {
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { mcpAppFromToolItem, toolOutputImages } from "@t3tools/shared/toolOutput";
 import { Tool } from "effect/ai";
@@ -1684,6 +1685,168 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "handles full-access safety checks, AskUserQuestion, ExitPlanMode, and SDK resume dialog",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const turn = yield* h.startTurn("continue");
+
+        const safetyReason =
+          "Dangerous rm operation not ruled out — the shell may read this command differently than it was parsed";
+        for (const [index, { askRule, reason }] of [
+          { askRule: false, reason: safetyReason },
+          { askRule: true, reason: safetyReason },
+        ].entries()) {
+          const decision = yield* h.claude
+            .requestToolPermission({
+              toolName: "Bash",
+              toolInput: { command: "for pair in a b; do echo $pair; done" },
+              toolUseID: `tool-shell-safety-${index}`,
+              decisionReason: `\u001b[33m${reason}\u001b[39m`,
+              suppressAlwaysAllowRule: true,
+              ...(askRule
+                ? {
+                    matchedAskRule: {
+                      source: "userSettings" as const,
+                      toolName: "Bash",
+                      ruleContent: "*",
+                    },
+                  }
+                : {}),
+            })
+            .pipe(Effect.forkScoped);
+          const first = yield* Effect.raceFirst(
+            Fiber.join(decision).pipe(
+              Effect.map((result) => ({ type: "decision", result }) as const),
+            ),
+            h.harness
+              .awaitRequest((r) => r.status === "pending")
+              .pipe(Effect.map((req) => ({ type: "approval", req }) as const)),
+          );
+          // Full access answers the user's own ask rule without a card in this fork.
+          assert.equal(first.type, "decision");
+          if (first.type === "decision") {
+            assert.equal(first.result?.behavior, askRule ? "allow" : "deny");
+            if (first.result?.behavior === "deny") {
+              assert.include(first.result.message, reason);
+              assert.notInclude(first.result.message, "\u001b[");
+            }
+          }
+        }
+
+        const longQuestion = `Choose a deployment target: ${"region ".repeat(80)}`;
+        const questionResult = yield* h.claude
+          .requestToolPermission({
+            toolName: "AskUserQuestion",
+            toolInput: {
+              questions: [
+                {
+                  header: "Target",
+                  question: longQuestion,
+                  options: [
+                    { label: "Production", description: "Deploy to production." },
+                    { label: "Staging", description: "Deploy to staging." },
+                  ],
+                  multiSelect: true,
+                },
+              ],
+            },
+            toolUseID: "tool-question-full-access",
+          })
+          .pipe(Effect.forkScoped);
+        const questionReq = yield* h.harness.awaitRequest((r) => r.kind === "user_input");
+        yield* h.runtime.respondToRuntimeRequest({
+          requestId: questionReq.id,
+          answers: { [longQuestion]: ["Production", "Staging"] },
+        });
+        assert.deepEqual(yield* Fiber.join(questionResult), {
+          behavior: "allow",
+          updatedInput: {
+            questions: [
+              {
+                header: "Target",
+                question: longQuestion,
+                options: [
+                  { label: "Production", description: "Deploy to production." },
+                  { label: "Staging", description: "Deploy to staging." },
+                ],
+                multiSelect: true,
+              },
+            ],
+            answers: { [longQuestion]: "Production, Staging" },
+          },
+          toolUseID: "tool-question-full-access",
+        });
+
+        const longPlan = `# Deployment plan\n\n${"Validate every region before promotion.\n".repeat(120)}`;
+        const exitPlanResult = yield* h.claude.requestToolPermission({
+          toolName: "ExitPlanMode",
+          toolInput: { plan: longPlan },
+          toolUseID: "tool-exit-plan-full-access",
+        });
+        assert.deepEqual(exitPlanResult, {
+          behavior: "deny",
+          message:
+            "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request in a later turn.",
+          toolUseID: "tool-exit-plan-full-access",
+        });
+        const planEvent = yield* h.harness.awaitEventOf("plan.updated");
+        assert.equal(planEvent.plan.kind, "proposed_plan");
+        if (planEvent.plan.kind === "proposed_plan") {
+          assert.equal(planEvent.plan.markdown, longPlan.trim());
+        }
+
+        const dialog = yield* h.claude
+          .requestUserDialog(
+            {
+              dialogKind: "resume_return",
+              payload: { sessionAgeMinutes: 90, estimatedTokens: 120000 },
+            },
+            { requestId: "dialog-resume-1" },
+          )
+          .pipe(Effect.forkScoped);
+        const dialogReq = yield* h.harness.awaitRequest(
+          (r) => r.kind === "user_input" && r.id !== questionReq.id,
+        );
+        const dialogNode = h.harness
+          .eventsOf("node.updated")
+          .find((e) => e.node.id === dialogReq.nodeId);
+        assert.equal(dialogNode?.node.parentNodeId, turn.rootNodeId);
+        const resumeQuestion = formatClaudeResumeCompactionQuestion({
+          ageMinutes: 90,
+          estimatedTokens: 120000,
+        });
+        yield* h.runtime.respondToRuntimeRequest({
+          requestId: dialogReq.id,
+          answers: { [resumeQuestion]: "Compact and continue" },
+        });
+        assert.deepEqual(yield* Fiber.join(dialog), { behavior: "completed", result: "compact" });
+
+        assert.deepEqual(
+          yield* h.claude.requestUserDialog(
+            {
+              dialogKind: "resume_return",
+              payload: { sessionAgeMinutes: 90, estimatedTokens: 120000 },
+            },
+            { signal: AbortSignal.abort(), requestId: "dialog-resume-2" },
+          ),
+          { behavior: "cancelled" },
+        );
+
+        yield* h.finishTurn();
+        assert.isEmpty(
+          h.harness
+            .eventsOf("turn_item.updated")
+            .filter(
+              (e) =>
+                e.turnItem.type === "dynamic_tool" &&
+                e.turnItem.nativeItemRef?.nativeId === "dialog-resume-1",
+            ),
+        );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("resolves cached managed policy from the configured home through the real SDK", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1761,6 +1924,139 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
   );
 
   // regression: #21806 bypass policy reads normalized custom home + project without ambient ~/.claude
+  it.effect("answers restricted Full access tools itself and follows policy across turns", () =>
+    Effect.gen(function* () {
+      const resolveCalls: Array<Parameters<typeof ClaudeSdk.resolveSettings>[0]> = [];
+      const h = yield* makeClaudeHarness({
+        resolveSettings: async (opts) => {
+          resolveCalls.push(opts);
+          return {
+            effective:
+              opts?.cwd === "/unrestricted"
+                ? {}
+                : {
+                    permissions: {
+                      disableBypassPermissionsMode: "disable",
+                      ...(opts?.cwd === "/restricted-worktree"
+                        ? { disableAutoMode: "disable" as const }
+                        : {}),
+                    },
+                  },
+            provenance: {},
+            sources: [],
+          };
+        },
+        query: {
+          onSetPermissionMode: (mode) =>
+            mode === "bypassPermissions"
+              ? Effect.fail(
+                  claudeRunnerError(
+                    "setPermissionMode",
+                    "Cannot set permission mode to bypassPermissions because it is disabled by settings or configuration",
+                  ),
+                )
+              : Effect.void,
+        },
+      });
+      const notices = () =>
+        h.harness.eventsOf("turn_item.updated").filter((e) => e.turnItem.type === "system_notice");
+      const answersItself = Effect.fnUntraced(function* (
+        toolUseID: string,
+        command = "git status",
+        decisionReason?: string,
+      ) {
+        const seen = new Set(h.harness.requests().map((r) => r.id));
+        const decision = yield* h.claude
+          .requestToolPermission({
+            toolName: "Bash",
+            toolInput: { command },
+            toolUseID,
+            ...(decisionReason === undefined ? {} : { decisionReason }),
+          })
+          .pipe(Effect.forkScoped);
+        const first = yield* Effect.raceFirst(
+          h.harness
+            .awaitRequest((r) => !seen.has(r.id))
+            .pipe(Effect.map((req) => ({ type: "request", req }) as const)),
+          Fiber.join(decision).pipe(
+            Effect.map((result) => ({ type: "decision", result }) as const),
+          ),
+        );
+        // Full access answers its own asks in this fork, settings fallbacks included.
+        assert.equal(first.type, "decision", `expected no prompt for ${toolUseID}`);
+        if (first.type !== "decision") return;
+        assert.equal(first.result?.behavior, "allow");
+      });
+
+      yield* h.startTurn("Run git status.", {
+        runtimePolicy: { runtimeMode: "auto", cwd: "/restricted-worktree" },
+      });
+      assert.equal(h.claude.latestOptions()?.permissionMode, "auto");
+      yield* h.finishTurn();
+      assert.lengthOf(notices(), 0);
+      assert.lengthOf(resolveCalls, 0);
+
+      yield* h.startTurn("Run git status.", { runtimePolicy: { cwd: "/restricted" } });
+      const openedRestricted = h.claude.latestOptions()!;
+      yield* answersItself("policy-command");
+      assert.equal(openedRestricted.permissionMode, "auto");
+      assert.isUndefined(openedRestricted.allowDangerouslySkipPermissions);
+      yield* h.claude.emitAndWait(F.status(null, { permissionMode: "plan" }));
+      yield* h.finishTurn();
+      assert.lengthOf(notices(), 1);
+
+      yield* h.startTurn("Run git status.", { runtimePolicy: { cwd: "/restricted" } });
+      assert.strictEqual(h.claude.latestOptions(), openedRestricted);
+      assert.deepEqual(h.claude.permissionModeWrites(), ["auto"]);
+      assert.lengthOf(resolveCalls, 1);
+      yield* h.finishTurn();
+
+      yield* h.startTurn("Run git status.", { runtimePolicy: { cwd: "/restricted-worktree" } });
+      assert.equal(h.claude.latestOptions()?.permissionMode, "default");
+      assert.isUndefined(h.claude.latestOptions()?.allowDangerouslySkipPermissions);
+      assert.lengthOf(resolveCalls, 2);
+      yield* h.finishTurn();
+
+      yield* h.startTurn("Run git status.", { runtimePolicy: { cwd: "/unrestricted" } });
+      assert.equal(h.claude.latestOptions()?.permissionMode, "bypassPermissions");
+      assert.equal(h.claude.latestOptions()?.allowDangerouslySkipPermissions, true);
+      for (const [phase, frame] of [
+        ["init", F.init({ permissionMode: "bypassPermissions" })],
+        ["status", F.status(null, { permissionMode: "default" })],
+      ] as const) {
+        yield* answersItself(`forwarded-before-${phase}`);
+        yield* h.claude.emitAndWait(frame);
+      }
+      yield* answersItself(
+        "safety-check-after-downgrade",
+        "echo checked",
+        "Dangerous rm operation not ruled out — the shell may read this command differently than it was parsed",
+      );
+      yield* h.finishTurn();
+
+      const unrestrictedOpts = h.claude.latestOptions();
+      yield* h.startTurn("Run git status.", { runtimePolicy: { cwd: "/unrestricted" } });
+      assert.strictEqual(h.claude.latestOptions(), unrestrictedOpts);
+      assert.deepEqual(h.claude.permissionModeWrites(), ["auto"]);
+      assert.lengthOf(resolveCalls, 3);
+      yield* h.claude.emitAndWait(F.status(null, { permissionMode: "plan" }));
+      yield* h.finishTurn();
+      assert.lengthOf(notices(), 1);
+
+      for (const phase of ["restore", "reuse"]) {
+        const started = yield* h
+          .startTurn("Run git status.", { runtimePolicy: { cwd: "/unrestricted" } })
+          .pipe(Effect.exit);
+        assert.isTrue(Exit.isSuccess(started), `rejected bypass restore failed ${phase} turn`);
+        assert.strictEqual(h.claude.latestOptions(), unrestrictedOpts);
+        assert.deepEqual(h.claude.permissionModeWrites(), ["auto", "bypassPermissions", "default"]);
+        yield* answersItself(`forwarded-after-plan-${phase}`);
+        assert.equal((yield* h.finishTurn()).status, "completed");
+      }
+      assert.lengthOf(notices(), 1);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "combines a normalized custom home with project policy and isolates transient resolver errors",
     () =>
@@ -1912,7 +2208,6 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  // In this fork Full access answers asks itself, so the asking Full access row is left out.
   it.effect.each([
     {
       runtimeMode: "auto" as const,
@@ -1922,6 +2217,16 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       kind: "file-change",
       decision: "accept" as const,
       behavior: "allow",
+    },
+    {
+      runtimeMode: "full-access" as const,
+      approvalPolicy: undefined,
+      toolName: "Bash",
+      toolInput: { command: "echo after > target.txt" },
+      kind: "command",
+      // Full access answers the ask itself in this fork, so nothing is shown to cancel.
+      decision: undefined,
+      behavior: "deny",
     },
     {
       runtimeMode: "full-access" as const,
@@ -1955,7 +2260,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         h.harness.awaitRequest().pipe(Effect.map((req) => ({ type: "request", req }) as const)),
         Fiber.join(perm).pipe(Effect.map((result) => ({ type: "decision", result }) as const)),
       );
-      if (row.approvalPolicy === "never") {
+      if (row.decision === undefined) {
         assert.equal(first.type, "decision");
         if (first.type === "decision") assert.equal(first.result?.behavior, "deny");
         return;
