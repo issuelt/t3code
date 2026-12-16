@@ -92,7 +92,8 @@
     {
       "number": 44696,
       "takenSha": "b8229d398245334ccb6d3d5f8c1ffec96b24d57d",
-      "reason": "Open threads keep their provider session loaded while idle"
+      "reason": "Open threads keep their provider session loaded while idle",
+      "note": "Upstream #54061 keeps a viewed thread warm only through a provider's own policy, which only shared Codex sessions have. Since sync 20261215 the fork keeps its 30-minute open-thread fallback for providers without one; explicit runtime idle overrides still win."
     },
     {
       "number": 44742,
@@ -110,7 +111,8 @@
     {
       "number": 45004,
       "takenSha": "e1ef7271350ebe5403ee52f0cbca7537850deca0",
-      "reason": "An interrupted session lookup no longer drops the provider session's idle timer"
+      "reason": "An interrupted session lookup no longer drops the provider session's idle timer",
+      "note": "Upstream's idle-timer rework registers the idle checker on its own fiber, which covers this. Since sync 20261215 the fork carries only the regression test."
     },
     {
       "number": 46362,
@@ -126,12 +128,14 @@
     {
       "number": 51275,
       "takenSha": "86b7d15ecddff0e35b5f979cfcb325df325488a3",
-      "reason": "MCP sign-in finishes when the browser already completed it"
+      "reason": "MCP sign-in finishes when the browser already completed it",
+      "note": "Since sync 20261215 the change sits on upstream's refactored sign-in dialog, which keeps the active flow in state."
     },
     {
       "number": 51483,
       "takenSha": "5bf814b0b150cc66755b7287285b43845f6411f0",
-      "reason": "Space scrolls rendered Markdown previews instead of typing into chat"
+      "reason": "Space scrolls rendered Markdown previews instead of typing into chat",
+      "note": "Upstream now ships Space and Shift+Space paging (aria-keyshortcuts; #57279 for attachment previews) but leaves the rendered preview at tabIndex -1. The fork keeps tabIndex 0 so Tab still reaches it."
     },
     {
       "number": 51765,
