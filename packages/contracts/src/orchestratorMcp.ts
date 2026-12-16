@@ -115,7 +115,7 @@ const OrchestratorMcpModelSelectionAdvertised = Schema.Struct({
   model: TrimmedNonEmptyString,
   options: Schema.optional(
     OrchestratorMcpTargetOptions.annotate({
-      description: "Options from `orchestrator_capabilities`, such as {effort:'max'}.",
+      description: "From `orchestrator_capabilities`, e.g. {effort:'max'}.",
     }),
   ),
 });
@@ -145,7 +145,7 @@ export const OrchestratorMcpTarget = Schema.Struct({
   options: Schema.optional(
     OrchestratorMcpTargetOptions.annotate({
       description:
-        "Ids vary by provider; see `orchestrator_capabilities`. Given values override inherited. [] or {} clears.",
+        "Ids vary by provider (`orchestrator_capabilities`). Given values override inherited; [] or {} clears.",
     }),
   ),
   environmentId: Schema.optional(
@@ -224,13 +224,13 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     }),
   ),
   timeoutMs: Schema.optional(Schema.Finite).annotate({
-    description: "Mode 'wait' only. At most 45 s. A timeout does not cancel the child.",
+    description: "Mode 'wait' only, at most 45 s. A timeout doesn't cancel the child.",
   }),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   runtimeMode: Schema.optional(
     OrchestratorMcpRuntimeMode.annotate({
       description:
-        "Omit unless the user asks for a supervised child. Narrow modes pause for human approval, not read-only. Above yours is rejected.",
+        "Omit unless the user asks for a supervised child. Narrow modes pause for human approval, not read-only; above yours is rejected.",
     }),
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
@@ -720,7 +720,7 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   untilDelegatedWorkSettled: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "Also wait for its delegated and background tasks and their completions to settle. `resultRun` then names the run with its final answer.",
+        "Also wait until its delegated and background tasks and their completions settle. `resultRun` then names the run with its final answer.",
     }),
   ),
   untilOutput: Schema.optional(
@@ -1120,7 +1120,7 @@ export const OrchestratorMcpRequestSecretInput = Schema.Struct({
   }),
   fields: Schema.optional(RequestSecretFields).annotate({
     description:
-      'Values only the user has, in one card, e.g. email + password, with delivery "file". Returns `files` by name.',
+      'Values only the user has, in one card (e.g. email + password), with delivery "file". Returns `files` by name.',
   }),
   value: Schema.optional(PastedSecretValue).annotate({
     description: "Pasted in this thread; no card.",
@@ -1201,7 +1201,7 @@ export type OrchestratorMcpUserDecisionResult = typeof OrchestratorMcpUserDecisi
 export const OrchestratorMcpEnvironmentLinkInput = Schema.Struct({
   environmentId: Schema.optional(EnvironmentId).annotate({
     description:
-      "The machine, when known, e.g. from a mentioned machine. Otherwise the user picks it in the card.",
+      "The machine, when known (e.g. one mentioned); else the user picks it in the card.",
   }),
   url: Schema.optional(TrimmedNonEmptyString).annotate({
     description:

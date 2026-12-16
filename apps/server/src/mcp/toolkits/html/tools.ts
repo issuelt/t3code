@@ -23,11 +23,10 @@ const HtmlPath = Schema.String.annotate({
 });
 
 const EMBED_RULE =
-  "The sandbox has no cookies or storage. Hosted widgets often render blank. Never embed them. Fetch data and plot locally with a chart library.";
-const PAGE_RULES = `Inline <style> and <script>. Absolute local images inline. Remote URLs load directly. ${EMBED_RULE}`;
+  "Sandbox: no cookies or storage. Never embed hosted widgets (they often render blank); fetch data and plot locally with a chart library.";
 
 export const HtmlPreviewTool = Tool.make("html_preview", {
-  description: `Check before html_render. Returns PNG, contentHeight and console output. ${PAGE_RULES} See html_render for theme and layout.`,
+  description: `Check before html_render. Returns PNG, contentHeight and console output. Inline <style> and <script>. Absolute local images inline. Remote URLs load directly. Sandbox, embed, theme and layout rules: see html_render.`,
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),
@@ -76,7 +75,7 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
 
 // This affects only the caller's thread, not its workspace, so read-only sandboxes and plan mode may use it.
 const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
-  description: `Show a finished HTML page inline above your reply. Do not announce or repeat it. Auto-fits to ${HTML_RENDER_MAX_FIT_HEIGHT}px. Mobile scrolls past supplied height. ${EMBED_RULE} ${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE}`,
+  description: `Show a finished HTML page inline above your reply; don't announce or repeat it. Auto-fits to ${HTML_RENDER_MAX_FIT_HEIGHT}px; mobile scrolls past supplied height. ${EMBED_RULE} ${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE}`,
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),
@@ -85,7 +84,7 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
       Schema.isMaxLength(HTML_RENDER_MAX_TITLE_LENGTH),
     ),
     height: Schema.Int.annotate({
-      description: `Frame height in CSS pixels, ${HTML_RENDER_MIN_HEIGHT} to ${HTML_RENDER_MAX_HEIGHT}. Use the contentHeight from html_preview.`,
+      description: `Frame height in CSS pixels, ${HTML_RENDER_MIN_HEIGHT} to ${HTML_RENDER_MAX_HEIGHT}. Use html_preview's contentHeight.`,
     }),
   }),
   success: Schema.Struct({

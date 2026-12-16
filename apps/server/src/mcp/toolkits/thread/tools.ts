@@ -71,7 +71,7 @@ const commandTool = {
 const ThreadGroupTool = Tool.make("t3_thread_group", {
   ...commandTool,
   description:
-    'Group or ungroup this or another thread. group needs group {id,name,icon?}. Same id groups across projects and machines. Reuse t3_thread_list groups exactly (id, name, icon) or use a new UUID, short topic and icon {kind:"lucide",name,color}: a fitting lucide.dev name and an unused color. A rename or icon change updates one thread; apply it to each member. For loose threads list allProjects and group only ungrouped ones. To switch groups, ungroup first.',
+    'Group or ungroup this or another thread; group needs group {id,name,icon?}. Same id groups across projects and machines. Reuse t3_thread_list groups exactly (id, name, icon) or use a new UUID, short topic and icon {kind:"lucide",name,color} with a fitting lucide.dev name and unused color. A rename or icon change updates one thread; apply it to each member. Loose threads: list allProjects, group only ungrouped ones. To switch groups, ungroup first.',
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -221,7 +221,7 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
 const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   ...commandTool,
   description:
-    "Run one scheduled task now. Needs a full-access or default caller. Returns its thread, or null if not started. Success means started, not finished.",
+    "Run one scheduled task now. Needs a full-access or default caller. Returns its thread, or null if not started; success means started, not finished.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     taskId: ScheduledTaskId,

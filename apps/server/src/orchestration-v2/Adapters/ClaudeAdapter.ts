@@ -2925,7 +2925,7 @@ To wait for a background command or Monitor, call \`t3_background_wait\` with \`
 const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
 ### Text the user must read mid-turn
 
-Text you write before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, a code block, or what a question you're about to ask refers to, send it with \`send_to_user\`. Put everything else in your final reply.
+Text you write before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends (a draft, a code block, or what a question you're about to ask refers to), send it with \`send_to_user\`. Put everything else in your final reply.
 `;
 
 // Claude reads a CLAUDE.md that names a missing browser CLI as the user asking for it, and installs it.
