@@ -49,7 +49,7 @@ const cases = {
     "returns a restarted request's answer from its continuation",
     "persists requester results with terminal events and delivers a retried response once",
   ],
-  "orchestration-v2/ThreadLaunchService": [
+  "orchestration-v2/ThreadLaunchService.fork": [
     "recovers the reserved Home reply with a denied timeline: before dispatch",
     "recovers the reserved Home reply with a denied timeline: after acceptance",
     "recovers the reserved Home reply with a denied timeline: legacy acceptance",
