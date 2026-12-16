@@ -23405,6 +23405,9 @@
       ]
     }
   ],
+  "1d39176684bf17b3": "Couldn't insert skill instructions. Choose a complete, readable local skill file.",
+  "215ec8bfe5df602c": "Still inserting skill instructions into this message.",
+  "3f03e263cdc77407": "Send again once they appear in the draft.",
   "b9b39721e70a6db8": [["count"], " of ", ["total"], " failing"],
   "292f0c123b5147a6": [["count"], " awaiting action"],
   "e5167b50ca0569d2": [["count"], " of ", ["total"], " running"],

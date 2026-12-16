@@ -3360,7 +3360,7 @@ export default function ChatView(props: ChatViewProps) {
         ) {
           return false;
         }
-        if (!event.repeat) void onInterruptStable();
+        if (!event.repeat && composerRef.current?.requestStop() !== true) void onInterruptStable();
       },
     },
     fallback: (command) => {

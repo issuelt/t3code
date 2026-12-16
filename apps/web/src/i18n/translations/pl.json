@@ -25398,6 +25398,9 @@
       ]
     }
   ],
+  "1d39176684bf17b3": "Nie udało się wstawić instrukcji umiejętności. Wybierz kompletny, czytelny lokalny plik umiejętności.",
+  "215ec8bfe5df602c": "Nadal trwa wstawianie instrukcji umiejętności do tej wiadomości.",
+  "3f03e263cdc77407": "Wyślij ponownie, gdy pojawią się w wersji roboczej.",
   "b9b39721e70a6db8": [["count"], " of ", ["total"], " failing"],
   "292f0c123b5147a6": [["count"], " awaiting action"],
   "e5167b50ca0569d2": [["count"], " of ", ["total"], " running"],

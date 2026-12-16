@@ -23716,6 +23716,9 @@
       ]
     }
   ],
+  "1d39176684bf17b3": "Não foi possível inserir as instruções da habilidade. Escolha um arquivo de habilidade local completo e legível.",
+  "215ec8bfe5df602c": "Ainda inserindo as instruções da habilidade nesta mensagem.",
+  "3f03e263cdc77407": "Envie novamente quando elas aparecerem no rascunho.",
   "b9b39721e70a6db8": [["count"], " of ", ["total"], " failing"],
   "292f0c123b5147a6": [["count"], " awaiting action"],
   "e5167b50ca0569d2": [["count"], " of ", ["total"], " running"],

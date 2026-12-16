@@ -23544,6 +23544,9 @@
       ]
     }
   ],
+  "1d39176684bf17b3": "Det gick inte att infoga färdighetens instruktioner. Välj en fullständig, läsbar lokal färdighetsfil.",
+  "215ec8bfe5df602c": "Infogar fortfarande färdighetens instruktioner i det här meddelandet.",
+  "3f03e263cdc77407": "Skicka igen när de visas i utkastet.",
   "b9b39721e70a6db8": [["count"], " of ", ["total"], " failing"],
   "292f0c123b5147a6": [["count"], " awaiting action"],
   "e5167b50ca0569d2": [["count"], " of ", ["total"], " running"],

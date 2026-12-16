@@ -213,6 +213,19 @@ describe("extractTerminalLinks", () => {
     ]);
   });
 
+  it.each([
+    ["app: main.c:12: main: Assertion `x > 0' failed.", "main.c:12"],
+    ["app: vec.cpp:40: int Vec::at(int): Assertion `i < size' failed.", "vec.cpp:40"],
+  ])("opens the source file of the failed assert %j at its line", (line, text) => {
+    expect(extractTerminalLinks(line)).toEqual([
+      { kind: "path", text, start: 5, end: 5 + text.length },
+    ]);
+  });
+
+  it("leaves a bare name before text that is not a failed assert unlinked", () => {
+    expect(extractTerminalLinks("see main.c:12: for details")).toEqual([]);
+  });
+
   it("opens the script of a GNU sed error at its line", () => {
     expect(extractTerminalLinks("sed: file fix.sed line 2: unterminated `s' command")).toEqual([
       { kind: "path", text: "fix.sed:2", start: 10, end: 17 },
@@ -325,6 +338,8 @@ describe("extractTerminalLinks", () => {
     "In notes.md line 4, the heading changed",
     "  on main.tf for details",
     "  depends on main.tf line 5, in resource",
+    "see main.c, line 10.",
+    "Assertion failed: file main.c, line 10 of 20",
   ])("leaves the bare name in %j unlinked", (line) => {
     expect(extractTerminalLinks(line)).toEqual([]);
   });
@@ -713,6 +728,8 @@ describe("extractTerminalLinks", () => {
       "42",
     ],
     ["Assertion failed: (x > 0), function main, file src/main.c, line 10.", "src/main.c", "10"],
+    ["Assertion failed: (x > 0), function main, file main.c, line 10.", "main.c", "10"],
+    ["Fatal error: Index out of range: file main.swift, line 7", "main.swift", "7"],
   ])("opens the path in the runtime error %j at the line after its comma", (line, path, row) => {
     const start = line.indexOf(path);
     expect(extractTerminalLinks(line)).toEqual([
