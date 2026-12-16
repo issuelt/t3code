@@ -2,7 +2,6 @@ import type { PullRequestCheck, ScopedThreadRef } from "@t3tools/contracts";
 import { msg, T, useMessages } from "gt-react";
 
 import { useOpenLink } from "~/browser/useOpenLink";
-import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 
 import { toastManager } from "../ui/toast";
@@ -27,7 +26,7 @@ export function PullRequestCheckList({
     if (url === null) return;
     void openLink(url).catch((error: unknown) => {
       console.error(error);
-      toastManager.add({ type: "error", title: m(msg("Unable to open check details")) });
+      toastManager.add({ type: "error", title: resolve(msg("Unable to open check details")) });
     });
   };
   const hasDetails = !dense && checks.some((check) => check.url !== null);

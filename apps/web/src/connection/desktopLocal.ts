@@ -26,34 +26,30 @@ export function desktopLocalBackendId(target: ConnectionTarget): string | null {
     : null;
 }
 
-export type DesktopSecondaryBootstrapsRead =
+export type DesktopBootstrapsRead =
   | {
       readonly _tag: "Success";
-      readonly bootstraps: ReadonlyArray<DesktopEnvironmentBootstrap>;
+      readonly primary: DesktopEnvironmentBootstrap | null;
+      readonly secondaries: ReadonlyArray<DesktopEnvironmentBootstrap>;
     }
   | {
       readonly _tag: "Failure";
       readonly cause: unknown;
     };
 
-export interface DesktopSecondaryBootstrapsReader {
-  readonly readResult: () => DesktopSecondaryBootstrapsRead;
-  readonly refresh: () => Promise<DesktopSecondaryBootstrapsRead>;
-  readonly readSnapshot: () => ReadonlyArray<DesktopEnvironmentBootstrap>;
-}
-
 /** Empty reads clear the snapshot; failed reads retain platform registrations. */
-export function createDesktopSecondaryBootstrapsReader(
+export function createDesktopBootstrapsReader(
   resolveBridge: () =>
     | Pick<DesktopBridge, "getLocalEnvironmentBootstraps" | "refreshLocalEnvironmentBootstraps">
     | undefined,
-): DesktopSecondaryBootstrapsReader {
+) {
   let snapshot: ReadonlyArray<DesktopEnvironmentBootstrap> = [];
 
   const updateSnapshot = (
-    entries: ReadonlyArray<DesktopEnvironmentBootstrap>,
-  ): DesktopSecondaryBootstrapsRead => {
-    const next = entries.filter((entry) => entry.id !== PRIMARY_LOCAL_ENVIRONMENT_ID);
+    bootstraps: ReadonlyArray<DesktopEnvironmentBootstrap>,
+  ): DesktopBootstrapsRead => {
+    const primary = bootstraps.find((entry) => entry.id === PRIMARY_LOCAL_ENVIRONMENT_ID) ?? null;
+    const next = bootstraps.filter((entry) => entry.id !== PRIMARY_LOCAL_ENVIRONMENT_ID);
     if (
       next.length !== snapshot.length ||
       next.some((entry, index) => {
@@ -71,17 +67,13 @@ export function createDesktopSecondaryBootstrapsReader(
     ) {
       snapshot = next;
     }
-    return { _tag: "Success", bootstraps: snapshot };
+    return { _tag: "Success", primary, secondaries: snapshot };
   };
 
-  const readResult = (): DesktopSecondaryBootstrapsRead => {
-    const bridge = resolveBridge();
-    if (bridge === undefined) {
-      if (snapshot.length > 0) snapshot = [];
-      return { _tag: "Success", bootstraps: snapshot };
-    }
+  const readResult = (): DesktopBootstrapsRead => {
     try {
-      return updateSnapshot(bridge.getLocalEnvironmentBootstraps());
+      const bridge = resolveBridge();
+      return updateSnapshot(bridge === undefined ? [] : bridge.getLocalEnvironmentBootstraps());
     } catch (cause) {
       return { _tag: "Failure", cause };
     }
@@ -89,7 +81,8 @@ export function createDesktopSecondaryBootstrapsReader(
 
   return {
     readResult,
-    refresh: async () => {
+    /** Reads over async IPC, so a busy main process never blocks the renderer's poll. */
+    refresh: async (): Promise<DesktopBootstrapsRead> => {
       const bridge = resolveBridge();
       if (bridge?.refreshLocalEnvironmentBootstraps === undefined) return readResult();
       try {
@@ -98,21 +91,15 @@ export function createDesktopSecondaryBootstrapsReader(
         return { _tag: "Failure", cause };
       }
     },
-    readSnapshot: () => {
-      const result = readResult();
-      return result._tag === "Success" ? result.bootstraps : snapshot;
+    readSecondarySnapshot: () => {
+      readResult();
+      return snapshot;
     },
   };
 }
 
-const desktopSecondaryBootstrapsReader = createDesktopSecondaryBootstrapsReader(
-  () => window.desktopBridge,
-);
-
-export function refreshDesktopSecondaryBootstraps(): Promise<DesktopSecondaryBootstrapsRead> {
-  return desktopSecondaryBootstrapsReader.refresh();
-}
-
-export function readDesktopSecondaryBootstraps(): ReadonlyArray<DesktopEnvironmentBootstrap> {
-  return desktopSecondaryBootstrapsReader.readSnapshot();
-}
+export const {
+  readResult: readDesktopBootstrapsResult,
+  refresh: refreshDesktopBootstraps,
+  readSecondarySnapshot: readDesktopSecondaryBootstraps,
+} = createDesktopBootstrapsReader(() => window.desktopBridge);

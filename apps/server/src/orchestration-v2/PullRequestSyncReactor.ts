@@ -3,7 +3,6 @@ import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2TurnItem,
   type PullRequestSummary,
-  PullRequestUnavailableError,
   type ThreadId,
   type ThreadPullRequestKey,
   type ThreadPullRequestLink,
@@ -316,7 +315,6 @@ export function changeRequestsCreatedBy(input: string, output: string) {
 }
 
 const isPullRequestProviderError = Schema.is(PullRequestProviderError);
-const isPullRequestUnavailableError = Schema.is(PullRequestUnavailableError);
 
 type SnapshotFields = Omit<ThreadPullRequestSnapshot, "syncedAt">;
 
@@ -482,11 +480,6 @@ function rateLimitRetryAt(cause: Cause.Cause<unknown>): number | undefined {
   return undefined;
 }
 
-function isProviderUnsupported(cause: Cause.Cause<unknown>): boolean {
-  const error = Cause.squash(cause);
-  return isPullRequestUnavailableError(error) && error.reason === "provider-unsupported";
-}
-
 function isUnsettled(thread: ProjectionStore.ProjectionThreadPullRequests): boolean {
   return thread.settledOverride !== "settled" && thread.settledAt === null;
 }
@@ -523,13 +516,10 @@ export const make = Effect.gen(function* () {
   const missing = new Set<string>();
   // Pause per project and host because credentials are project-specific; leave paused PRs due until reset.
   const pausedUntil = new Map<string, number>();
-  // Links whose host this server cannot browse; only sweeps wait, a requested refresh reads through.
-  const unsupportedUntil = new Map<string, number>();
 
   const isDue = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): boolean => {
     if ((failedReads.get(key)?.retryAtMs ?? 0) > nowMs) return false;
     if (requested.has(key)) return true;
-    if ((unsupportedUntil.get(key) ?? 0) > nowMs) return false;
     const active = entries.filter((entry) => isUnsettled(entry.thread));
     if (active.length === 0) return false;
     const last = lastSyncedAt.get(key);
@@ -591,7 +581,6 @@ export const make = Effect.gen(function* () {
     for (const key of failedReads.keys()) if (!groups.has(key)) failedReads.delete(key);
     for (const key of missing) if (!groups.has(key)) missing.delete(key);
     for (const key of requested.keys()) if (!groups.has(key)) requested.delete(key);
-    for (const key of unsupportedUntil.keys()) if (!groups.has(key)) unsupportedUntil.delete(key);
 
     const linkedThisSweep = new Set<string>();
     // Fresh stack reads by group, so a member flagged by a sibling is compared against what the
@@ -782,7 +771,6 @@ export const make = Effect.gen(function* () {
     const skips = new Map<string, { count: number; readonly key: string }>();
     const readGroup = (key: string, entries: ReadonlyArray<LinkEntry>, pauseKey: string) =>
       syncGroup(key, entries).pipe(
-        Effect.tap(() => Effect.sync(() => unsupportedUntil.delete(key))),
         Effect.catchCause((cause) => {
           if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
           const retryAt = rateLimitRetryAt(cause);
@@ -795,11 +783,6 @@ export const make = Effect.gen(function* () {
                 ? FAILED_READ_BACKOFF_MS
                 : Math.min(previous.backoffMs * 2, SLOW_SYNC_INTERVAL_MS);
             failedReads.set(key, { retryAtMs: nowMs + backoffMs, backoffMs });
-          }
-          if (isProviderUnsupported(cause)) {
-            unsupportedUntil.set(key, nowMs + SLOW_SYNC_INTERVAL_MS);
-            // The refresh was answered; keeping it would bypass the pause on every sweep.
-            requested.delete(key);
           }
           const reason = skipReason(cause);
           const skip = skips.get(reason);
@@ -829,10 +812,7 @@ export const make = Effect.gen(function* () {
           isDue(key, entries, nowMs)
             ? Clock.currentTimeMillis.pipe(
                 Effect.flatMap((startedAtMs) =>
-                  isPaused(pauseKey, startedAtMs) ||
-                  (!requested.has(key) && (unsupportedUntil.get(key) ?? 0) > startedAtMs)
-                    ? Effect.void
-                    : readGroup(key, entries, pauseKey),
+                  isPaused(pauseKey, startedAtMs) ? Effect.void : readGroup(key, entries, pauseKey),
                 ),
               )
             : Effect.void,

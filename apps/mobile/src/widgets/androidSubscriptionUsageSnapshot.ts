@@ -1,4 +1,4 @@
-import { msg } from "gt-react-native";
+import { mSource as m, msg } from "gt-react-native";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   collectLimitAccounts,
@@ -9,7 +9,6 @@ import {
   type LimitAccount,
 } from "@t3tools/shared/usageLimits";
 
-import { m } from "../i18n/messages";
 import type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
 import type { AndroidSubscriptionUsageSnapshot } from "./subscriptionUsageTypes";
 import type {

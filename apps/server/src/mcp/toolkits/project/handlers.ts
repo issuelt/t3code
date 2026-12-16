@@ -2,6 +2,7 @@ import {
   CommandId,
   type EnvironmentId,
   HOME_LAUNCHED_THREAD_ID_PREFIX,
+  GitRefName,
   linkOriginIsFenced,
   MessageId,
   type ModelSelection,
@@ -380,6 +381,13 @@ const launchesThread = McpToolAccess.startsThreads(
           message:
             "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
         });
+      // The tool decodes an omitted baseRef as undefined; the launch contract wants the key absent.
+      const homeWorkspaceStrategy = (() => {
+        const strategy = input.workspaceStrategy;
+        if (strategy?.type !== "worktree") return strategy;
+        const { baseRef, ...rest } = strategy;
+        return baseRef === undefined ? rest : { ...rest, baseRef };
+      })();
       // Checked before the watch is saved, so a refused launch leaves no watch.
       if (isHome && input.projectId !== undefined)
         yield* refuseHomeFolder(
@@ -387,7 +395,7 @@ const launchesThread = McpToolAccess.startsThreads(
             projects: yield* Project.ProjectService,
             workspace: yield* HomeWorkspace.HomeWorkspace,
           },
-          { projectId: input.projectId, workspaceStrategy: input.workspaceStrategy },
+          { projectId: input.projectId, workspaceStrategy: homeWorkspaceStrategy },
         );
       if (isHome && attachments.length === 0) {
         // Provider instances differ per machine, so Home on another machine leaves the model
@@ -404,9 +412,9 @@ const launchesThread = McpToolAccess.startsThreads(
           ...(modelSelection === undefined ? {} : { modelSelection }),
           runtimeMode,
           interactionMode,
-          ...(input.workspaceStrategy === undefined
+          ...(homeWorkspaceStrategy === undefined
             ? {}
-            : { workspaceStrategy: input.workspaceStrategy }),
+            : { workspaceStrategy: homeWorkspaceStrategy }),
           ...(input.message === undefined ? {} : { message: input.message }),
           ...(linkOrigin === undefined ? {} : { linkOrigin }),
         });
@@ -458,16 +466,55 @@ const launchesThread = McpToolAccess.startsThreads(
                 }),
               ),
             );
-      const workspaceStrategy =
-        project !== undefined && input.workspaceStrategy?.type === "existing_worktree"
-          ? {
-              ...input.workspaceStrategy,
-              worktreePath: yield* projectWorktreePath(
-                project.workspaceRoot,
-                input.workspaceStrategy.worktreePath,
-              ),
-            }
-          : input.workspaceStrategy;
+      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+      if (project !== undefined && input.workspaceStrategy?.type === "existing_worktree") {
+        workspaceStrategy = {
+          ...input.workspaceStrategy,
+          worktreePath: yield* projectWorktreePath(
+            project.workspaceRoot,
+            input.workspaceStrategy.worktreePath,
+          ),
+        };
+      } else if (input.workspaceStrategy?.type === "worktree") {
+        if (input.workspaceStrategy.baseRef !== undefined) {
+          workspaceStrategy = {
+            ...input.workspaceStrategy,
+            baseRef: input.workspaceStrategy.baseRef,
+          };
+        } else if (replaying) {
+          workspaceStrategy = {
+            ...input.workspaceStrategy,
+            baseRef: GitRefName.make("HEAD"),
+          };
+        } else if (project !== undefined) {
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const remoteDefault = yield* git.resolvePrimaryRemoteName(project.workspaceRoot).pipe(
+            Effect.flatMap((remoteName) =>
+              git
+                .resolveDefaultBranchName(project.workspaceRoot, remoteName)
+                .pipe(
+                  Effect.map((branch) =>
+                    branch === null ? null : GitRefName.make(`${remoteName}/${branch}`),
+                  ),
+                ),
+            ),
+            Effect.orElseSucceed(() => null),
+          );
+          let baseRef: typeof GitRefName.Type;
+          if (remoteDefault !== null) {
+            baseRef = remoteDefault;
+          } else {
+            const fallback = yield* defaultWorktreeStrategy(project.workspaceRoot);
+            baseRef = fallback?.type === "worktree" ? fallback.baseRef : GitRefName.make("HEAD");
+          }
+          workspaceStrategy = {
+            ...input.workspaceStrategy,
+            baseRef,
+          };
+        }
+      } else {
+        workspaceStrategy = input.workspaceStrategy;
+      }
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
         const requestedSelection = input.modelSelection;

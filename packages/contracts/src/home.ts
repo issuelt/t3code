@@ -3,7 +3,6 @@
  * Calls targeting another environment go over that environment's peer link,
  * which answers Home's full-access link as Home. See docs/internals/home.md.
  */
-import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
@@ -39,7 +38,7 @@ import {
   OrchestrationV2DispatchCommandResult,
   OrchestrationV2LinkOrigin,
   OrchestrationV2RunStatus,
-  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  OrchestrationV2ThreadLaunchInput,
   HomeJob,
   OrchestrationV2UserInputQuestion,
 } from "./orchestrationV2.ts";
@@ -60,31 +59,8 @@ import {
 } from "./providerPolicy.ts";
 
 /** Why Home watches a thread. Threads Home launched also stop notifying the user. */
-export const HomeWatchReason = Schema.Literals(["launched", "requested"]);
-export type HomeWatchReason = typeof HomeWatchReason.Type;
-
-export const HomeWatch = Schema.Struct({
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  reason: HomeWatchReason,
-});
-export type HomeWatch = typeof HomeWatch.Type;
-
-/**
- * Home's state on the hub. It lives in server settings so every client sees
- * it with the settings it already streams, but clients cannot patch it: only
- * the Home RPCs and Home's own tools change it.
- */
-export const HomeSettings = Schema.Struct({
-  /** The current Home thread. Null when Home is off. */
-  threadId: Schema.NullOr(ThreadId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
-  /** Wake Home for every thread in the fleet, not only watched ones. */
-  watchAll: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  watches: Schema.Array(HomeWatch).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
-});
-export type HomeSettings = typeof HomeSettings.Type;
-
-export const DEFAULT_HOME_SETTINGS: HomeSettings = { threadId: null, watchAll: false, watches: [] };
+// Kept apart so settings.ts can read Home's state without importing the MCP contracts.
+export { DEFAULT_HOME_SETTINGS, HomeSettings, HomeWatch, HomeWatchReason } from "./homeSettings.ts";
 
 /**
  * Every Home thread's id starts with this, the current one and any a fresh
@@ -221,7 +197,7 @@ export const FleetThreadLaunchInput = Schema.Struct({
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
   workspaceStrategy: Schema.optional(
-    OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
+    OrchestrationV2ThreadLaunchInput.fields.workspaceStrategy.annotate({
       description:
         "Choose where this thread runs before starting its agent: worktree creates and binds a new checkout from baseRef; existing_worktree binds worktreePath; root uses the project checkout. Omitted means root, not the caller's worktree. For a PR stack use the parent branch as baseRef and startFromOrigin:false. Uncommitted changes are not copied.",
     }),

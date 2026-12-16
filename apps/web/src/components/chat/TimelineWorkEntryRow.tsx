@@ -9,10 +9,8 @@ import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import { findRevealRef } from "./markdownFindContext";
 import {
-  getQuestionAnswerPreview,
-  getQuestionAnswerText,
+  getQuestionAnswerHistory,
   getQuestionTextPreview,
-  hasQuestionAnswer,
   userInputRequestQuestions,
 } from "@t3tools/client-runtime/work-log/user-input";
 import {
@@ -77,7 +75,6 @@ import {
   useQuietThreadShell,
   useQuietThreadShellById,
   useThreadProjection,
-  useThreadShell,
 } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -89,6 +86,7 @@ import { useLinkedEnvironments } from "../../state/peerLinks";
 import { useEnvironmentQuerySelector } from "../../state/query";
 import { useTurnItemDetail } from "../../state/queries";
 import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
 import type { MessageResolver } from "~/i18n/messages";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, TurnItemDetailStatus, V2ItemInspector } from "./V2ItemInspector";
@@ -135,7 +133,7 @@ export function useThreadReadTarget(
     (environment) => environment?.connection.phase ?? null,
   );
   const connected = connectionPhase === "connected";
-  const shell = useThreadShell(canNavigate ? ref : null);
+  const shell = useQuietThreadShell(canNavigate ? ref : null);
   const titles = useEnvironmentQuerySelector(
     canNavigate && ref && shell === null && (!remote || connected)
       ? orchestrationEnvironment.threadTitles({
@@ -226,15 +224,21 @@ export function ThreadReadLabel({
     linked && label.checkLinkedRoute ? label.sourceEnvironmentId : null,
     linked && label.checkLinkedRoute ? label.environmentId : undefined,
   );
+  const dir = textDirection(label.title);
   const linkProps = {
     className:
       "min-w-0 truncate rounded-sm text-foreground underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring",
     onClick: stopRowToggle,
     onKeyDown: stopRowToggle,
+    dir,
     children: label.title,
   };
   const title = !linked ? (
-    <span className="min-w-0 truncate">{label.title}</span>
+    // Not `truncate`: the live row's `background-clip: text` shine paints a right-to-left
+    // scroll container's text at the wrong offset, so this clips without scrolling.
+    <span className="min-w-0 overflow-clip text-ellipsis whitespace-nowrap" dir={dir}>
+      {label.title}
+    </span>
   ) : label.useLinkedRoute || links.has(label.environmentId) ? (
     <Link
       {...linkProps}
@@ -672,12 +676,15 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     groupView?.state.expandedEntries ?? ctx.workGroupViewState.expandedEntries;
   const [expanded, setExpanded] = useState(() => expandedEntries.has(workEntry.id));
   const syncLayout = useSyncLayout();
+  const labelRef = useRef<HTMLSpanElement>(null);
+  const [labelCutOff, setLabelCutOff] = useState(false);
   const toggleExpanded = () => {
     const next = !expanded;
     if (groupView) groupView.onToggleEntry();
     else if (groupAnchorKey !== undefined) ctx.onToggleWorkEntry(groupAnchorKey);
     if (next) expandedEntries.add(workEntry.id);
     else expandedEntries.delete(workEntry.id);
+    if (!next && workEntry.projectedItem?.item.type === "file_change") setLabelCutOff(false);
     setExpanded(next);
     syncLayout();
   };
@@ -693,17 +700,19 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       : questionHeading || (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot, m));
   const item = workEntry.projectedItem?.item;
   const labelOnly = item !== undefined && inspectorRepeatsLabel(item, previewText);
-  const labelRef = useRef<HTMLSpanElement>(null);
-  const [labelCutOff, setLabelCutOff] = useState(false);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- only layout knows whether the collapsed label fits
+  // An opened edit row wraps a cut-off file name, since its panel no longer repeats the path.
+  const opensFileName = expanded && item?.type === "file_change";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- only layout knows whether the label fits on one line
   useLayoutEffect(() => {
     const label = labelRef.current;
-    if (!label || !labelOnly || expanded || !previewText) return;
+    const measures = labelOnly ? !expanded : opensFileName && !labelCutOff;
+    if (!label || !measures || !previewText) return;
     const measure = () => setLabelCutOff(label.scrollWidth > label.clientWidth);
     measure();
     return observeResize(label, measure);
-  }, [labelOnly, expanded, previewText]);
-  const wrapLabel = expanded && labelOnly;
+  }, [labelOnly, expanded, opensFileName, labelCutOff, previewText]);
+  const wrapLabel = expanded && (labelOnly || (opensFileName && labelCutOff));
+  const selectableLabel = wrapLabel || opensFileName;
   const pendingApproval =
     item?.type === "approval_request" ? ctx.pendingApprovals.get(item.requestId) : undefined;
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
@@ -757,7 +766,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         }
         label={
           <span
-            className={cn("text-sm font-medium", warning ? "text-warning" : "text-destructive")}
+            className={cn(
+              "text-sm font-medium",
+              warning ? "text-warning-foreground" : "text-destructive-foreground",
+            )}
           >
             {label}
           </span>
@@ -771,12 +783,12 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         }
       >
         {!warning ? (
-          <p className="ms-7 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
+          <p className="ms-7.5 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
             {item.failure.message}
           </p>
         ) : null}
         {verificationUrl !== undefined ? (
-          <div className="ms-7 pb-1">
+          <div className="ms-7.5 pb-1">
             <Button
               size="xs"
               variant="outline"
@@ -788,7 +800,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           </div>
         ) : null}
         {retryRunId !== null && onRetryWorkspacePreparation ? (
-          <div className="ms-7 pb-1">
+          <div className="ms-7.5 pb-1">
             <Button
               type="button"
               size="xs"
@@ -812,18 +824,20 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     showFailedIndicator &&
     (workEntrySignalsSevereFailure(workEntry) || !workLogEntryIsToolLike(workEntry));
   const entryIconName =
-    showWarningIndicator || showDestructiveRowStyle ? "circle-alert" : workEntryIconName(workEntry);
+    showWarningIndicator || showDestructiveRowStyle
+      ? "circle-alert"
+      : workEntryIconName(workEntry, m);
   const entryToolIcon =
     showWarningIndicator || showDestructiveRowStyle
       ? undefined
       : (workEntry.toolIcon ?? workEntry.toolSource?.icon ?? serverIcon);
-  const answerPreview =
-    workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
-      ? getQuestionAnswerPreview(
-          workEntry.questionAnswer,
-          userInputRequestQuestions(workEntry.structuredPayload),
-        )
-      : null;
+  const answerPreview = workEntry.questionAnswer
+    ? getQuestionAnswerHistory(
+        workEntry.questionAnswer,
+        userInputRequestQuestions(workEntry.structuredPayload),
+        m,
+      ).preview
+    : null;
   const viewedImagePath = workEntryViewedImagePath(workEntry);
   const payload = workEntry.structuredPayload;
   const mcpSignIn =
@@ -916,9 +930,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             : iconConfig.className,
   );
   const headingClass = showWarningIndicator
-    ? "font-medium text-warning"
+    ? "font-medium text-warning-foreground"
     : showDestructiveRowStyle
-      ? "font-medium text-destructive"
+      ? "font-medium text-destructive-foreground"
       : workLogEntryIsToolLike(workEntry)
         ? "text-secondary-label"
         : "text-foreground/80";
@@ -949,7 +963,25 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       data-work-entry-id={workEntry.id}
       data-v2-item-type={workEntry.projectedItem?.item.type}
       data-v2-item-visibility={workEntry.projectedItem?.visibility}
-      onClick={canExpandProjectedItem ? toggleExpanded : undefined}
+      onClick={
+        canExpandProjectedItem
+          ? (event) => {
+              const selection = selectableLabel
+                ? event.currentTarget.ownerDocument.defaultView?.getSelection()
+                : null;
+              if (
+                selection &&
+                !selection.isCollapsed &&
+                labelRef.current?.contains(selection.anchorNode) &&
+                selection.containsNode(event.target as Node, true)
+              ) {
+                event.stopPropagation();
+                return;
+              }
+              toggleExpanded();
+            }
+          : undefined
+      }
       toggle={rowToggleProps}
       wrapLabel={wrapLabel}
       icon={
@@ -971,23 +1003,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           <p className="flex min-w-0 w-full items-baseline gap-1.5 text-sm leading-relaxed">
             <span
               ref={labelRef}
-              onClick={
-                wrapLabel
-                  ? (event) => {
-                      const selection = window.getSelection();
-                      if (
-                        selection &&
-                        !selection.isCollapsed &&
-                        event.currentTarget.contains(selection.anchorNode)
-                      ) {
-                        event.stopPropagation();
-                      }
-                    }
-                  : undefined
-              }
               className={cn(
                 answerPreview || mcpSignIn ? "min-w-0" : "min-w-0 flex-1",
-                wrapLabel ? "whitespace-pre-wrap select-text! wrap-anywhere" : "truncate",
+                wrapLabel ? "whitespace-pre-wrap wrap-anywhere" : "truncate",
+                selectableLabel && "select-text!",
                 headingClass,
               )}
             >
@@ -1013,11 +1032,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               <span
                 className={cn(
                   "min-w-0 truncate",
-                  !expanded &&
-                    workEntry.questionAnswer &&
-                    hasQuestionAnswer(workEntry.questionAnswer)
-                    ? "text-foreground"
-                    : "text-muted-foreground",
+                  expanded ? "text-muted-foreground" : "text-foreground",
                 )}
               >
                 {answerPreview}
@@ -1125,6 +1140,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               onOpenToolDiff={ctx.onOpenToolDiff}
               onImageExpand={expandImage}
               source={ctx.turnItemSource}
+              rowLabel={previewText}
             />
           ) : showsPlainToolOutput && workEntry.projectedItem ? (
             <FetchedToolOutput
@@ -1155,6 +1171,7 @@ function QuestionAnswerHistory({
   questions: ReturnType<typeof userInputRequestQuestions>;
 }) {
   const { activeThreadEnvironmentId } = use(TimelineRowCtx);
+  const { entries } = getQuestionAnswerHistory(answer, questions, useMessages());
   const attachments = Object.values(answer.attachmentsByQuestionId).flat();
   const resources = attachments.map((attachment) => ({
     _tag: "attachment" as const,
@@ -1162,30 +1179,20 @@ function QuestionAnswerHistory({
   }));
   const urls = useAssetUrls(activeThreadEnvironmentId, resources);
   return (
-    <div className="ms-7 mt-2 space-y-2" onClick={stopRowToggle}>
-      {[
-        ...new Set([
-          ...Object.keys(answer.questionTextById ?? {}),
-          ...Object.keys(answer.answers),
-          ...Object.keys(answer.attachmentsByQuestionId),
-        ]),
-      ].map((questionId) => {
-        const answerText = getQuestionAnswerText(
-          answer.answers[questionId],
-          questions?.find((question) => question.id === questionId),
-        );
+    <div className="ms-7.5 mt-2 space-y-2" onClick={stopRowToggle}>
+      {entries.map((entry) => {
         return (
-          <div key={questionId} className="space-y-1">
-            {answer.questionTextById?.[questionId] ? (
+          <div key={entry.id} className="space-y-1">
+            {answer.questionTextById?.[entry.id] ? (
               <p className="whitespace-pre-wrap text-sm text-muted-foreground">
-                {answer.questionTextById[questionId]}
+                {answer.questionTextById[entry.id]}
               </p>
             ) : null}
-            {answerText ? (
-              <p className="ms-3 whitespace-pre-wrap text-sm text-muted-foreground">{answerText}</p>
+            {entry.text ? (
+              <p className="ms-3 whitespace-pre-wrap text-sm text-muted-foreground">{entry.text}</p>
             ) : null}
             <div className="flex flex-wrap gap-2">
-              {(answer.attachmentsByQuestionId[questionId] ?? []).map((attachment) => {
+              {entry.attachments.map((attachment) => {
                 const url = urls[attachments.indexOf(attachment)];
                 return (
                   <a

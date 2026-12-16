@@ -38,7 +38,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    "Pin, snooze (needs `snoozedUntil`), settle, archive or mark unread. Defaults to this thread. Settling this thread takes effect at turn end unless the turn fails or a message is queued. Home can organize across environments.",
+    "Pin, snooze (omit `snoozedUntil` to never wake), settle, archive or mark unread. Defaults to this thread. Settling this thread takes effect at turn end unless the turn fails or a message is queued. Home can organize across environments.",
   parameters: FleetThreadOrganizeInput,
   success: Schema.Union([
     OrchestrationV2DispatchCommandResult,
@@ -71,7 +71,7 @@ const commandTool = {
 const ThreadGroupTool = Tool.make("t3_thread_group", {
   ...commandTool,
   description:
-    "Group or ungroup this or another thread. group needs group {id,name}. Same id groups across projects and machines. Reuse t3_thread_list groups or use a new UUID and short topic. For loose threads list allProjects and group only ungrouped ones. To switch groups, ungroup first.",
+    'Group or ungroup this or another thread. group needs group {id,name,icon?}. Same id groups across projects and machines. Reuse t3_thread_list groups exactly (id, name, icon) or use a new UUID, short topic and icon {kind:"lucide",name,color}: a fitting lucide.dev name and an unused color. A rename or icon change updates one thread; apply it to each member. For loose threads list allProjects and group only ungrouped ones. To switch groups, ungroup first.',
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -231,6 +231,7 @@ const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
     threadId: ScheduledTask.fields.threadId,
     link: Schema.optional(Schema.String),
     lastRunStatus: ScheduledTask.fields.lastRunStatus,
+    lastRunQueued: ScheduledTask.fields.lastRunQueued,
     lastRunError: ScheduledTask.fields.lastRunError,
     runCount: NonNegativeInt,
     nextRunAt: ScheduledTask.fields.nextRunAt,

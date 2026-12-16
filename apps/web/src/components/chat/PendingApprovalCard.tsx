@@ -39,6 +39,7 @@ export function PendingApprovalCard({
       actions={
         <>
           <ComposerPendingApprovalActions
+            environmentId={thread.environmentId}
             requestId={approval.requestId}
             isResponding={responding}
             canRespond={approval.responseCapability === "live"}

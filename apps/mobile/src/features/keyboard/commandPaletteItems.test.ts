@@ -1,4 +1,4 @@
-import { m } from "../../i18n/messages";
+import { mSource as m } from "gt-react-native";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -88,7 +88,7 @@ describe("commandPaletteEntityItems", () => {
 
     expect(projectItems.map((item) => item.title)).toEqual(["App"]);
     expect(activeProject).toBeNull();
-    expect(threadItems[0]?.detail).toBe("Home · mac");
+    expect(threadItems[0]?.detail).toBe("\u2068Home\u2069 · \u2068mac\u2069");
     expect(filterCommandPaletteItems(threadItems, "Home", [], NOW).map((item) => item.key)).toEqual(
       [threadItems[0]?.key],
     );

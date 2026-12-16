@@ -26,12 +26,12 @@ import {
 import { useQuietThreadShell } from "../../state/entities";
 import { useUiStateStore } from "../../uiStateStore";
 import { cn } from "../../lib/utils";
-import { resolveThreadLastVisitedAt, type SidebarV2TopStatusKind } from "../Sidebar.logic";
-import { SIDEBAR_TOP_STATUS, sidebarTopStatusKind } from "./sidebarTopStatus";
+import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
+import { SIDEBAR_TOP_STATUS, sidebarTopStatusKind, type TopStatusKind } from "./sidebarTopStatus";
 import { SidebarTopRow } from "./SidebarTopRow";
 
 // Home keeps its brighter tones, and Waiting shows no icon: it is calm background presence.
-const HOME_STATUS_TONE: Partial<Record<SidebarV2TopStatusKind, string>> = {
+const HOME_STATUS_TONE: Partial<Record<TopStatusKind, string>> = {
   working: "text-info",
   limited: "text-warning",
   failed: "text-error",
