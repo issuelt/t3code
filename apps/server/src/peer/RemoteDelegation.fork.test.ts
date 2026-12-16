@@ -30,6 +30,7 @@ import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
@@ -1039,6 +1040,54 @@ const seedParent = (
     });
   });
 
+const delegateToBox = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>) =>
+  laptopEnv
+    .call("delegate_task", {
+      task: "Run the full suite on the box.",
+      target: {
+        environmentId: box.environmentId,
+        providerInstanceId: instanceId,
+        model: "gpt-5.4",
+      },
+      mode: "async",
+      clientRequestId: "suite-on-box",
+    })
+    .pipe(
+      Effect.map((result) => {
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        return result.structuredContent as {
+          taskId: NodeId;
+          status: string;
+          childThreadId: null;
+          remoteChild: { environmentId: string; threadId: ThreadId; label: string };
+          link?: string;
+        };
+      }),
+    );
+
+/** Waits until the task here has the result its thread there ended with. */
+const taskResult = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, taskId: NodeId) =>
+  laptopEnv.orchestrator
+    .streamStoredEventsFrom({
+      threadId: parentThreadId,
+      afterSequence: 0,
+      eventType: "subagent.updated",
+    })
+    .pipe(
+      Stream.filter(
+        (stored) =>
+          stored.event.type === "subagent.updated" &&
+          stored.event.payload.id === taskId &&
+          stored.event.payload.result !== null,
+      ),
+      Stream.runHead,
+      Effect.map((stored) =>
+        Option.isSome(stored) && stored.value.event.type === "subagent.updated"
+          ? stored.value.event.payload
+          : undefined,
+      ),
+    );
+
 it.effect("sends the work files before launching there, and launches nothing when they fail", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1117,6 +1166,83 @@ it.effect("refuses to transfer work files to a task on this machine", () =>
       });
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.content)).toContain("needs target.environmentId");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+/** A finished task there, then one follow-up that starts its run and, unless told not to, one queued behind it. */
+const followUpsBehindEachOther = Effect.fnUntraced(function* (
+  queueBehind = true,
+  realRuns = false,
+) {
+  const thread = yield* makeBoxThread;
+  const b = yield* serveBox(thread);
+  const offers = yield* SubscriptionRef.make<
+    ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+  >([]);
+  const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+  const a = yield* makeLaptop(database, offers);
+  yield* a.remote.start();
+  yield* linkTo(a.links, b, "full-access");
+  yield* seedParent(a);
+  const delegated = yield* delegateToBox(a);
+  yield* Ref.set(thread.reply, "All green.");
+  yield* Ref.set(thread.status, "completed");
+  yield* Deferred.succeed(thread.finished, undefined);
+  yield* taskResult(a, delegated.taskId);
+  const remoteThreadId = delegated.remoteChild.threadId;
+  if (realRuns) {
+    yield* a.orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("command:create:box-follow-ups"),
+      createdBy: "user",
+      creationSource: "web",
+      threadId: remoteThreadId,
+      projectId: boxProject,
+      title: "Suite on the box",
+      modelSelection: { ...modelSelection, options: [{ id: "reasoningEffort", value: "high" }] },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    yield* Ref.set(thread.real, a.threads);
+  }
+  const send = (message: string, mode?: "queue") =>
+    a
+      .call("t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId: remoteThreadId,
+        message,
+        ...(mode === undefined ? {} : { mode }),
+      })
+      .pipe(
+        Effect.map((sent) => {
+          expect(sent.isError, JSON.stringify(sent.structuredContent)).toBe(false);
+          expect.soft(sent.structuredContent).not.toHaveProperty("modelSelection");
+          expect.soft(JSON.stringify(sent.content)).not.toContain("modelSelection");
+          return (sent.structuredContent as { taskId: NodeId }).taskId;
+        }),
+      );
+  const started = yield* send("Now run the slow suite too.");
+  const queued = queueBehind ? yield* send("Then the e2e suite.", "queue") : undefined;
+  return { thread, a, b, started, queued, remoteThreadId, send };
+});
+
+it.effect("stores and reports the peer run options for started and queued follow-ups", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, started, queued } = yield* followUpsBehindEachOther(true, true);
+      const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
+      const options = [{ id: "reasoningEffort", value: "high" }];
+      for (const taskId of [started, queued]) {
+        const status = yield* a.call("task_status", { taskId });
+        expect.soft(status.structuredContent).toMatchObject({ taskId, options });
+        expect.soft(tasks.find((task) => task.id === taskId)?.modelSelection).toEqual({
+          ...modelSelection,
+          options,
+        });
+      }
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
