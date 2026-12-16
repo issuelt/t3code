@@ -19,7 +19,7 @@ import {
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
-import { useQuietThreadShell, useQuietThreadShellById } from "../../state/entities";
+import { useQuietThreadShellSelector } from "../../state/entities";
 import { useEnvironment, useEnvironmentMachines } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { useEnvironmentQuery } from "../../state/query";
@@ -112,6 +112,9 @@ const MEDIA_EDGE_CLASS_NAME =
 
 // A scroller's own border-radius does not clip its classic scrollbar; an ancestor's clip does.
 const FOLDED_BODY_CLIP_CLASS_NAME = "overflow-hidden rounded-b-2xl";
+
+const selectShellTitle = (shell: { readonly title: string } | null) =>
+  shell === null ? null : shell.title.trim();
 
 const BUBBLE_CHIP_CLASS_NAME =
   "[&_[data-slot=context-chip]]:[--context-chip-message-ink:var(--context-chip-message)]";
@@ -629,18 +632,19 @@ function UserTimelineRow({
   const folded = userMessage.attribution === "agent";
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
-  const localSenderShell = useQuietThreadShell(folded ? senderRef : null);
+  const localSenderTitle = useQuietThreadShellSelector(folded ? senderRef : null, selectShellTitle);
   // A result returned from another machine names a thread this environment doesn't have.
-  const remoteSenderShell = useQuietThreadShellById(
+  const remoteSenderTitle = useQuietThreadShellSelector(
     folded &&
       row.message.linkedSender === undefined &&
       row.message.senderThreadId !== undefined &&
-      localSenderShell === null
+      localSenderTitle === null
       ? row.message.senderThreadId
       : null,
+    selectShellTitle,
   );
-  const senderShell = localSenderShell ?? remoteSenderShell;
-  const senderTitle = senderShell?.title.trim() || row.message.linkedSender?.title.trim();
+  const senderTitle =
+    (localSenderTitle ?? remoteSenderTitle) || row.message.linkedSender?.title.trim();
   const senderLabel =
     senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
   // Only an environment this client is connected to can open the sender's thread there.

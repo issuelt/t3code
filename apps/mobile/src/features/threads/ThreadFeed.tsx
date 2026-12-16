@@ -370,8 +370,7 @@ import {
   resolveThreadLink,
   useEnvironmentPreviewTunnelOff,
   useLiveThreadLinkLabels,
-  useQuietThreadShell,
-  useQuietThreadShellById,
+  useQuietThreadShellSelector,
   useThreadChipIcons,
 } from "../../state/entities";
 import { useEnvironmentPresentation } from "../../state/presentation";
@@ -1793,6 +1792,9 @@ function useMarkdownStyles(): MarkdownStyleSets {
   };
 }
 
+const selectShellTitle = (shell: { readonly title: string } | null) =>
+  shell === null ? null : shell.title.trim();
+
 /** Messages from other agents fold to one line so the user's own messages stay easy to find. */
 function AgentMessageFoldHeader(props: {
   readonly environmentId: EnvironmentId;
@@ -1808,17 +1810,19 @@ function AgentMessageFoldHeader(props: {
   readonly onToggle: () => void;
   readonly iconSubtleColor: ColorValue;
 }) {
-  const localSenderShell = useQuietThreadShell(
+  const localSenderTitle = useQuietThreadShellSelector(
     props.senderThreadId ? scopeThreadRef(props.environmentId, props.senderThreadId) : null,
+    selectShellTitle,
   );
   const gt = useGT();
   const resolveMessage = useMessages();
   // A result returned from another machine names a thread this environment doesn't have.
-  const remoteSenderShell = useQuietThreadShellById(
-    props.senderThreadId && localSenderShell === null ? props.senderThreadId : null,
+  const remoteSenderTitle = useQuietThreadShellSelector(
+    props.senderThreadId && localSenderTitle === null ? props.senderThreadId : null,
+    selectShellTitle,
   );
   const label =
-    (localSenderShell ?? remoteSenderShell)?.title.trim() ||
+    (localSenderTitle ?? remoteSenderTitle) ||
     props.senderTitle?.trim() ||
     resolveMessage(props.fallbackLabel);
   return (

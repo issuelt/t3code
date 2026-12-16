@@ -187,11 +187,15 @@ export function useQuietThreadShellById(threadId: string | null): EnvironmentThr
 
 /** One field of the quiet shell; re-renders only when the selected value changes. */
 export function useQuietThreadShellSelector<A>(
-  ref: ScopedThreadRef | null,
+  ref: ScopedThreadRef | string | null,
   select: (shell: EnvironmentThreadShell | null) => A,
 ): A {
   return useAtomValue(
-    ref === null ? EMPTY_THREAD_SHELL_ATOM : environmentThreadShells.quietThreadShellAtom(ref),
+    ref === null
+      ? EMPTY_THREAD_SHELL_ATOM
+      : typeof ref === "string"
+        ? environmentThreadShells.quietThreadShellByIdAtom(ref)
+        : environmentThreadShells.quietThreadShellAtom(ref),
     select,
   );
 }

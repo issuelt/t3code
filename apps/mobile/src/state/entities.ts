@@ -253,12 +253,18 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
   );
 }
 
-/** The quiet shell of a thread in any connected environment, found by its id alone. */
-export function useQuietThreadShellById(threadId: string | null): EnvironmentThreadShell | null {
+/** One field of the quiet shell; re-renders only when the selected value changes. */
+export function useQuietThreadShellSelector<A>(
+  ref: ScopedThreadRef | string | null,
+  select: (shell: EnvironmentThreadShell | null) => A,
+): A {
   return useAtomValue(
-    threadId === null
+    ref === null
       ? EMPTY_THREAD_SHELL_ATOM
-      : environmentThreadShells.quietThreadShellByIdAtom(threadId),
+      : typeof ref === "string"
+        ? environmentThreadShells.quietThreadShellByIdAtom(ref)
+        : environmentThreadShells.quietThreadShellAtom(ref),
+    select,
   );
 }
 
