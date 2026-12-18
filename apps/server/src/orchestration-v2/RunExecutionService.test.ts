@@ -50,6 +50,8 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -74,7 +76,13 @@ const rootAppThread = (id: ThreadId) =>
 
 // RunExecutionService reads the filesystem, spawns processes and asks which threads are open.
 const layerRunExecution = RunExecutionService.layer.pipe(
-  Layer.provide(Layer.mergeAll(NodeServices.layer, ThreadViewers.layer)),
+  Layer.provide(
+    Layer.mergeAll(
+      NodeServices.layer,
+      ThreadViewers.layer,
+      DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+    ),
+  ),
 );
 
 const layerTurnItemPositionsTest = Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({

@@ -10,6 +10,8 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import {
+  type FilePreviewDecodeError,
+  isFilePreviewDecodeError,
   filePreviewKind,
   officePreviewKind,
   FILE_TEXT_PREVIEW_MAX_BYTES,
@@ -49,6 +51,7 @@ import { cn } from "~/lib/utils";
 import type { AttachPreviewFile } from "../media/mediaContent";
 import { localFileUrl } from "./archiveImageUrl";
 import { BinaryFilePreview } from "./BinaryFilePreview";
+import { previewFailureText } from "./previewFailureMessages";
 import { PreviewImage } from "./PreviewImage";
 import { AudioPreview, browserCanPlayAudio } from "./AudioPreview";
 import { BrowserDocumentFrame } from "./BrowserDocumentFrame";
@@ -234,7 +237,7 @@ export function AttachmentFilePreview(props: {
   const [revision, setRevision] = useState(0);
   const [content, setContent] = useState<{ text: string; truncated: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [contentError, setContentError] = useState<string | null>(null);
+  const [contentError, setContentError] = useState<string | FilePreviewDecodeError | null>(null);
   const copyContents = useRef<(() => Promise<string>) | null>(null);
   const authorizedAt = useRef(0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- creates a URL for the local file and revokes it on cleanup
@@ -330,8 +333,10 @@ export function AttachmentFilePreview(props: {
     })().catch((cause: unknown) => {
       if (!controller.signal.aborted)
         setContentError(
-          thrownErrorMessage(cause, readMessages()) ??
-            readMessages()(msg("Could not load this file.")),
+          isFilePreviewDecodeError(cause)
+            ? cause
+            : (thrownErrorMessage(cause, readMessages()) ??
+                readMessages()(msg("Could not load this file."))),
         );
     });
     return () => controller.abort();
@@ -365,8 +370,14 @@ export function AttachmentFilePreview(props: {
     });
     return () => controller.abort();
   }, [props.htmlRender, url, revision, props.file, refresh]);
+  const unsupported = needsText && typeof contentError === "object" ? contentError : null;
   const failure =
-    error ?? (props.htmlRender && rendered ? artifactError : needsText ? contentError : null);
+    error ??
+    (props.htmlRender && rendered
+      ? artifactError
+      : needsText && typeof contentError === "string"
+        ? contentError
+        : null);
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
@@ -439,7 +450,7 @@ export function AttachmentFilePreview(props: {
         wordWrap={wordWrap}
       />
     </Suspense>
-  ) : !url || (needsText && !content) ? (
+  ) : !url || (needsText && !content && !unsupported) ? (
     <FileSurfaceLoading />
   ) : needsText && content ? (
     delimiter && rendered ? (
@@ -495,13 +506,13 @@ export function AttachmentFilePreview(props: {
         isLocalFile={isLocalFile}
       />
     </Suspense>
-  ) : kind === "html" && props.htmlRender ? (
+  ) : kind === "html" && props.htmlRender && rendered ? (
     artifact === null ? (
       <FileSurfaceLoading />
     ) : (
       <HtmlArtifactFrame key={`${url}:${revision}`} title={props.name} html={artifact} />
     )
-  ) : kind === "pdf" || kind === "html" ? (
+  ) : kind === "pdf" || (kind === "html" && rendered) ? (
     <BrowserDocumentFrame
       src={url}
       title={props.name}
@@ -550,7 +561,9 @@ export function AttachmentFilePreview(props: {
         <T>No preview for this file</T>
       </p>
       <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
-        {extension ? (
+        {unsupported ? (
+          previewFailureText(unsupported, messages)
+        ) : extension ? (
           <T>
             Save it to open in an app that supports <Var>{extension}</Var> files.
           </T>

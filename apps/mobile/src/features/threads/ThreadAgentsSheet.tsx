@@ -7,8 +7,10 @@ import {
   subagentThreadTarget,
   type SubagentThreadTarget,
   type ThreadSubagentOverviewRow,
+  type ThreadTurnSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
+import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import {
   isOrchestrationV2WorkActive,
   type EnvironmentId,
@@ -215,6 +217,9 @@ type ThreadAgentsSheetProps = StaticScreenProps<AgentsTarget> & {
   readonly presentation?: "sheet" | "inspector";
 };
 
+const EMPTY_TURN_SUBAGENTS_ATOM = Atom.make<ThreadTurnSubagents | null>(null).pipe(
+  Atom.withLabel("mobile-thread-turn-subagents:empty"),
+);
 const EMPTY_SUBAGENTS_SOURCE_ATOM = Atom.make<Pick<
   OrchestrationV2ThreadProjection,
   "runs" | "subagents"
@@ -234,6 +239,14 @@ function useMountThreadFamily(target: AgentsTarget | null, scope: "badge" | "she
     target === null
       ? NO_FAMILY_MOUNT_ATOM
       : threadFamilies.mountAtom(target.environmentId, target.threadId, scope),
+  );
+}
+
+export function useThreadTurnSubagents(target: AgentsTarget | null): ThreadTurnSubagents | null {
+  return useAtomValue(
+    target === null
+      ? EMPTY_TURN_SUBAGENTS_ATOM
+      : environmentThreadDetails.turnSubagentsAtom(target),
   );
 }
 
@@ -276,6 +289,9 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const messages = useMessages();
 
   useMountThreadFamily(target, "sheet");
+  const familyReadState = threadFamilyRead(
+    useAtomValue(threadFamilies.familyAtom(target.environmentId, target.threadId)),
+  );
 
   const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(target));
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(target));
@@ -300,6 +316,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     currentThreadId: target.threadId,
     projection: subagentsSource,
     shells: descendantShells,
+    childShellsComplete: familyReadState === "settled",
     resolve: messages,
   });
   const reachSubagents = [
