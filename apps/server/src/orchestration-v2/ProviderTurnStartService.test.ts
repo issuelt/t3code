@@ -1146,6 +1146,7 @@ function makeLocalCommandHarness(input: {
           getThreadRecords,
           getTurnStartContext,
           getTurnItem: () => Effect.succeed(null),
+          getNodeErrorItems: () => Effect.succeed([]),
           getInheritedBackgroundTurnItems,
           getThread,
           getRun,

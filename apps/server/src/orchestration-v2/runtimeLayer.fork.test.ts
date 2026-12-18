@@ -356,6 +356,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
           pollsChecks: () => false,
+          withSharedProjectReads: (effect) => effect,
           detail: (input) =>
             Effect.sync(() => {
               // An earlier test's watch on #13 stays open in the shared database.
