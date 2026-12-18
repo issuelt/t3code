@@ -121,7 +121,10 @@ const homeLocationAtomFamily = Atom.family((environmentId: EnvironmentId) =>
     const config = get(serverEnvironment.configValueAtom(environmentId));
     return config == null
       ? undefined
-      : { threadId: config.settings.home.threadId, workspaceRoot: config.homeWorkspaceRoot };
+      : {
+          threadId: config.settings.home?.threadId ?? null,
+          workspaceRoot: config.homeWorkspaceRoot,
+        };
   }).pipe(
     Atom.withEquality(
       (left: HomeLocation, right: HomeLocation) =>
