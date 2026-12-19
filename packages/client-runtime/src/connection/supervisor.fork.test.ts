@@ -217,10 +217,15 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
   const connect = Effect.fn("TestConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
     reportProgress: (progress: ConnectionDriver.ConnectionDriverProgress) => Effect.Effect<void>,
+    connectOptions?: ConnectionDriver.ConnectionConnectOptions,
   ) {
     yield* reportProgress({ stage: "preparing" });
-    return yield* ConnectionDriver.connectOverRoutes(entry, checkRoute, (route) =>
-      connectRoute(route.target, reportProgress),
+    return yield* ConnectionDriver.connectOverRoutes(
+      entry,
+      checkRoute,
+      (route) => connectRoute(route.target, reportProgress),
+      undefined,
+      connectOptions,
     );
   });
 
@@ -401,6 +406,8 @@ describe("EnvironmentSupervisor routes", () => {
           (state) => state.phase === "connected" && state.generation === generation,
         );
         expect(yield* connectedTarget).toBe("BearerConnectionTarget");
+        // Stay up past the stability threshold: upstream already cools a route that drops sooner.
+        yield* TestClock.adjust("31 seconds");
         yield* harness.closeLatestSession();
         yield* TestClock.adjust("10 seconds");
       }
@@ -505,6 +512,8 @@ describe("EnvironmentSupervisor routes", () => {
           (state) => state.phase === "connected" && state.generation === generation,
         );
         expect(yield* connectedTarget).toBe("BearerConnectionTarget");
+        // Stay up past the stability threshold: upstream already cools a route that drops sooner.
+        yield* TestClock.adjust("31 seconds");
         yield* harness.closeLatestSession();
         yield* TestClock.adjust("10 seconds");
       }

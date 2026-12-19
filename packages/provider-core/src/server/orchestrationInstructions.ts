@@ -3,7 +3,7 @@ import type { McpToolExposureMode } from "./mcpSession.ts";
 
 // In the evals only an OpenAI model (GPT-6 Luna) edited files when asked to restyle T3 Code, so
 // only Codex carries this line.
-const THEME_ROUTING = `- Restyle T3 Code by name: \`t3_theme_read\`, then \`t3_theme_set\`. Asked to change T3 source or project styles? Edit files.
+const THEME_ROUTING = `- Restyle T3 Code or its sidebar thread rows by name: \`t3_theme_read\`, then \`t3_theme_set\`, never settings.json. T3 source (only on request), project styles or other sidebars: edit files.
 `;
 
 // Without it Haiku wrote WidgetKit code into an empty project. Only servers with the
@@ -30,24 +30,26 @@ Ordinary coding tasks need no T3 tools.
       ? `Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model (native types too), user-asked settings, children past native slots, a separate checkout (\`isolation:"worktree"\`), or \`delegate_task\` by name. Background agent: \`delegate_task\`, never a background \`Agent\`.`
       : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Set \`isolation:"worktree"\` for a separate checkout.`
   } Workflow only when asked.
-- Call \`orchestrator_capabilities\` once per thread before the first \`delegate_task\`; again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
-- Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never \`t3_thread_send\`. Fix small review findings yourself, without a delegate. Told to proceed without a delegate or run fewer: \`task_cancel\` the extras, start no replacement.
+- Call \`orchestrator_capabilities\` once per thread before the first \`delegate_task\`; again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so; never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or \`task\`.
+- Reviews and re-checks: a new \`delegate_task\` by default (brief, prior findings, objections). Fix small findings yourself. Asked for fewer or no delegates: \`task_cancel\` extras, no replacement.
+- If the user wants to keep working with a reviewer, continue the delegate's thread with \`t3_thread_send\` even after the review ends. For native reviewers, use the provider's follow-up tool if available.
+- Give reviewers in separate worktrees a commit they can access or a patch. Before asking a remote reviewer to check unpushed work, run \`git diff --binary\` locally against their base. Include relevant new files and uncommitted edits, then paste the complete patch into the initial task or follow-up.
 - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
-- As a subagent or child, do the work yourself; start no subagents unless your task says to.`,
-  `- \`t3_thread_launch\` and \`create_threads\` create top-level threads only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Omission uses the project root, not your worktree. Honor a requested base. Else independent: default branch as \`remote/branch\`, \`startFromOrigin:true\` (no remote: local default); unpublished or dependent work: local base. Shell worktrees don't bind threads. No checkout setup in prompts.
-- Given a thread id, \`t3_thread_read\` it before answering about it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
+- As a subagent or child, do the work; start subagents only if your task says to.`,
+  `- \`t3_thread_launch\`, \`create_threads\`: top-level threads, only when the user asks for one ("subagent", "delegate", "parallel" never do). Worktree thread: \`workspaceStrategy\` (default: project root, not yours). Honor a requested base; else independent: default branch as \`remote/branch\`, \`startFromOrigin:true\` (no remote: local default); unpublished or dependent: local base. Shell worktrees don't bind threads; no checkout setup in prompts.
+- Given a thread id, \`t3_thread_read\` it first. Settle threads, this one too: \`t3_thread_organize\`.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 - Mention a thread in replies by its \`link\`, verbatim, never a title or bare id.
-- A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or handoff, and not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
+- Logins, tokens, PINs, pairing codes or sudo passwords only the user has: \`request_secret\` (no chat ask or handoff; not for access you have). If \`sudo -n <cmd>\` wants a password: \`delivery: "file"\`, then \`sudo -S -p '' <cmd> < "$file"\`; stdin carries it; pass other input as a file. Asked only to schedule: \`schedule_task\` without running its prompt.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
-${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
-    // Leading with the tool makes a harness that reads its description peek at T3's theme before a project edit.
+${widgetRouting ? WIDGET_ROUTING : ""}${
     themeRouting
-      ? `Asked by name to change T3 Code's own sidebar thread rows: \`t3_theme_set\` too`
-      : `\`t3_theme_set\` also arranges T3 Code's own sidebar thread rows; use it when asked by name`
-  }, never settings.json. Edit T3's source only on request. Other sidebars: edit project files.
-- T3 tools may load late; try a name once before calling it absent.`,
+      ? THEME_ROUTING
+      : // Leading with the tool makes a harness that reads its description peek at T3's theme before a project edit.
+        `- \`t3_theme_set\` also arranges T3 Code's sidebar thread rows when asked by name (never settings.json). T3 source: only on request; other sidebars: project files.
+`
+  }- T3 tools may load late: try a name once before calling it absent.`,
   `### Visuals and preview
 
 - Chart trends and comparisons. Show charts and requested visuals here via \`html_preview\` (HTML path or inline), then \`html_render\`. Disk screenshots and text don't count. Start no server for this. Local images: absolute paths, unresized. Page tools write only on request, never to show results. Images to post, send or reuse: a \`.png\` path, never \`html_render\`.
@@ -144,6 +146,20 @@ export function t3AcpPromptWithInstructions(input: {
       : []),
   ];
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+}
+
+const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
+  /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
+// buildRuntimeInstructions' block always opens with this and is always the prompt's last block.
+const T3_RUNTIME_INSTRUCTIONS =
+  /^\s*<runtime_info>In case you're asked: you are running in T3 Code/;
+
+/** Unwraps T3's prompt envelope and drops its runtime block when a provider echoes or replays a user prompt. */
+export function stripT3PromptInstructions(text: string): string {
+  if (T3_RUNTIME_INSTRUCTIONS.test(text)) return "";
+  const match = T3_PROMPT_INSTRUCTIONS_ENVELOPE.exec(text);
+  if (match === null) return text;
+  return match[1] ?? match[2] ?? "";
 }
 
 const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>

@@ -24,11 +24,21 @@ const workerExits = vi.hoisted(() => new WeakMap<NodeWorkerThreads.Worker, Promi
 const silentWorkers = vi.hoisted(() => ({ on: false, readyOnTerminate: false }));
 const failingWorkers = vi.hoisted(() => ({ message: undefined as string | undefined }));
 const checkpointWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
+const checkpointWorkerOverrides = vi.hoisted(() => ({
+  frames: undefined as number | undefined,
+  maxAgeMs: undefined as number | undefined,
+}));
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
   class RecordedWorker extends actual.Worker {
     constructor(...args: ConstructorParameters<typeof actual.Worker>) {
+      // Worker timers run outside the test clock. Shorten the interval and await worker replies.
+      const data = args[1]?.workerData;
+      if (data?.frames !== undefined) {
+        data.frames = checkpointWorkerOverrides.frames ?? data.frames;
+        data.maxAgeMs = checkpointWorkerOverrides.maxAgeMs ?? 25;
+      }
       super(
         ...((silentWorkers.on
           ? ["setInterval(() => {}, 1 << 30);", { eval: true }]
@@ -38,7 +48,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
       );
       startedWorkers.push(this);
       workerExits.set(this, new Promise((resolve) => this.once("exit", () => resolve())));
-      if (args[1]?.workerData?.frames !== undefined) checkpointWorkers.push(this);
+      if (data?.frames !== undefined) checkpointWorkers.push(this);
     }
     override terminate() {
       // A "ready" already queued when termination starts reaches the parent before "exit".
@@ -323,15 +333,16 @@ it.effect("reuses a worker query after an iterator constraint failure", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+// Start before the writer opens so its startup reply shares the fake clock. Workers keep real timers.
+const fakeCheckpointNotifications = Effect.acquireRelease(
+  Effect.sync(() => vi.useFakeTimers({ toFake: ["setTimeout"] })),
+  () => Effect.sync(() => vi.useRealTimers()),
+);
+
 it.effect("notifies the checkpoint worker once per 50 ms window, including the trailing one", () =>
   Effect.gen(function* () {
     const { filename } = yield* makeTempDatabase;
-    // Faked before the writer opens, so its startup notification waits on the same clock.
-    // Only the notifier's timer is faked; the writer and worker run on real I/O.
-    yield* Effect.acquireRelease(
-      Effect.sync(() => vi.useFakeTimers({ toFake: ["setTimeout"] })),
-      () => Effect.sync(() => vi.useRealTimers()),
-    );
+    yield* fakeCheckpointNotifications;
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       using notifications = vi.spyOn(checkpointWorkers.at(-1)!, "postMessage");
@@ -794,6 +805,99 @@ it.effect.each([
     }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" }))),
 );
 
+it.effect("drains a small WAL after a reader releases frame zero without another write", () =>
+  Effect.gen(function* () {
+    const { filename, other } = yield* makeTempDatabase;
+    other.exec("PRAGMA wal_checkpoint(TRUNCATE); BEGIN; SELECT * FROM counters");
+    yield* fakeCheckpointNotifications;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const worker = checkpointWorkers.at(-1)!;
+      const pinned = yield* Queue.unbounded<number>();
+      const drained = yield* Queue.unbounded<number>();
+      const onMessage = (message: { type: string; log: number; checkpointed: number }) => {
+        if (message.type !== "checked" || message.log <= 0) return;
+        Queue.offerUnsafe(message.checkpointed === 0 ? pinned : drained, message.checkpointed);
+      };
+      worker.on("message", onMessage);
+      try {
+        yield* sql`UPDATE counters SET value = 1`;
+        // Release one writer notification. Only the worker's timer can produce the next reply.
+        vi.advanceTimersByTime(50);
+        yield* Queue.take(pinned);
+        yield* Queue.take(pinned);
+        other.exec("COMMIT");
+        assert.equal(yield* Queue.take(drained), 1);
+      } finally {
+        worker.off("message", onMessage);
+      }
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("checkpoints at the frame threshold without spinning after a pinned attempt", () =>
+  Effect.gen(function* () {
+    const { filename, other } = yield* makeTempDatabase;
+    other.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    yield* fakeCheckpointNotifications;
+    yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        checkpointWorkerOverrides.frames = 4;
+        checkpointWorkerOverrides.maxAgeMs = 60_000;
+      }),
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const worker = checkpointWorkers.at(-1)!;
+          const checked = yield* Queue.unbounded<{
+            readonly log: number;
+            readonly checkpointed: number;
+          }>();
+          const onMessage = (message: { type: string; log: number; checkpointed: number }) => {
+            if (message.type !== "checked") return;
+            Queue.offerUnsafe(checked, { log: message.log, checkpointed: message.checkpointed });
+          };
+          worker.on("message", onMessage);
+          try {
+            for (const value of [1, 2, 3]) {
+              yield* sql`UPDATE counters SET value = ${value}`;
+              vi.advanceTimersByTime(50);
+              assert.deepEqual(yield* Queue.take(checked), { log: value, checkpointed: 0 });
+            }
+            yield* sql`UPDATE counters SET value = 4`;
+            vi.advanceTimersByTime(50);
+            assert.deepEqual(yield* Queue.take(checked), { log: 4, checkpointed: 4 });
+
+            other.exec("BEGIN; SELECT * FROM counters");
+            for (const value of [5, 6, 7, 8]) {
+              yield* sql`UPDATE counters SET value = ${value}`;
+            }
+            vi.advanceTimersByTime(50);
+            assert.deepEqual(yield* Queue.take(checked), { log: 4, checkpointed: 0 });
+
+            other.exec("COMMIT");
+            for (const value of [9, 10, 11]) {
+              yield* sql`UPDATE counters SET value = ${value}`;
+            }
+            vi.advanceTimersByTime(50);
+            assert.deepEqual(yield* Queue.take(checked), { log: 7, checkpointed: 0 });
+
+            yield* sql`UPDATE counters SET value = 12`;
+            vi.advanceTimersByTime(50);
+            assert.deepEqual(yield* Queue.take(checked), { log: 8, checkpointed: 8 });
+          } finally {
+            worker.off("message", onMessage);
+          }
+        }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true }))),
+      () =>
+        Effect.sync(() => {
+          checkpointWorkerOverrides.frames = undefined;
+          checkpointWorkerOverrides.maxAgeMs = undefined;
+        }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("keeps writes moving while an outside reader pins the WAL, then trims the WAL", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -850,123 +954,5 @@ it.effect("keeps writes moving while an outside reader pins the WAL, then trims 
       assert.isAtMost(yield* walSize, limit);
       assert.deepEqual(yield* sql`SELECT COUNT(*) FROM blobs`.values, [[23]]);
     }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-const checkpointFrames = 64;
-const checkpointIdleMs = 100;
-// About twice checkpointFrames pages of 4 KiB.
-const pastThreshold = `INSERT INTO blobs VALUES (randomblob(${checkpointFrames * 8192}))`;
-
-interface CheckpointReply {
-  readonly type: string;
-  readonly log?: number;
-  readonly checkpointed?: number;
-}
-
-const openDatabase = (filename: string) =>
-  Effect.acquireRelease(
-    Effect.sync(() => new NodeSqlite.DatabaseSync(filename)),
-    (db) =>
-      Effect.sync(() => {
-        if (db.isTransaction) db.exec("COMMIT");
-        db.close();
-      }),
-  );
-
-// Starts from an empty WAL, so a reader that begins now pins every frame written after it.
-const emptyWal = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-checkpoint-" });
-  const filename = path.join(directory, "state.sqlite");
-  const writer = yield* openDatabase(filename);
-  writer.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA wal_autocheckpoint = 0;
-    CREATE TABLE blobs(data BLOB NOT NULL);
-    PRAGMA wal_checkpoint(TRUNCATE);
-  `);
-  return { filename, writer };
-});
-
-// Runs the checkpoint worker's script on this thread, where fake timers drive its idle catch-up.
-const checkpointScript = (filename: string) =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      const replies: Array<CheckpointReply> = [];
-      const opened: Array<NodeSqlite.DatabaseSync> = [];
-      let notify = () => {};
-      const modules: Record<string, unknown> = {
-        "node:worker_threads": {
-          workerData: { filename, frames: checkpointFrames, idleMs: checkpointIdleMs },
-          parentPort: {
-            on: (_event: "message", listener: () => void) => {
-              notify = listener;
-            },
-            postMessage: (reply: CheckpointReply) => replies.push(reply),
-          },
-        },
-        "node:sqlite": {
-          DatabaseSync: class extends NodeSqlite.DatabaseSync {
-            constructor(path: string) {
-              super(path);
-              opened.push(this);
-            }
-          },
-        },
-      };
-      new Function("require", SqliteClient.checkpointWorkerSource)((id: string) => modules[id]);
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      return {
-        replies,
-        // What the writer sends after a statement; the reply is synchronous on this thread.
-        check: () => {
-          notify();
-          return replies.at(-1);
-        },
-        close: () => {
-          for (const db of opened) db.close();
-          vi.useRealTimers();
-        },
-      };
-    }),
-    (script) => Effect.sync(script.close),
-  );
-
-it.effect("leaves frames below the checkpoint threshold in the WAL while writes pause", () =>
-  Effect.gen(function* () {
-    const { filename, writer } = yield* emptyWal;
-    const script = yield* checkpointScript(filename);
-    writer.exec("INSERT INTO blobs VALUES (randomblob(16))");
-    const paused = script.check();
-    assert.equal(paused?.checkpointed, 0);
-    vi.advanceTimersByTime(checkpointIdleMs);
-    assert.deepEqual(script.replies, [paused], "a pause alone must not copy the WAL back");
-
-    writer.exec(pastThreshold);
-    const reached = script.check();
-    assert.isAtLeast(reached?.log ?? 0, checkpointFrames);
-    assert.equal(reached?.checkpointed, reached?.log);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.effect("catches up frames a reader kept from the first checkpoint once it lets go", () =>
-  Effect.gen(function* () {
-    const { filename, writer } = yield* emptyWal;
-    const reader = yield* openDatabase(filename);
-    const script = yield* checkpointScript(filename);
-    reader.exec("BEGIN");
-    reader.prepare("SELECT COUNT(*) FROM blobs").get();
-    writer.exec(pastThreshold);
-    const pinned = script.check();
-    const log = pinned?.log ?? 0;
-    assert.isAtLeast(log, checkpointFrames);
-    assert.equal(pinned?.checkpointed, 0);
-
-    reader.exec("COMMIT");
-    vi.advanceTimersByTime(checkpointIdleMs);
-    // No write follows, so only the idle catch-up can copy these frames.
-    assert.deepEqual(script.replies.at(-1), { type: "checked", log, checkpointed: log });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

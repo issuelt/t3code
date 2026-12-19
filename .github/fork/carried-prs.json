@@ -51,7 +51,8 @@
     {
       "number": 39220,
       "takenSha": "e59c8fc09100aa39f5f04e9343784d8db31675f6",
-      "reason": "Delegated follow-ups whose results share one wake run both settle"
+      "reason": "Delegated follow-ups whose results share one wake run both settle",
+      "closedUpstream": true
     },
     {
       "number": 41022,
@@ -85,15 +86,11 @@
       "reason": "MCP Apps can compile WebAssembly"
     },
     {
-      "number": 44324,
-      "takenSha": "2571be39190e1b651a2a63e6d680812a99962f35",
-      "reason": "SQLite catches up the WAL only after a checkpoint leaves frames behind"
-    },
-    {
       "number": 44696,
       "takenSha": "b8229d398245334ccb6d3d5f8c1ffec96b24d57d",
       "reason": "Open threads keep their provider session loaded while idle",
-      "note": "Upstream #54061 keeps a viewed thread warm only through a provider's own policy, which only shared Codex sessions have. Since sync 20261215 the fork keeps its 30-minute open-thread fallback for providers without one; explicit runtime idle overrides still win."
+      "note": "Upstream #54061 keeps a viewed thread warm only through a provider's own policy, which only shared Codex sessions have. Since sync 20261215 the fork keeps its 30-minute open-thread fallback for providers without one; explicit runtime idle overrides still win.",
+      "closedUpstream": true
     },
     {
       "number": 44742,
@@ -106,7 +103,7 @@
       "number": 44850,
       "takenSha": "80094f2d715e73724a8aabaa476f1e9b3abac263",
       "reason": "Routes that keep dropping sessions cool down; DPoP ath hashes are cached",
-      "note": "The fork also fixes its two open review findings: silent sockets count as route losses, and removing an environment forgets cached ath hashes."
+      "note": "The fork also fixes its two open review findings: silent sockets count as route losses, and removing an environment forgets cached ath hashes. Since sync 20261218 upstream orders cooled-down routes last in the driver and cools a route that drops before it stabilizes; the fork keeps only the cooldown after three losses within three minutes."
     },
     {
       "number": 45004,
@@ -135,7 +132,8 @@
       "number": 51483,
       "takenSha": "5bf814b0b150cc66755b7287285b43845f6411f0",
       "reason": "Space scrolls rendered Markdown previews instead of typing into chat",
-      "note": "Upstream now ships Space and Shift+Space paging (aria-keyshortcuts; #57279 for attachment previews) but leaves the rendered preview at tabIndex -1. The fork keeps tabIndex 0 so Tab still reaches it."
+      "note": "Upstream now ships Space and Shift+Space paging (aria-keyshortcuts; #57279 for attachment previews) but leaves the rendered preview at tabIndex -1. The fork keeps tabIndex 0 so Tab still reaches it.",
+      "closedUpstream": true
     },
     {
       "number": 51765,
