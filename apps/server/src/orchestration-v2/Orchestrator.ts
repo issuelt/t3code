@@ -8648,10 +8648,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: { readonly preserveQueueHold: boolean },
   ) {
+    // Home's own server work (wakes, restarts, delegated results) names no other sender and must start runs.
     if (
       isHomeThreadId(command.threadId) &&
       command.createdBy === "agent" &&
-      command.scheduledTaskId === undefined
+      command.scheduledTaskId === undefined &&
+      (command.creationSource === "mcp" ||
+        command.linkedSender !== undefined ||
+        (command.senderThreadId !== undefined && command.senderThreadId !== command.threadId))
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
