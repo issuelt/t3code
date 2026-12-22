@@ -41,7 +41,7 @@ def shot(name):
 
 def dump(name=None):
     raw = subprocess.run(
-        ["adb", "exec-out", "uiautomator", "dump", "--compressed", "/dev/tty"],
+        ["adb", "exec-out", "uiautomator", "dump", "/dev/tty"],
         capture_output=True, text=True, timeout=60,
     ).stdout
     xml = raw[raw.find("<?xml"): raw.rfind(">") + 1] if "<?xml" in raw else "<hierarchy/>"
