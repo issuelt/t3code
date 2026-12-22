@@ -42,7 +42,7 @@ Ordinary coding tasks need no T3 tools.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 - Mention a thread in replies by its \`link\`, verbatim, never a title or bare id.
-- Logins, tokens, PINs, pairing codes or sudo passwords only the user has: \`request_secret\` (no chat ask or handoff; not for access you have). If \`sudo -n\` wants a password: reuse this thread's valid sudo file (<24h, same user@host), else \`delivery: "file"\`; then \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Asked only to schedule: \`schedule_task\` without running its prompt.
+- Logins, tokens, PINs, pairing codes, sudo passwords: \`request_secret\` (no chat ask or handoff; not for access you have). \`sudo -n\` wants a password: reuse this thread's sudo file (<24h, same user@host) or \`delivery: "file"\`, then \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Asked only to schedule: \`schedule_task\`, don't run its prompt.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
 ${widgetRouting ? WIDGET_ROUTING : ""}${
     themeRouting

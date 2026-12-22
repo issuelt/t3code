@@ -1151,6 +1151,17 @@ function makeLocalCommandHarness(input: {
           getInheritedBackgroundTurnItems,
           getThread,
           getRun,
+          getProviderSwitchHistory: () =>
+            input.home !== undefined
+              ? Effect.succeed(input.home.history ?? [])
+              : input.sideChat !== undefined || input.previousTurn !== undefined
+                ? Effect.succeed([])
+                : Effect.fail(
+                    new ProjectionStore.ProjectionStoreReadError({
+                      threadId,
+                      cause: input.historyReadFailureAfterFallback,
+                    }),
+                  ),
           getTurnStartHistory: () =>
             input.home !== undefined
               ? Effect.succeed(input.home.history ?? [])
