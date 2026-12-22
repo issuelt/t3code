@@ -33,11 +33,13 @@ import() {
   security import "$p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
   { echo "$keychain"; grep -vxF "$keychain" "$saved_search_list" || true; } | set_search_list
-  # The self-hosted runner has no sudo; its host trusts this certificate already.
+  # A self-hosted Mac belongs to someone, so its system trust settings stay as they are.
   if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
     sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain .github/fork/mac-signing-cert.pem
+    security find-identity -v -p codesigning "$keychain" | grep -F '"T3 Code Fork Signing"'
+  else
+    security find-identity -p codesigning "$keychain" | grep -F '"T3 Code Fork Signing"'
   fi
-  security find-identity -v -p codesigning "$keychain" | grep -F '"T3 Code Fork Signing"'
   {
     echo "CSC_NAME=T3 Code Fork Signing"
     # A runner without a login session ignores the search list in later steps.

@@ -14,12 +14,12 @@ function success(item) {
   return item.status === "completed" && item.conclusion === "success";
 }
 
-function requireJob(jobs, name, steps, label = linux) {
+function requireJob(jobs, name, steps, label = linux, group = "GitHub Actions") {
   const matches = jobs.filter((job) => job.name === name);
   assert.equal(matches.length, 1, `Expected one ${name} job`);
   const [job] = matches;
   assert(success(job), `Unsuccessful ${name}`);
-  assert.equal(job.runner_group_name, "GitHub Actions", `Unexpected runner group for ${name}`);
+  assert.equal(job.runner_group_name, group, `Unexpected runner group for ${name}`);
   assert.deepEqual(job.labels, [label], `Unexpected runner for ${name}`);
   for (const step of steps) {
     const found = job.steps.filter((item) => item.name === step);
@@ -177,6 +177,9 @@ tested.build = async ({ github, context, sha, run_id }) => {
   const { data: run } = await github.rest.actions.getWorkflowRun({ ...repo, run_id });
   assert.equal(String(run.id), run_id);
   const jobs = await evidence(github, repo, run, packaging, sha, "workflow_dispatch");
+  // GitHub often has no macos-26 runner, so a one-job runner on the maintainer's Mac may build instead.
+  const mac = jobs.find((job) => job.name === "Build mac-arm64");
+  const ownMac = mac?.labels?.length === 1 && mac.labels[0] === "t3-fork-mac";
   requireJobs(jobs, [
     ["version / version", ["Require the tested main revision before signing"]],
     ["signed-linux / Build linux-x64", ["Build desktop artifact", `Smoke-test CLI archive ${sha}`]],
@@ -190,7 +193,7 @@ tested.build = async ({ github, context, sha, run_id }) => {
         "Smoke-test CLI archive",
         "Remove fork macOS signing keychain",
       ],
-      "macos-26",
+      ...(ownMac ? ["t3-fork-mac", "Default"] : ["macos-26"]),
     ],
     [
       "signed-linux / Build Android APK",
