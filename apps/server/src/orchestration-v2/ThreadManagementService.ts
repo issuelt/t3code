@@ -231,6 +231,11 @@ export interface ThreadManagementSendResult {
   readonly delivery: "started" | "queued" | "steered" | "restarted";
   /** With `steered`: whether the provider has read the message yet. */
   readonly read?: boolean;
+  /**
+   * Home sends only: the request text first stored under this message id, null once Home cleared
+   * it. The delivered message carries a sender header, so retries compare against this instead.
+   */
+  readonly requestText?: string | null;
 }
 
 export interface ThreadManagementWaitInput {
@@ -608,11 +613,13 @@ export interface ThreadManagementServiceShape {
     threadId: ThreadId,
     runId: RunId,
   ) => Effect.Effect<"none" | "pending" | "continued", Orchestrator.OrchestratorV2Error>;
-  readonly sendToThread: (
-    input: ThreadManagementSendInput,
-  ) => Effect.Effect<
+  readonly sendToThread: (input: ThreadManagementSendInput) => Effect.Effect<
     | ThreadManagementSendResult
-    | { readonly delivery: "recorded"; readonly message: ThreadManagementSendInput },
+    | {
+        readonly delivery: "recorded";
+        readonly message: ThreadManagementSendInput;
+        readonly requestText?: string | null;
+      },
     ThreadManagementFailure
   >;
   /**
@@ -770,6 +777,11 @@ const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 const encodeHomeSend = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeHomeSendText = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ text: Schema.String })),
+);
+const homeSendRequestText = (payloadJson: string): string | null =>
+  Option.getOrNull(Option.map(decodeHomeSendText(payloadJson), (payload) => payload.text));
 
 const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
@@ -1314,16 +1326,27 @@ const make = Effect.gen(function* () {
         : "";
     const activityId = "send:" + input.messageId;
     const receiptKey = encodeActivity(["activity", input.threadId, activityId]);
+    // The request text the first send under this id stored; null once Home cleared the item.
+    let requestText: string | null = input.text;
+    const storedRequestText = sql<{
+      payload_json: string;
+    }>`SELECT payload_json FROM home_activity WHERE id=${activityId} AND home_thread_id=${input.threadId}`.pipe(
+      Effect.map(([row]) => (row === undefined ? null : homeSendRequestText(row.payload_json))),
+    );
     const accepted = yield* sql
       .withTransaction(
         Effect.gen(function* () {
           const [receipt] = yield* sql<{
             command_id: string;
           }>`SELECT command_id FROM home_delivery_keys WHERE id=${receiptKey}`;
-          if (receipt) return receipt.command_id === input.commandId ? "replay" : "recorded";
+          if (receipt) {
+            requestText = yield* storedRequestText;
+            return receipt.command_id === input.commandId ? "replay" : "recorded";
+          }
           const [existing] = yield* sql<{
             command_id: string | null;
           }>`SELECT command_id FROM home_activity WHERE id=${activityId} AND home_thread_id=${input.threadId}`;
+          if (existing !== undefined) requestText = yield* storedRequestText;
           let command = existing?.command_id ?? null;
           let replay = existing !== undefined;
           const held =
@@ -1360,7 +1383,11 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(storageError));
     if (accepted === "recorded")
-      return { delivery: "recorded" as const, message: { ...input, attachments: [] } };
+      return {
+        delivery: "recorded" as const,
+        message: { ...input, attachments: [] },
+        requestText,
+      };
     let original = text;
     if (accepted === "replay") {
       const [pending] = yield* sql<{
@@ -1390,7 +1417,7 @@ const make = Effect.gen(function* () {
     yield* sql`DELETE FROM home_pending WHERE command_id=${input.commandId}`.pipe(
       Effect.mapError(storageError),
     );
-    return result;
+    return { ...result, requestText };
   });
 
   const registerCoordinationRequest: ThreadManagementServiceShape["registerCoordinationRequest"] =

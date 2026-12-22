@@ -39,6 +39,7 @@ import {
   listItemFromShell,
   providerCapabilities,
   readThreadPage,
+  reusedRequestIdConflicts,
   threadListRowsWithinBudget,
   threadManagementFailure,
   threadSettlement,
@@ -567,22 +568,14 @@ const make = Effect.gen(function* () {
           creationSource: "mcp",
         })
         .pipe(Effect.mapError(commandFailure));
-      if (result.delivery === "recorded")
-        return { threadId: result.message.threadId, messageId, delivery: result.delivery };
-      // As t3_thread_send: the key alone names the send, so a replay would drop a different message.
-      const sent = result.dispatch.storedEvents.find(
-        ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
-      )?.event;
-      if (
-        result.dispatch.replayed === true &&
-        sent?.type === "message.updated" &&
-        sent.payload.text !== input.message
-      ) {
+      if (reusedRequestIdConflicts(result, messageId, input.message)) {
         return yield* failure(
           "invalid_request",
           `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
         );
       }
+      if (result.delivery === "recorded")
+        return { threadId: result.message.threadId, messageId, delivery: result.delivery };
       return {
         threadId: input.threadId,
         messageId,

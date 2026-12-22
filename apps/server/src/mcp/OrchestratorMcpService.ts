@@ -1243,6 +1243,33 @@ function detailActiveRunId(
   );
 }
 
+/**
+ * Whether a send under a reused request ID names a different message than the first one did. The
+ * key alone names the send, so a replay under it would drop the different message unseen.
+ */
+export function reusedRequestIdConflicts(
+  result:
+    | ThreadManagementService.ThreadManagementSendResult
+    | { readonly delivery: "recorded"; readonly requestText?: string | null },
+  messageId: MessageId,
+  text: string,
+): boolean {
+  // Home sends: the delivered message carries a sender header, so compare the stored request.
+  if (result.requestText !== undefined)
+    return result.requestText !== null && result.requestText !== text;
+  if (result.delivery === "recorded") return false;
+  // Compare with what the first send stored, not the message a user may since have edited; with
+  // its events pruned, the replay stands.
+  const sent = result.dispatch.storedEvents.find(
+    ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
+  )?.event;
+  return (
+    result.dispatch.replayed === true &&
+    sent?.type === "message.updated" &&
+    sent.payload.text !== text
+  );
+}
+
 function threadDetailPullRequests(
   links: OrchestrationV2ThreadShell["pullRequests"],
   firstPage: boolean,
@@ -4558,24 +4585,14 @@ const make = Effect.gen(function* () {
                   ),
           ),
         );
-      if (result.delivery === "recorded")
-        return { threadId: result.message.threadId, messageId, delivery: result.delivery };
-      // The key alone names the send, so a replay under it would drop a different message unseen.
-      // Compare with what the first send stored, not the message a user may since have edited;
-      // with its events pruned, the replay stands.
-      const sent = result.dispatch.storedEvents.find(
-        ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
-      )?.event;
-      if (
-        result.dispatch.replayed === true &&
-        sent?.type === "message.updated" &&
-        sent.payload.text !== input.message
-      ) {
+      if (reusedRequestIdConflicts(result, messageId, input.message)) {
         return yield* failure(
           "invalid_request",
           `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
         );
       }
+      if (result.delivery === "recorded")
+        return { threadId: result.message.threadId, messageId, delivery: result.delivery };
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
