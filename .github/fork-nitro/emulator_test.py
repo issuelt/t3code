@@ -111,18 +111,38 @@ launch()
 time.sleep(10)
 record(1, "01-launch", alive(NITRO), f"process alive={alive(NITRO)}; texts={all_texts()[:15]}")
 
-# 2. Pairs. The link fills the Add environment form; the user still taps Add.
-link = "t3nitro://connections/new?" + urllib.parse.urlencode({"pairingUrl": pairing_url})
-adb("shell", f"am start -a android.intent.action.VIEW -d '{link}' {NITRO}")
-add = wait_for(r"^Add environment$", 45)
+# 2. Pairs the way a first-time user does: Connect locally instead, type the address and code,
+# tap the checkmark. pairing_url is http://<host>:<port>/#token=<code>.
+host = pairing_url.split("#", 1)[0].rstrip("/").removeprefix("http://")
+code = pairing_url.split("#token=", 1)[1]
+local = wait_for(r"^Connect locally instead$", 30)
+if local is not None:
+    tap(local)
+fields = []
+deadline = time.time() + 30
+while time.time() < deadline and len(fields) < 2:
+    fields = [n for n in dump().iter("node") if "EditText" in n.get("class", "")]
+    time.sleep(1)
+for field, value in zip(fields, (host, code)):
+    tap(field)
+    time.sleep(1)
+    adb("shell", "input", "text", value)
+    time.sleep(1)
 shot("02a-form")
 dump("02a-form")
-if add is not None:
+add = None
+paired = None
+for _ in range(4):
+    add = find("Add environment", exact=True)
+    if add is None:
+        break
     tap(add)
-paired = wait_for(r"T3 Code|Make remote coding|Threads|Connected", 60)
-time.sleep(5)
-record(2, "02-paired", add is not None and paired is not None,
-       f"add button={'found' if add is not None else 'missing'}; texts={all_texts()[:20]}")
+    paired = wait_for(THREAD_TITLE, 20)
+    if paired is not None:
+        break
+time.sleep(3)
+record(2, "02-paired", paired is not None,
+       f"fields={len(fields)}; thread list after pairing={'shown' if paired is not None else 'missing'}; texts={all_texts()[:20]}")
 
 # 3. The thread list shows the seeded thread. Back out of Settings if pairing left us there.
 title = None
@@ -142,7 +162,12 @@ if title is not None:
 record(4, "04-thread", body is not None, f"message text={'found' if body is not None else 'missing'}")
 
 # 5. A message sends and the Replay reply appears.
+def phrase_count():
+    return sum(labels(n).count(REPLY) for n in dump().iter("node"))
+
+
 reply = None
+before = phrase_count()
 editor = next((n for n in dump().iter("node") if "EditText" in n.get("class", "")), None)
 if editor is not None:
     tap(editor)
@@ -151,22 +176,34 @@ if editor is not None:
     time.sleep(1)
     shot("05a-typed")
     dump("05a-typed")
-    send = find(r"^Send( message)?$")
+    # The send button has no accessibility label: it is the rightmost clickable view in the composer.
+    root = dump()
+    typed = next((n for n in root.iter("node") if "EditText" in n.get("class", "")), editor)
+    top = int(re.findall(r"\d+", typed.get("bounds"))[1])
+    row = [n for n in root.iter("node") if n.get("clickable") == "true"
+           and int(re.findall(r"\d+", n.get("bounds"))[1]) >= top - 40]
+    send = max(row, key=lambda n: tuple(int(v) for v in re.findall(r"\d+", n.get("bounds"))[2:4]), default=None)
     if send is not None:
         tap(send)
-    else:
-        adb("shell", "input", "keyevent", "KEYCODE_ENTER")
-    reply = wait_for(REPLY, 90, exact=True)
+    # The prompt and the recorded reply both contain the phrase. Only the visible part of the
+    # thread is in the dump, so require growth and two copies rather than an exact delta.
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        count = phrase_count()
+        if count > before and count >= 2:
+            reply = True
+            break
+        time.sleep(2)
     time.sleep(3)
 record(5, "05-reply", reply is not None,
-       f"editor={'found' if editor is not None else 'missing'}; exact reply node={'found' if reply is not None else 'missing'}")
+       f"editor={'found' if editor is not None else 'missing'}; reply phrase count {before} -> {phrase_count()}")
 
 # 6. Still paired after a force-stop.
 adb("shell", "am", "force-stop", NITRO)
 time.sleep(2)
 launch()
 again = wait_for(THREAD_TITLE, 60)
-pair_form = find(r"^Add environment$|Pairing code")
+pair_form = next((n for n in (find("Add environment", exact=True), find("Pairing code", exact=True)) if n is not None), None)
 record(6, "06-relaunch", again is not None and pair_form is None,
        f"thread row after relaunch={'found' if again is not None else 'missing'}; pairing form={'shown' if pair_form is not None else 'absent'}")
 
