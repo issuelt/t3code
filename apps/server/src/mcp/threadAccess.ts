@@ -182,6 +182,21 @@ export const dispatchFailure = (
             })
           : unavailable();
 
+// The orchestrator's reason serves people too, so the agent's way out is added here.
+const QUEUED_SETTLE_BLOCKER =
+  "has a queued message. Send it or remove it from the queue before settling.";
+
+/** `dispatchFailure` for a settle, naming the tool that clears a queued message. */
+export const settleFailure = (error: Parameters<typeof dispatchFailure>[0]) => {
+  const failure = dispatchFailure(error);
+  return failure.message.endsWith(QUEUED_SETTLE_BLOCKER)
+    ? new OrchestratorMcpFailure({
+        code: failure.code,
+        message: `${failure.message} t3_queue with this threadId lists it; cancel removes it.`,
+      })
+    : failure;
+};
+
 export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;

@@ -301,6 +301,25 @@ const make = Effect.gen(function* () {
       : undefined;
   };
 
+  // A machine with Thread groups off hides the tool, so it answers as an unknown tool.
+  const hidesThreadGroups =
+    (toolName: string) => (failure: { readonly code: string; readonly message: string }) =>
+      toolName === "t3_thread_group" &&
+      failure.code === "invalid_request" &&
+      failure.message === "Tool 't3_thread_group' not found";
+  const threadGroupsUnavailable = Effect.fn("PeerForwarding.threadGroupsUnavailable")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    const peer = yield* links.resolve(environmentId).pipe(Effect.mapError(linkStorageFailure));
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        peer.capabilities.threadGroups === true
+          ? `Thread groups is off on "${peer.link.label}". Turn it on with t3_environment_preferences_update (threadGroupsEnabled: true) and this environmentId, or the user can in its Settings → Labs.`
+          : `"${peer.link.label}" runs a T3 Code version without thread groups. It needs an update first.`,
+    });
+  });
+
   const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
     const forwardTool = (
       args: unknown,
@@ -322,7 +341,12 @@ const make = Effect.gen(function* () {
       : newest === undefined
         ? forwardTool(params)
         : readNewestOrRetry(forwardTool, newest, params);
-    return Effect.andThen(requireEnabled, forwarded);
+    return Effect.andThen(
+      requireEnabled,
+      forwarded.pipe(
+        Effect.catchIf(hidesThreadGroups(tool.name), () => threadGroupsUnavailable(environmentId)),
+      ),
+    );
   };
 
   /**
