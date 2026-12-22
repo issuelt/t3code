@@ -1,10 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ScopedThreadRef } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import { T, useGT, Var } from "gt-react";
 import { childThreadApprovalsAtom } from "../../state/threads";
+import { InlineButton } from "../ui/button";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 
-export function ChildThreadApprovals({ threadRef }: { threadRef: ScopedThreadRef | null }) {
+export function ChildThreadApprovals({
+  threadRef,
+  onOpenThread,
+}: {
+  threadRef: ScopedThreadRef | null;
+  onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+}) {
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
   const gt = useGT();
   if (approvals.length === 0) return null;
@@ -19,7 +26,18 @@ export function ChildThreadApprovals({ threadRef }: { threadRef: ScopedThreadRef
           ])}
           thread={entry.thread}
           label={gt`Approval from ${{ title: entry.title }}`}
-          heading={gt`Approval needed from ${{ title: entry.title }}`}
+          heading={
+            <T>
+              Approval needed from{" "}
+              <Var>
+                <InlineButton
+                  onClick={() => onOpenThread(entry.thread.threadId, entry.thread.environmentId)}
+                >
+                  {entry.title}
+                </InlineButton>
+              </Var>
+            </T>
+          }
           approval={entry.approval}
         />
       ))}

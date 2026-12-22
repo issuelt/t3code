@@ -57,11 +57,12 @@ export function PullRequestCheckList({
                 dense && check.url !== null ? (
                   <button
                     type="button"
+                    dir="auto"
                     className="min-w-0 truncate rounded-sm text-left hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                     onClick={() => open(check.url)}
                   />
                 ) : (
-                  <span className="min-w-0 truncate" />
+                  <span dir="auto" className="min-w-0 truncate" />
                 )
               }
               label={check.description ?? check.name}

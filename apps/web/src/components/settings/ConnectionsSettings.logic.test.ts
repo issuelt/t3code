@@ -8,6 +8,7 @@ import {
   resolveLocalVersionStatusLabel,
   selectQrEndpointOption,
   sortDesktopClientSessions,
+  summarizeAuthorizedClients,
   togglePairingScopeSelection,
 } from "./ConnectionsSettings.logic";
 
@@ -43,6 +44,11 @@ describe("resolveCurrentOriginPairingUrl", () => {
   it.each([
     ["t3code://app/settings/connections", null],
     ["http://127.0.0.1:3774/settings", null],
+    ["http://127.0.0.2:3773/settings", null],
+    ["http://[::ffff:127.0.0.1]:3773/settings", null],
+    ["http://0.0.0.0:3773/settings", null],
+    ["http://[::]:3773/settings", null],
+    ["http://[::ffff:0.0.0.0]:3773/settings", null],
     ["http://t3.localhost:3773/settings/connections", null],
     ["http://t3.localhost.:3773/settings", null],
     ["https://host.example.ts.net/settings", "https://host.example.ts.net/pair#token=abc"],
@@ -152,5 +158,13 @@ describe("sortDesktopClientSessions", () => {
       session("current", "2025-12-01T00:00:00.000Z", true),
     ]);
     expect(sorted.map((entry) => entry.sessionId)).toEqual(["current", "connected", "new", "old"]);
+  });
+});
+
+describe("summarizeAuthorizedClients", () => {
+  it("shows loading, not zero clients, until the access snapshot arrives", () => {
+    expect(summarizeAuthorizedClients(null, true)).toBe("Loading…");
+    expect(summarizeAuthorizedClients(null, false)).toBeNull();
+    expect(summarizeAuthorizedClients({ sessions: [], links: [] }, false)).toBe("0 clients");
   });
 });

@@ -1,3 +1,4 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
   THREAD_PULL_REQUEST_WATCH_CHECK_LIMIT,
   type OrchestrationV2Notification,
@@ -9,6 +10,8 @@ import {
 } from "@t3tools/contracts";
 import { countPullRequestChecks } from "@t3tools/shared/threadPullRequests";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 /** Bounds consecutive comment-only wakes to stop bot reply loops; check, conflict, or push news resets it. */
 export const PULL_REQUEST_WATCH_WAKE_LIMIT = 10;
@@ -60,10 +63,43 @@ function watchChecksOf(checks: ReadonlyArray<PullRequestCheck>): ThreadPullReque
       .map(({ name, status, phase, url }) => ({ name, status, ...(phase && { phase }), url })),
   };
 }
+const runningReview = Schema.Struct({
+  status: Schema.Literal("running"),
+  has_any_findings: Schema.NullOr(Schema.Literal(false)),
+  has_unresolved_findings: Schema.NullOr(Schema.Literal(false)),
+});
+// The connector can send an all-null security review when only code review runs.
+const inactiveReview = Schema.Struct({
+  commit_sha: Schema.Null,
+  status: Schema.Null,
+  has_any_findings: Schema.Null,
+  has_unresolved_findings: Schema.Null,
+});
+const decodeCodexProgress = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      code_review: runningReview,
+      security_review: Schema.optional(Schema.Union([Schema.Null, inactiveReview, runningReview])),
+    }),
+  ),
+);
 
 function isReviewAcknowledgement(remark: PullRequestComment): boolean {
+  const login = remark.author?.login.toLowerCase().replace(/\[bot\]$/, "");
+  if (login === "chatgpt-codex-connector" && remark.kind === "issue-comment") {
+    const header = remark.body.slice(0, 2_000);
+    const state =
+      /^<!-- codex-pull-request-review-summary -->\s*<!-- codex-review-state:v1 ([^\r\n]+) -->/.exec(
+        header,
+      )?.[1];
+    return (
+      state !== undefined &&
+      header.includes("<summary><strong>Codex Review Summary</strong>: 🔄 Running</summary>") &&
+      Option.isSome(decodeCodexProgress(state))
+    );
+  }
   return (
-    remark.author?.login.toLowerCase().replace(/\[bot\]$/, "") === "coderabbitai" &&
+    login === "coderabbitai" &&
     /<!-- This is an auto-generated reply by CodeRabbit -->[\s\S]*?<summary>[^\p{L}<]*Actions? performed<\/summary>\s*(?:<dl>\s*<dd>\s*<br>\s*)?(?:Full review|Review) triggered\./u.test(
       remark.body.slice(0, 1_000),
     )
@@ -421,10 +457,7 @@ function snippet(body: string): string {
     .replaceAll(/\s+/g, " ")
     .trim();
   if (text.length <= SNIPPET_LENGTH) return text;
-  // Half an emoji serializes to a lone surrogate escape, which provider JSON parsers reject.
-  const last = text.charCodeAt(SNIPPET_LENGTH - 4);
-  const end = last >= 0xd800 && last <= 0xdbff ? SNIPPET_LENGTH - 4 : SNIPPET_LENGTH - 3;
-  return `${text.slice(0, end)}...`;
+  return `${graphemePrefix(text, SNIPPET_LENGTH - 3)}...`;
 }
 
 function listed<T>(items: ReadonlyArray<T>, line: (item: T) => string): Array<string> {
@@ -601,3 +634,11 @@ export function pullRequestWatchMessage(input: {
     },
   };
 }
+
+/**
+ * A cheap superset of active threads whose payload may hold a pull request `watch` key: in
+ * canonical JSON the key is the token `"watch"` or escapes one of its ASCII letters as `\u00XX`.
+ * Partial indexes reject json_each, so readers recheck links exactly and must spell this the same.
+ */
+export const PULL_REQUEST_WATCH_CANDIDATE_CONDITION = `deleted_at IS NULL AND archived_at IS NULL
+  AND (instr(payload_json, '"watch"') > 0 OR instr(payload_json, char(92) || 'u00') > 0)`;

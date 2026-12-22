@@ -1,0 +1,181 @@
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const mocks = vi.hoisted(() => {
+  const values = new Map<string, string>();
+  let preferencesJson: string | null = null;
+  let preferencesUpdatedAt = 0;
+  let loadPreferencesFails = false;
+  let savePreferencesFails = false;
+  return {
+    clear: () => {
+      values.clear();
+      preferencesJson = null;
+      preferencesUpdatedAt = 0;
+      loadPreferencesFails = false;
+      savePreferencesFails = false;
+    },
+    getStoredValue: (key: string) => values.get(key) ?? null,
+    getPreferencesJson: () => preferencesJson,
+    setPreferencesJson: (value: string, updatedAt: number) => {
+      preferencesJson = value;
+      preferencesUpdatedAt = updatedAt;
+    },
+    setDatabaseFailures: (load: boolean, save: boolean) => {
+      loadPreferencesFails = load;
+      savePreferencesFails = save;
+    },
+    getItemAsync: vi.fn((key: string) => Promise.resolve(values.get(key) ?? null)),
+    setItemAsync: vi.fn((key: string, value: string) => {
+      values.set(key, value);
+      return Promise.resolve();
+    }),
+    deleteItemAsync: vi.fn((key: string) => {
+      values.delete(key);
+      return Promise.resolve();
+    }),
+    database: {
+      closeAsync: vi.fn(() => Promise.resolve()),
+      execAsync: vi.fn(() => Promise.resolve()),
+      withExclusiveTransactionAsync: vi.fn(
+        (run: (transaction: { execAsync: () => Promise<void> }) => Promise<void>) =>
+          run({ execAsync: () => Promise.resolve() }),
+      ),
+      getFirstAsync: vi.fn((sql: string) => {
+        if (sql.includes("PRAGMA user_version")) {
+          return Promise.resolve({ user_version: 1 });
+        }
+        if (loadPreferencesFails) {
+          return Promise.reject(new Error("database unavailable"));
+        }
+        return Promise.resolve(
+          preferencesJson === null
+            ? null
+            : { payload: preferencesJson, updatedAt: preferencesUpdatedAt },
+        );
+      }),
+      runAsync: vi.fn((_sql: string, payload?: unknown, updatedAt?: unknown) => {
+        if (savePreferencesFails) {
+          return Promise.reject(new Error("database unavailable"));
+        }
+        if (typeof payload === "string") {
+          preferencesJson = payload;
+        }
+        if (typeof updatedAt === "number") {
+          preferencesUpdatedAt = updatedAt;
+        }
+        return Promise.resolve();
+      }),
+    },
+  };
+});
+
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: () => null,
+}));
+
+vi.mock("expo-secure-store", () => ({
+  deleteItemAsync: mocks.deleteItemAsync,
+  getItemAsync: mocks.getItemAsync,
+  setItemAsync: mocks.setItemAsync,
+}));
+
+vi.mock("expo-sqlite", () => ({
+  openDatabaseAsync: vi.fn(() => Promise.resolve(mocks.database)),
+}));
+
+vi.mock("expo-crypto", () => ({
+  getRandomBytes: vi.fn(() => new Uint8Array(16)),
+}));
+
+vi.mock("expo-constants", () => ({
+  default: { expoConfig: { extra: {} } },
+}));
+
+vi.mock("react-native", () => ({
+  AppState: {
+    currentState: "active",
+    addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+  },
+  Platform: {
+    OS: "ios",
+  },
+}));
+
+import { loadPreferences, savePreferencesPatch } from "../persistence/imperative";
+import { DEFAULT_WIDGET_CONFIGURATION } from "../widgets/subscriptionWidgetPreferences";
+
+describe("mobile connection storage (fork preferences)", () => {
+  beforeEach(() => {
+    mocks.clear();
+    vi.clearAllMocks();
+  });
+
+  it("persists independent light and dark theme choices", async () => {
+    mocks.setPreferencesJson(
+      JSON.stringify({
+        themeId: "grove",
+        lightThemeId: "iris",
+        darkThemeId: "ocean",
+        themeMode: "system",
+      }),
+      10,
+    );
+
+    await expect(loadPreferences()).resolves.toEqual({
+      themeId: "grove",
+      lightThemeId: "iris",
+      darkThemeId: "ocean",
+      themeMode: "system",
+    });
+  });
+
+  it("retains independent usage widget profiles across preference reloads and other edits", async () => {
+    const subscriptionWidgets = {
+      defaults: DEFAULT_WIDGET_CONFIGURATION,
+      widgets: {
+        "12": {
+          ...DEFAULT_WIDGET_CONFIGURATION,
+          accountIds: ["codex:personal@example.com"],
+          resetDisplay: "remaining" as const,
+          quotaResetDisplays: { session: "both" as const },
+          showEnvironment: true,
+          theme: "dark" as const,
+        },
+        "13": {
+          ...DEFAULT_WIDGET_CONFIGURATION,
+          grouping: "pooled" as const,
+          showResetTimes: false,
+          showEnvironment: false,
+        },
+      },
+    };
+    await savePreferencesPatch({ subscriptionWidgets });
+    await savePreferencesPatch({ baseFontSize: 17 });
+    await expect(loadPreferences()).resolves.toEqual({ subscriptionWidgets, baseFontSize: 17 });
+  });
+
+  it("persists Material You independently for each appearance", async () => {
+    const themes = { lightThemeId: "material-you", darkThemeId: "ocean" } as const;
+    await savePreferencesPatch(themes);
+    await expect(loadPreferences()).resolves.toEqual(themes);
+    await savePreferencesPatch({ lightThemeId: "t3-chat" });
+    await expect(loadPreferences()).resolves.toEqual({ ...themes, lightThemeId: "t3-chat" });
+  });
+
+  it.each([true, false])("drops the removed Android layout preference (%s)", async (enabled) => {
+    mocks.setPreferencesJson(
+      JSON.stringify({
+        materialYouStyleLayoutEnabled: enabled,
+        lightThemeId: "t3-chat",
+      }),
+      10,
+    );
+    await expect(loadPreferences()).resolves.toEqual({ lightThemeId: "t3-chat" });
+  });
+
+  it("drops the removed theme transition preference", async () => {
+    mocks.setPreferencesJson(JSON.stringify({ themeTransition: "circle-bottom-left" }), 10);
+
+    await expect(loadPreferences()).resolves.toEqual({});
+  });
+});
