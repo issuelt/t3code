@@ -380,8 +380,12 @@ const make = Effect.gen(function* () {
         return yield* failure("thread_not_found", `Thread ${threadId} was not found.`);
       }
       const link = formatThreadLink({ environmentId, threadId: threadId });
+      const { threadGroupsEnabled } = yield* settings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
       return (yield* readThreadPage(threads, target, shell, input, link, {
         newestFirst: input.beforePosition !== undefined || input.afterPosition === undefined,
+        threadGroups: threadGroupsEnabled,
       })).result;
     }),
 

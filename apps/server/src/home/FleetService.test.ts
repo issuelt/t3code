@@ -319,7 +319,10 @@ it.effect("leaves side chats out, as t3_thread_list does", () => {
 const instanceId = ProviderInstanceId.make("codex");
 
 /** A real thread store in memory, for behavior a mock would only restate. */
-const realThreads = (name: string) => {
+const realThreads = (
+  name: string,
+  settings: Parameters<typeof ServerSettings.layerTest>[0] = {},
+) => {
   const database = SqlitePersistence.layerMemory;
   const orchestrator = ProviderReplayHarness.layerWithRegistry(
     { name },
@@ -332,19 +335,19 @@ const realThreads = (name: string) => {
         openSession: () => Effect.die("History reads do not execute provider turns."),
       },
     ]),
-    { databaseLayer: database, runEffectWorker: false },
+    { databaseLayer: database, runEffectWorker: false, settings },
   );
   return ThreadManagement.layer.pipe(
     Layer.provideMerge(orchestrator),
     Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(database))),
     Layer.provide(database),
-    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(ServerSettings.layerTest(settings)),
     Layer.provide(NodeServices.layer),
   );
 };
 
 it.effect("reads newest thread history by default and follows explicit cursors", () => {
-  const layer = realThreads("fleet-thread-read");
+  const layer = realThreads("fleet-thread-read", { threadGroupsEnabled: true });
   return Effect.gen(function* () {
     const commands = yield* Orchestrator.OrchestratorV2;
     const sink = yield* EventSink.EventSinkV2;
@@ -373,6 +376,12 @@ it.effect("reads newest thread history by default and follows explicit cursors",
       dispatchMode: { type: "start_immediately" },
       createdBy: "user",
       creationSource: "web",
+    });
+    yield* commands.dispatch({
+      type: "thread.group.set",
+      commandId: CommandId.make("fleet-read:group"),
+      threadId,
+      group: { id: "release", name: "Release" },
     });
     const run = (yield* threads.getThreadRecords(threadId, ["runs"])).runs[0];
     if (run === undefined) throw new Error("The history fixture has no run.");
@@ -406,7 +415,8 @@ it.effect("reads newest thread history by default and follows explicit cursors",
         },
       })),
     });
-    const { layer: fleetLayer } = setup(threads);
+    // Thread groups on: a read thread shows its group, as t3_thread_read does.
+    const { layer: fleetLayer } = setup(threads, { threadGroupsEnabled: true });
     yield* Effect.gen(function* () {
       const fleet = yield* FleetService.FleetService;
       const read = (cursor: { afterPosition?: number; beforePosition?: number }) =>
@@ -421,6 +431,7 @@ it.effect("reads newest thread history by default and follows explicit cursors",
           .pipe(Effect.flatMap(decodeThreadRead));
       const latest = yield* read({});
       expect(latest.items.map((item) => item.text)).toEqual(["middle", "latest"]);
+      expect(latest.thread.group).toEqual({ id: "release", name: "Release" });
       expect(latest.hasMore).toBe(false);
       const beforePosition = latest.earlierPosition;
       if (beforePosition === undefined || beforePosition === null)
