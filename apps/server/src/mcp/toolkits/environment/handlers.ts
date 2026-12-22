@@ -49,6 +49,7 @@ export function preferences(settings: ServerSettings) {
     enableProviderUpdateChecks,
     backgroundActivity,
     sourceControlWritingStyle,
+    threadGroupsEnabled,
   } = settings;
   const instructions = cutInstructions(sourceControlWritingStyle.customInstructions, 4000);
   return {
@@ -61,6 +62,7 @@ export function preferences(settings: ServerSettings) {
       customInstructions: instructions.text,
       truncated: instructions.truncated,
     },
+    threadGroupsEnabled,
   };
 }
 type McpServerEntry = McpServerConfig | McpServerProjectOverride;
@@ -326,7 +328,18 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         yield* check;
         const { settings } = yield* access;
         return preferences(
-          yield* settings.updateSettings(patch).pipe(Effect.mapError(unavailable)),
+          yield* settings
+            .updateSettings(patch)
+            .pipe(
+              Effect.mapError((error) =>
+                error.operation === "write-managed-setting"
+                  ? new OrchestratorMcpFailure({
+                      code: "capability_denied",
+                      message: error.message,
+                    })
+                  : unavailable(),
+              ),
+            ),
         );
       });
       return yield* scope.thread === undefined

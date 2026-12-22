@@ -35,6 +35,7 @@ const PreferenceFields = {
     customInstructions: Schema.String,
     truncated: Schema.Boolean,
   }),
+  threadGroupsEnabled: ServerSettings.fields.threadGroupsEnabled,
 };
 const shared = {
   failure: OrchestratorMcpFailure,
@@ -93,6 +94,7 @@ const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update"
     enableProviderUpdateChecks: ServerSettingsPatch.fields.enableProviderUpdateChecks,
     backgroundActivity: Schema.optionalKey(Schema.Struct({ profile: BackgroundActivityProfile })),
     sourceControlWritingStyle: ServerSettingsPatch.fields.sourceControlWritingStyle,
+    threadGroupsEnabled: ServerSettingsPatch.fields.threadGroupsEnabled,
   }),
   success: Schema.Struct(PreferenceFields),
 }).annotate(Tool.Destructive, true);
