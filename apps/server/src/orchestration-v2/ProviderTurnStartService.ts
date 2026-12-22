@@ -3001,10 +3001,13 @@ export const layer: Layer.Layer<
           });
           return undefined;
         }
-        const { handoff, transferId, createdAt } =
+        const recovery =
           homeRoll !== null ? yield* prepareRecoveryHandoff(true) : yield* recoveryHandoff;
-        effectiveHandoffs = withRecoveryHandoff(handoff);
         resumeFellBack = true;
+        // Every earlier run was rolled back, so the fresh session has nothing to carry over.
+        if (recovery === undefined) return replacement;
+        const { handoff, transferId, createdAt } = recovery;
+        effectiveHandoffs = withRecoveryHandoff(handoff);
         recoveryEvents = [
           {
             id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),

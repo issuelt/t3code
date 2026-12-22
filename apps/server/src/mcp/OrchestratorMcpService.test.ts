@@ -5149,6 +5149,8 @@ describe("OrchestratorMcpService thread stop", () => {
           mode: "queue",
           clientRequestId: "k1",
         });
+        // The fork's Home activity receipt has no run; narrow it away.
+        if (first.delivery === "recorded") return assert.fail("expected a queued run");
         assert.equal(first.delivery, "queued");
         yield* orchestrator.dispatch({
           type: "queued-run.edit",
@@ -5165,7 +5167,7 @@ describe("OrchestratorMcpService thread stop", () => {
           mode: "queue",
           clientRequestId: "k1",
         });
-        assert.equal(retried.runId, first.runId);
+        assert.equal(retried.delivery === "recorded" ? undefined : retried.runId, first.runId);
 
         const reused = yield* service
           .sendToThread(client, {

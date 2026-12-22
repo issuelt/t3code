@@ -863,7 +863,7 @@ describe("PullRequestSyncReactor", () => {
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse(NOW));
         const fixture = yield* makeHarness({
-          threads: [makeThread("unsupported", { pullRequests: [makeLink(7), makeLink(8)] })],
+          threads: [makeSyncThread("unsupported", { pullRequests: [makeLink(7), makeLink(8)] })],
           summary: (input) =>
             input.number === 7
               ? Effect.fail(new PullRequestUnavailableError({ reason: "provider-unsupported" }))

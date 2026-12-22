@@ -82,7 +82,7 @@ import {
   useQuietThreadShellById,
   useThreadProjection,
 } from "../../state/entities";
-import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import { threadEnvironment } from "../../state/threads";
 import { useThreadTitle } from "../../state/threadTitles";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { workEntryDisplayLabel, workEntryReadOutput } from "./MessagesTimeline.logic";

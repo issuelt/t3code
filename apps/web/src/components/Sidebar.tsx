@@ -166,6 +166,8 @@ import {
   useDelegatedUnderParent,
   useProjects,
   useServerConfigEnvironmentIds,
+  useHomeServerConfigs,
+  readEnvironmentHomeThreadId,
   useQuietThreadShells,
   readEnvironmentThreadGroupsEnabled,
 } from "../state/entities";
@@ -1121,8 +1123,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     (id) => !excludedEnvironmentIds.has(id),
   );
   const sidebarHomeOrder = useUiStateStore((store) => store.sidebarHomeOrder);
+  const homeServerConfigs = useHomeServerConfigs();
   const homeThreadRefs = resolveHomeThreadRefs({
-    serverConfigs,
+    serverConfigs:
+      excludedEnvironmentIds.size === 0
+        ? homeServerConfigs
+        : new Map([...homeServerConfigs].filter(([id]) => !excludedEnvironmentIds.has(id))),
     primaryEnvironmentId: primaryEnvironmentIdForHome,
     order: sidebarHomeOrder,
   });
@@ -3375,9 +3381,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   threadRef.environmentId,
                   AuthOrchestrationOperateScope,
                 ),
-                isHome:
-                  serverConfigs.get(threadRef.environmentId)?.settings.home.threadId ===
-                  threadRef.threadId,
+                isHome: readEnvironmentHomeThreadId(threadRef.environmentId) === threadRef.threadId,
                 canTriage: threadTriagePermitted(threadRef.environmentId),
                 ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                   ? { grouped: !!thread.group }
