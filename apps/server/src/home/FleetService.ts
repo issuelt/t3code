@@ -17,11 +17,13 @@ import {
   MessageId,
   type ProjectId,
   type OrchestrationV2Command,
+  type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadLaunchInput,
   OrchestratorMcpFailure,
   OrchestratorMcpCapabilitiesInput,
   ThreadId,
 } from "@t3tools/contracts";
+import { foldSearchText } from "@t3tools/shared/path";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -33,11 +35,14 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import {
+  isThreadManagementError,
   listItemFromShell,
   providerCapabilities,
   readThreadPage,
+  threadListRowsWithinBudget,
   threadManagementFailure,
   threadSettlement,
+  threadStatus,
 } from "../mcp/OrchestratorMcpService.ts";
 import {
   cloneProject,
@@ -168,6 +173,11 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  // Commands fail with the orchestrator's error, whose message names the command; show the reason.
+  const commandFailure = (
+    error: Parameters<typeof dispatchFailure>[0] | ThreadManagementService.ThreadManagementError,
+  ) => (isThreadManagementError(error) ? threadManagementFailure(error) : dispatchFailure(error));
+
   const requireThreadId = (threadId: ThreadId | undefined) =>
     threadId === undefined
       ? Effect.fail(failure("invalid_request", "threadId is required in another environment."))
@@ -242,75 +252,105 @@ const make = Effect.gen(function* () {
     ),
 
     "threads.list": Effect.fn("FleetService.threads.list")(function* (input, actor) {
-      // The same default as the regular thread list: subagents unless turned off.
-      const includeSubagents = input.includeSubagents !== false;
-      const shells =
-        input.projectId === undefined
-          ? yield* threads.getShellSnapshot().pipe(
-              Effect.mapError(threadManagementFailure),
-              Effect.map((snapshot) =>
-                snapshot.threads
-                  .filter(
-                    (thread) =>
-                      includeSubagents || thread.lineage.relationshipToParent !== "subagent",
-                  )
-                  .toSorted(
-                    (left, right) =>
-                      DateTime.toEpochMillis(right.updatedAt) -
-                        DateTime.toEpochMillis(left.updatedAt) || right.id.localeCompare(left.id),
-                  ),
-              ),
-            )
-          : yield* threads
-              .listProjectThreads({ projectId: input.projectId, includeSubagents })
+      // As t3_thread_list does, except that an omitted project lists every project.
+      const projectId = input.allProjects ? undefined : input.projectId;
+      if (projectId !== undefined) {
+        yield* projects.getById(projectId).pipe(
+          Effect.mapError(orchestrationError),
+          Effect.filterOrFail(Option.isSome, () =>
+            failure("invalid_request", `Project ${projectId} was not found.`),
+          ),
+        );
+      }
+      const archived = input.archived === true;
+      // An empty list is no filter: clients that fill every optional field send `[]`.
+      const statuses =
+        input.statuses === undefined || input.statuses.length === 0
+          ? null
+          : new Set(input.statuses);
+      const entries = yield* threads
+        .listProjectThreads({
+          projectId,
+          includeSubagents: input.includeSubagents !== false,
+          archived,
+        })
+        .pipe(Effect.mapError(threadManagementFailure));
+      const nowMs = yield* Clock.currentTimeMillis;
+      const titleContains =
+        input.titleContains === undefined ? undefined : foldSearchText(input.titleContains);
+      const candidates = entries.filter(
+        (thread) =>
+          (input.settled === undefined || threadSettlement(thread).settled === input.settled) &&
+          (titleContains === undefined || foldSearchText(thread.title).includes(titleContains)) &&
+          (input.snoozed !== true ||
+            (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)),
+      );
+      // Shells are the costly part, so build them only for the threads the page needs.
+      const shellsOf = (wanted: ReadonlyArray<{ readonly id: ThreadId }>) =>
+        wanted.length === 0
+          ? Effect.succeed([])
+          : threads
+              .getShellSnapshot({
+                location: archived ? "archive" : "active",
+                threadIds: wanted.map(({ id }) => id),
+              })
               .pipe(
-                // Shells are the costly part; the project list names only the threads to build.
-                Effect.flatMap((entries) =>
-                  entries.length === 0
-                    ? Effect.succeed([])
-                    : threads
-                        .getShellSnapshot({
-                          location: "active",
-                          threadIds: entries.map(({ id }) => id),
-                        })
-                        .pipe(
-                          Effect.map((snapshot) => {
-                            const byId = new Map(
-                              snapshot.threads.map((shell) => [shell.id, shell]),
-                            );
-                            return entries.flatMap(({ id }) => byId.get(id) ?? []);
-                          }),
-                        ),
-                ),
+                Effect.map((snapshot) => {
+                  const shells = archived ? snapshot.archivedThreads : snapshot.threads;
+                  const byId = new Map(shells.map((shell) => [shell.id, shell]));
+                  return wanted.flatMap(({ id }) => byId.get(id) ?? []);
+                }),
                 Effect.mapError(threadManagementFailure),
               );
-      const nowMs = yield* Clock.currentTimeMillis;
-      const statuses = input.statuses === undefined ? null : new Set(input.statuses);
-      const titleContains = input.titleContains?.toLocaleLowerCase();
-      const filtered = shells.filter(
-        (thread) =>
-          thread.deletedAt === null &&
-          (statuses === null || statuses.has(thread.activityRunStatus ?? thread.status)) &&
-          (input.settled === undefined || threadSettlement(thread).settled === input.settled) &&
-          (input.snoozed === undefined || isSnoozed(thread, nowMs) === input.snoozed) &&
-          (titleContains === undefined || thread.title.toLocaleLowerCase().includes(titleContains)),
-      );
       const cursor = input.cursor ?? 0;
-      const page = filtered.slice(cursor, cursor + (input.limit ?? DEFAULT_LIST_LIMIT));
-      const next = cursor + page.length;
-      return {
-        projectId: input.projectId ?? null,
-        currentThreadId: filtered.some((thread) => thread.id === actor.threadId)
+      const limit = input.limit ?? DEFAULT_LIST_LIMIT;
+      let page: ReadonlyArray<OrchestrationV2ThreadShell>;
+      let counted: ReadonlyArray<{ readonly id: ThreadId }>;
+      // Every thread the filters keep, across pages.
+      let matched: ReadonlyArray<{ readonly id: ThreadId }>;
+      if (statuses === null && input.snoozed === undefined) {
+        matched = candidates;
+        counted = candidates.slice(cursor, cursor + limit);
+        page = yield* shellsOf(counted);
+      } else {
+        const filtered = (yield* shellsOf(candidates)).filter(
+          (thread) =>
+            (statuses === null || statuses.has(threadStatus(thread))) &&
+            (input.snoozed === undefined || isSnoozed(thread, nowMs) === input.snoozed),
+        );
+        matched = filtered;
+        page = filtered.slice(cursor, cursor + limit);
+        counted = page;
+      }
+      const { threadGroupsEnabled } = yield* settings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
+      const rows = page.map((shell) =>
+        listItemFromShell(shell, {
+          link: formatThreadLink({ environmentId, threadId: shell.id }),
+          nowMs,
+          threadGroups: threadGroupsEnabled,
+        }),
+      );
+      const total = matched.length;
+      const envelope = {
+        projectId: projectId ?? null,
+        currentThreadId: matched.some((thread) => thread.id === actor.threadId)
           ? actor.threadId
           : null,
-        threads: page.map((shell) =>
-          listItemFromShell(shell, {
-            link: formatThreadLink({ environmentId, threadId: shell.id }),
-            nowMs,
-          }),
-        ),
-        nextCursor: next < filtered.length ? next : null,
-        total: filtered.length,
+        total,
+      };
+      const kept = threadListRowsWithinBudget(envelope, rows);
+      // A page cut short for size resumes at the first thread left out.
+      const leftOut = page.at(kept);
+      const resumeAt =
+        leftOut === undefined
+          ? cursor + limit
+          : cursor + counted.findIndex(({ id }) => id === leftOut.id);
+      return {
+        ...envelope,
+        threads: rows.slice(0, kept),
+        nextCursor: resumeAt < total ? resumeAt : null,
       };
     }),
 
@@ -462,7 +502,7 @@ const make = Effect.gen(function* () {
             },
             actor,
           )
-          .pipe(Effect.mapError(threadManagementFailure));
+          .pipe(Effect.mapError(commandFailure));
         if (result.delivery === "recorded")
           return {
             threadId: input.threadId,
@@ -496,7 +536,7 @@ const make = Effect.gen(function* () {
             responder: { environmentId, threadId: input.threadId },
             requestMessageId: messageId,
           })
-          .pipe(Effect.mapError(threadManagementFailure));
+          .pipe(Effect.mapError(commandFailure));
       }
       const result = yield* threads
         .sendToThread({
@@ -522,9 +562,23 @@ const make = Effect.gen(function* () {
           createdBy: "agent",
           creationSource: "mcp",
         })
-        .pipe(Effect.mapError(threadManagementFailure));
+        .pipe(Effect.mapError(commandFailure));
       if (result.delivery === "recorded")
         return { threadId: result.message.threadId, messageId, delivery: result.delivery };
+      // As t3_thread_send: the key alone names the send, so a replay would drop a different message.
+      const sent = result.dispatch.storedEvents.find(
+        ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
+      )?.event;
+      if (
+        result.dispatch.replayed === true &&
+        sent?.type === "message.updated" &&
+        sent.payload.text !== input.message
+      ) {
+        return yield* failure(
+          "invalid_request",
+          `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
+        );
+      }
       return {
         threadId: input.threadId,
         messageId,
@@ -544,7 +598,7 @@ const make = Effect.gen(function* () {
           ...(input.runId === undefined ? {} : { runId: input.runId }),
           ...(input.reason === undefined ? {} : { reason: input.reason }),
         })
-        .pipe(Effect.mapError(threadManagementFailure));
+        .pipe(Effect.mapError(commandFailure));
       if (result.type === "no_active_run") {
         return { threadId: input.threadId, runId: null, status: "no_active_run" as const };
       }
@@ -587,7 +641,7 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           title: input.title,
         })
-        .pipe(Effect.mapError(threadManagementFailure));
+        .pipe(Effect.mapError(dispatchFailure));
       const updated = dispatched.storedEvents.find(
         (stored) => stored.event.type === "thread.metadata-updated",
       );

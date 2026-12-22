@@ -304,6 +304,14 @@ const make = Effect.gen(function* () {
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
+      // The files would change a checkout the task never uses.
+      if (input.workFiles === "transfer" && input.isolation === "worktree") {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "workFiles 'transfer' copies into the project checkout there, but isolation 'worktree' runs the task in a new worktree without them. Omit isolation to run the task in that checkout with your files, or omit workFiles for a clean worktree.",
+        });
+      }
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
         Effect.mapError(
           () =>
