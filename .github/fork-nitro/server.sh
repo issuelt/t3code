@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Starts a T3 server from this checkout with a fresh data folder, the showcase fixture
+# project and the Replay (dev) provider, then prints an emulator pairing URL.
+# Usage: server.sh <start|stop> <base-dir> <port>
+# Run it from the checkout under test; the script itself may live in another checkout.
+set -euo pipefail
+
+seed="$(cd "$(dirname "$0")" && pwd)/seed.ts"
+
+command="$1"
+base="$2"
+port="$3"
+pid_file="$base/server.pid"
+log="$base/server.log"
+
+stop() {
+  if [ -f "$pid_file" ]; then
+    pid="$(cat "$pid_file")"
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    rm -f "$pid_file"
+  fi
+}
+
+start() {
+  # VITE_DEV_SERVER_URL makes a source server register the free Replay (dev) provider.
+  VITE_DEV_SERVER_URL=http://127.0.0.1:5733 node apps/server/src/bin.ts serve \
+    --host 0.0.0.0 --port "$port" --base-dir "$base" --no-browser --log-level info \
+    "$workspace" >>"$log" 2>&1 &
+  echo $! >"$pid_file"
+  for _ in $(seq 120); do
+    if curl -fsS -o /dev/null "http://127.0.0.1:$port/"; then return 0; fi
+    kill -0 "$(cat "$pid_file")" 2>/dev/null || { tail -50 "$log"; exit 1; }
+    sleep 1
+  done
+  tail -50 "$log"
+  echo "The server did not start." >&2
+  exit 1
+}
+
+case "$command" in
+  stop) stop ;;
+  start)
+    mkdir -p "$base"
+    workspace="$(node "$seed" workspace "$base")"
+    mkdir -p "$workspace"
+    start
+    node "$seed" seed "$base"
+    # Fixture threads move into V2 at startup, so restart once after seeding.
+    stop
+    start
+    credential="$(NO_COLOR=1 node apps/server/src/bin.ts auth pairing create --base-dir "$base" --json \
+      | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s.slice(s.indexOf("{"),s.lastIndexOf("}")+1));process.stdout.write(j.credential)})')"
+    echo "http://10.0.2.2:$port/#token=$credential"
+    ;;
+  *) echo "Usage: $0 <start|stop> <base-dir> <port>" >&2; exit 2 ;;
+esac

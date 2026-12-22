@@ -9,6 +9,12 @@ on:
         description: Full tested main SHA to sign and stage for inspection only
         required: true
         type: string
+      mac_runner:
+        description: Runner for the macOS build. t3-fork-mac is a one-job runner on the maintainer's Mac, for when GitHub has no macos-26 runner.
+        required: false
+        default: macos-26
+        type: choice
+        options: [macos-26, t3-fork-mac]
 
 concurrency:
   group: issuelt-nightly-package-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
@@ -59,8 +65,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: version
     name: Build ${{ matrix.platform }}-${{ matrix.arch }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac_runner == 't3-fork-mac' && 't3-fork-mac' || 'macos-26' }}
     timeout-minutes: 360
+    env:
+      DEVELOPER_DIR: ${{ inputs.mac_runner == 't3-fork-mac' && '/Applications/Xcode.app/Contents/Developer' || '/Applications/Xcode_26.3.app/Contents/Developer' }}
     strategy:
       fail-fast: false
       matrix:
@@ -84,7 +92,8 @@ jobs:
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
-          cache: true
+          # Uploading the package store over a home connection takes longer than the build.
+          cache: ${{ runner.environment == 'github-hosted' }}
           run-install: false
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -110,6 +119,18 @@ jobs:
 
       - name: Install dependencies
         run: vp install
+
+      # That Mac doesn't trust the self-signed certificate, and electron-builder lists only trusted
+      # identities. The next steps still require this certificate's pin on every app.
+      - name: Let electron-builder see the untrusted fork certificate
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          file="$(find node_modules/.pnpm -path '*/app-builder-lib/out/codeSign/macCodeSign.js' | head -n 1)"
+          sed 's/\["find-identity", "-v", "-p", "codesigning"\]/["find-identity", "-p", "codesigning"]/' "$file" > "$RUNNER_TEMP/macCodeSign.js"
+          ! cmp -s "$file" "$RUNNER_TEMP/macCodeSign.js"
+          # Replace the file rather than write through its hard link into the pnpm store.
+          rm "$file" && cp "$RUNNER_TEMP/macCodeSign.js" "$file"
 
       # Official builds bake T3 Connect's public Clerk and relay ids into the bundle;
       # without them, desktop and CLI builds ship with T3 Connect disabled.
