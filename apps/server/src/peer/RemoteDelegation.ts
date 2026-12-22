@@ -36,6 +36,7 @@ import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
@@ -55,7 +56,11 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
-import { remoteQuestionNotice } from "./remoteQuestion.ts";
+import {
+  REMOTE_QUESTION_MESSAGE_PREFIX,
+  remoteQuestionNotice,
+  remoteQuestionPrefix,
+} from "./remoteQuestion.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as WorkFilesTransfer from "./WorkFilesTransfer.ts";
 import { WorkFilesReceiveTool } from "../mcp/toolkits/workFiles/tools.ts";
@@ -212,6 +217,7 @@ const make = Effect.gen(function* () {
   );
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
+  const resultLocks = yield* KeyedLock.make<string>();
 
   // One follower runs per open task and holds what it read across a wait of
   // up to FOLLOW_WAIT_MS, so it reads its own task, never the parent's whole
@@ -298,6 +304,14 @@ const make = Effect.gen(function* () {
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
+      // The files would change a checkout the task never uses.
+      if (input.workFiles === "transfer" && input.isolation === "worktree") {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "workFiles 'transfer' copies into the project checkout there, but isolation 'worktree' runs the task in a new worktree without them. Omit isolation to run the task in that checkout with your files, or omit workFiles for a clean worktree.",
+        });
+      }
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
         Effect.mapError(
           () =>
@@ -444,9 +458,11 @@ const make = Effect.gen(function* () {
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
           // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
-          ...(input.isolation === "worktree"
-            ? { workspaceStrategy: { type: "worktree" as const, startFromOrigin: true } }
-            : {}),
+          // Shared is explicit so the peer's own new-thread default (possibly worktree) does not apply.
+          workspaceStrategy:
+            input.isolation === "worktree"
+              ? { type: "worktree" as const, startFromOrigin: true }
+              : { type: "root" as const },
           message: task,
           clientRequestId: launchRequestId,
           // The thread there shows it is this thread's subagent, with a way back.
@@ -646,7 +662,10 @@ const make = Effect.gen(function* () {
     result: string,
     stoppedThere: "ran-out" | "stopped" | undefined,
     stopCount?: number,
-    executedModel?: string,
+    answer?: {
+      readonly runId: RunId;
+      readonly executedModel: string | undefined;
+    },
   ) {
     const attempt = yield* random.uuidV4();
     yield* threads
@@ -659,7 +678,8 @@ const make = Effect.gen(function* () {
         result,
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
-        ...(executedModel === undefined ? {} : { executedModel }),
+        ...(answer === undefined ? {} : { remoteResultRunId: answer.runId }),
+        ...(answer?.executedModel === undefined ? {} : { executedModel: answer.executedModel }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -872,7 +892,7 @@ const make = Effect.gen(function* () {
     known: Set<RuntimeRequestId>,
     pending: readonly RuntimeRequestId[],
   ) {
-    const prefix = `remote-question:${encodeURIComponent(taskId)}:`;
+    const prefix = remoteQuestionPrefix(taskId);
     for (const id of known) {
       if (pending.includes(id)) continue;
       const messageId = MessageId.make(`message:${prefix}${id}`);
@@ -911,6 +931,13 @@ const make = Effect.gen(function* () {
           ...(task.runId === null ? {} : { sourceRunId: task.runId }),
           outcome: "updated",
           summary: "Delegated task has a question",
+          threads: [
+            {
+              environmentId: remote.environmentId,
+              threadId: remote.threadId,
+              ...(remote.title === undefined ? {} : { title: remote.title }),
+            },
+          ],
         },
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
@@ -1141,21 +1168,32 @@ const make = Effect.gen(function* () {
       waited.resultRun !== undefined && !sharedThread
         ? waited.resultRun
         : { runId: waited.runId, status: waited.status };
-    const result = yield* lastReply(
-      scope,
-      remote,
-      resultRun.runId,
-      resultRun.status === "failed",
-      resultRun.status === "completed",
-    );
-    yield* complete(
-      parentThreadId,
-      taskId,
-      terminalStatus(resultRun.status),
-      result.text ?? noReply,
-      "ran-out",
-      undefined,
-      result.executedModel,
+    // Promoting queued sends can give several tasks one answer. Serialize only that answer
+    // through the first commit so late followers (including after restart) can reuse it.
+    const { environmentId, threadId } = remote;
+    const { runId, status } = resultRun;
+    yield* resultLocks.withLock(
+      canonicalJsonDigest([parentThreadId, environmentId, threadId, runId]),
+      Effect.gen(function* () {
+        const {
+          subagents: [owner],
+        } = yield* projections.getThreadRecords(parentThreadId, ["subagents"], {
+          subagentRemoteResult: { environmentId, threadId, runId },
+        });
+        const reply =
+          owner?.result == null
+            ? yield* lastReply(scope, remote, runId, status === "failed", status === "completed")
+            : { text: owner.result, executedModel: owner.executedModel };
+        yield* complete(
+          parentThreadId,
+          taskId,
+          terminalStatus(status),
+          reply.text ?? noReply,
+          "ran-out",
+          undefined,
+          { runId, executedModel: reply.executedModel },
+        );
+      }),
     );
     return yield* settled(parentThreadId, taskId);
   });
@@ -1171,7 +1209,10 @@ const make = Effect.gen(function* () {
       Effect.map(({ task }) => task?.remoteChild?.stoppedThere === true),
     );
 
-  const following = new Map<NodeId, { again: boolean }>();
+  const following = new Map<
+    NodeId,
+    { again: boolean; readonly questions: Set<RuntimeRequestId> }
+  >();
 
   /**
    * `follow`, at most once per task. Asked again while it runs, say by a
@@ -1186,12 +1227,13 @@ const make = Effect.gen(function* () {
     Effect.suspend(() => {
       const running = following.get(taskId);
       if (running !== undefined) {
+        for (const id of questions) running.questions.add(id);
         running.again = true;
         return Effect.void;
       }
-      const state = { again: false };
+      const state = { again: false, questions: new Set(questions) };
       following.set(taskId, state);
-      return follow(parentThreadId, taskId, questions).pipe(
+      return follow(parentThreadId, taskId, state.questions).pipe(
         // Checked and released in one step, so a request between them is never lost.
         Effect.repeat({
           while: () => {
@@ -1304,7 +1346,7 @@ const make = Effect.gen(function* () {
         // A finished task's follower has ended, so a Stop here that owes its
         // thread there a stop starts it again. Started before the scan below;
         // a Stop that slips between the two stays owed for the next start.
-        yield* Stream.runForEach(threads.streamDomainEvents, (event) =>
+        yield* Stream.runForEach(threads.streamReactorEvents("lifecycle"), (event) =>
           event.type === "subagent.updated" && event.payload.remoteChild?.stoppedThere === false
             ? followOne(event.threadId, event.payload.id).pipe(Effect.forkIn(followers))
             : Effect.void,
@@ -1322,7 +1364,7 @@ const make = Effect.gen(function* () {
                 runStatuses: ["queued"],
               })
               .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-            const prefix = "message:remote-question:";
+            const prefix = REMOTE_QUESTION_MESSAGE_PREFIX;
             const queued = new Map<string, Set<RuntimeRequestId>>();
             for (const { userMessageId } of runs) {
               if (!userMessageId?.startsWith(prefix)) continue;

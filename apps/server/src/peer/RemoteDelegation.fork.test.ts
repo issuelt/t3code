@@ -1151,6 +1151,42 @@ it.effect("sends the work files before launching there, and launches nothing whe
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("refuses work files for a worktree task there before sending anything", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const sent: Array<string> = [];
+      const a = yield* makeLaptop(database, offers, undefined, {
+        send: (input) =>
+          Effect.sync(() => {
+            sent.push(input.cwd);
+            return { files: 1, deletions: 0 };
+          }),
+      });
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const result = yield* a.call("delegate_task", {
+        task: "Run the suite on the box with my edits.",
+        target: { environmentId: box.environmentId },
+        workFiles: "transfer",
+        isolation: "worktree",
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain(
+        "workFiles 'transfer' copies into the project checkout there, but isolation 'worktree' runs the task in a new worktree without them.",
+      );
+      // The project checkout there is untouched and nothing was launched.
+      expect(sent).toEqual([]);
+      expect(yield* Ref.get(thread.launched)).toBeNull();
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("refuses to transfer work files to a task on this machine", () =>
   Effect.scoped(
     Effect.gen(function* () {

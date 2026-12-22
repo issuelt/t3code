@@ -304,6 +304,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
         KeyEvent.KEYCODE_RIGHT_BRACKET -> 0x1D
         else -> null
       }
+      val ctrlOnly = event.hasModifiers(KeyEvent.META_CTRL_ON)
       when {
         keyCode == KeyEvent.KEYCODE_DEL -> {
           sentText.removeCodePoints(1)
@@ -315,6 +316,15 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
           onInput(
             mapOf("data" to controlByte.toChar().toString()),
           )
+          true
+        }
+        ctrlOnly && keyCode == KeyEvent.KEYCODE_SLASH -> {
+          onInput(mapOf("data" to "\u001F"))
+          true
+        }
+        ctrlOnly && keyCode in KeyEvent.KEYCODE_2..KeyEvent.KEYCODE_8 -> {
+          val controls = "\u0000\u001B\u001C\u001D\u001E\u001F\u007F"
+          onInput(mapOf("data" to controls[keyCode - KeyEvent.KEYCODE_2].toString()))
           true
         }
         else -> false

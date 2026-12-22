@@ -129,6 +129,7 @@ const wireSchema = {
   "command-output-stream": ["active-streaming-ws", "ws", [1000, 5900], [6100, 5900]],
   "ws-control-and-activity-tx": ["active-streaming-ws", "ws", [1150, 4600], [4700, 4600]],
   "shell-resume-check": ["reconnect-resume", "http-get", [500, 100], [500, 100]],
+  "config-reconnect-unchanged": ["reconnect-resume", "ws", [900, 1550], [1550, 1550]],
   "resume-idle-thread": ["reconnect-resume", "ws", [500, 700], [700, 700]],
   "resume-short-turn": ["reconnect-resume", "ws", [1450, 12200], [12200, 12200]],
   "terminal-burst-and-reattach": ["terminal-vcs-diff-sse", "ws", [4200, 26000], [26500, 26000]],
@@ -148,6 +149,7 @@ const clientSchema = {
   "thread-visit-dispatches-per-60s-stream": ["count", 7],
   "pr-unrelated-refresh-refetches": ["count", 0],
   "gitlab-linked-issue-reads": ["count", 2],
+  "thread-link-lookups-per-message": ["count", 1],
 };
 
 for (const { mode, composite, buckets } of Object.values(wire.modes)) {

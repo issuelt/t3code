@@ -19,6 +19,7 @@ import {
   TurnItemId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2ThreadShellSnapshot,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -86,7 +87,27 @@ const shell = (
     ...overrides,
   }) as unknown as OrchestrationV2ThreadShell;
 
-const setup = (threadManagement?: Partial<ThreadManagement.ThreadManagementService["Service"]>) => {
+const defaultShellSnapshot = () =>
+  Effect.succeed({
+    schemaVersion: 1,
+    snapshotSequence: 0,
+    threads: [
+      shell("older", "a", 1),
+      shell("newer", "b", 2),
+      // The test clock starts at 0, so this one wakes in a minute.
+      shell("snoozed", "a", 0, {
+        snoozedAt: DateTime.makeUnsafe(0),
+        snoozedUntil: DateTime.makeUnsafe(60_000),
+      }),
+    ],
+    archivedThreads: [],
+  } as unknown as OrchestrationV2ThreadShellSnapshot);
+
+const setup = (
+  threadManagement?: Partial<ThreadManagement.ThreadManagementService["Service"]>,
+  settings: Parameters<typeof ServerSettings.layerTest>[0] = {},
+) => {
+  const shellSnapshot = threadManagement?.getShellSnapshot ?? defaultShellSnapshot;
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
   const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
   const sent: Array<ThreadManagement.ThreadManagementSendInput> = [];
@@ -118,7 +139,7 @@ const setup = (threadManagement?: Partial<ThreadManagement.ThreadManagementServi
             } as never);
           },
         }),
-        ServerSettings.layerTest(),
+        ServerSettings.layerTest(settings),
         Layer.mock(ServerEnvironment.ServerEnvironment)({
           getDescriptor: Effect.succeed({
             environmentId: EnvironmentId.make("studio"),
@@ -190,26 +211,33 @@ const setup = (threadManagement?: Partial<ThreadManagement.ThreadManagementServi
             return Effect.succeed({
               run: { id: RunId.make("sent-run"), status: "queued" },
               delivery: "queued",
+              dispatch: { sequence: 1, storedEvents: [] },
             } as never);
           },
           getThreadProjection: (id) => Effect.succeed({ thread: shell(id, "a", 1) } as never),
           waitForThread: (input) =>
             Effect.succeed({ threadId: input.threadId, run: null, timedOut: false }),
-          getShellSnapshot: () =>
-            Effect.succeed({
-              schemaVersion: 1,
-              snapshotSequence: 0,
-              threads: [
-                shell("older", "a", 1),
-                shell("newer", "b", 2),
-                // The test clock starts at 0, so this one wakes in a minute.
-                shell("snoozed", "a", 0, {
-                  snoozedAt: DateTime.makeUnsafe(0),
-                  snoozedUntil: DateTime.makeUnsafe(60_000),
-                }),
-              ],
-              archivedThreads: [],
-            }),
+          getShellSnapshot: defaultShellSnapshot,
+          // The store's index: newest first, from the active or the archived shells.
+          listProjectThreads: (input) =>
+            shellSnapshot().pipe(
+              Effect.orDie,
+              Effect.map((snapshot) =>
+                (input.archived === true ? snapshot.archivedThreads : snapshot.threads)
+                  .filter(
+                    (thread) =>
+                      (input.projectId === undefined || thread.projectId === input.projectId) &&
+                      thread.lineage.sideChat !== true &&
+                      (input.includeSubagents ||
+                        thread.lineage.relationshipToParent !== "subagent"),
+                  )
+                  .toSorted(
+                    (left, right) =>
+                      DateTime.toEpochMillis(right.updatedAt) -
+                      DateTime.toEpochMillis(left.updatedAt),
+                  ),
+              ),
+            ),
           getThreadRecords: () =>
             Effect.succeed({
               runtimeRequests: [
@@ -258,7 +286,7 @@ it.effect("lists threads from every project, newest first, with snooze state", (
   }).pipe(Effect.provide(layer));
 });
 
-it.effect("marks side chats, which Home on a linked environment rolls up to their parent", () => {
+it.effect("leaves side chats out, as t3_thread_list does", () => {
   const { layer } = setup({
     getShellSnapshot: () =>
       Effect.succeed({
@@ -284,18 +312,20 @@ it.effect("marks side chats, which Home on a linked environment rolls up to thei
     const listed = yield* decodeThreadList(
       yield* fleet.execute({ actor, request: { op: "threads.list", input: {} } }),
     );
-    expect(listed.threads.map((thread) => [thread.threadId, thread.sideChat])).toEqual([
-      ["parent", undefined],
-      ["side", true],
-    ]);
+    expect(listed.threads.map((thread) => thread.threadId)).toEqual(["parent"]);
   }).pipe(Effect.provide(layer));
 });
 
-it.effect("reads newest thread history by default and follows explicit cursors", () => {
+const instanceId = ProviderInstanceId.make("codex");
+
+/** A real thread store in memory, for behavior a mock would only restate. */
+const realThreads = (
+  name: string,
+  settings: Parameters<typeof ServerSettings.layerTest>[0] = {},
+) => {
   const database = SqlitePersistence.layerMemory;
-  const instanceId = ProviderInstanceId.make("codex");
   const orchestrator = ProviderReplayHarness.layerWithRegistry(
-    { name: "fleet-thread-read" },
+    { name },
     ProviderAdapterRegistry.layerFromAdapters([
       {
         instanceId,
@@ -305,15 +335,19 @@ it.effect("reads newest thread history by default and follows explicit cursors",
         openSession: () => Effect.die("History reads do not execute provider turns."),
       },
     ]),
-    { databaseLayer: database, runEffectWorker: false },
+    { databaseLayer: database, runEffectWorker: false, settings },
   );
-  const layer = ThreadManagement.layer.pipe(
+  return ThreadManagement.layer.pipe(
     Layer.provideMerge(orchestrator),
     Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(database))),
     Layer.provide(database),
-    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(ServerSettings.layerTest(settings)),
     Layer.provide(NodeServices.layer),
   );
+};
+
+it.effect("reads newest thread history by default and follows explicit cursors", () => {
+  const layer = realThreads("fleet-thread-read", { threadGroupsEnabled: true });
   return Effect.gen(function* () {
     const commands = yield* Orchestrator.OrchestratorV2;
     const sink = yield* EventSink.EventSinkV2;
@@ -342,6 +376,12 @@ it.effect("reads newest thread history by default and follows explicit cursors",
       dispatchMode: { type: "start_immediately" },
       createdBy: "user",
       creationSource: "web",
+    });
+    yield* commands.dispatch({
+      type: "thread.group.set",
+      commandId: CommandId.make("fleet-read:group"),
+      threadId,
+      group: { id: "release", name: "Release" },
     });
     const run = (yield* threads.getThreadRecords(threadId, ["runs"])).runs[0];
     if (run === undefined) throw new Error("The history fixture has no run.");
@@ -375,7 +415,8 @@ it.effect("reads newest thread history by default and follows explicit cursors",
         },
       })),
     });
-    const { layer: fleetLayer } = setup(threads);
+    // Thread groups on: a read thread shows its group, as t3_thread_read does.
+    const { layer: fleetLayer } = setup(threads, { threadGroupsEnabled: true });
     yield* Effect.gen(function* () {
       const fleet = yield* FleetService.FleetService;
       const read = (cursor: { afterPosition?: number; beforePosition?: number }) =>
@@ -390,6 +431,7 @@ it.effect("reads newest thread history by default and follows explicit cursors",
           .pipe(Effect.flatMap(decodeThreadRead));
       const latest = yield* read({});
       expect(latest.items.map((item) => item.text)).toEqual(["middle", "latest"]);
+      expect(latest.thread.group).toEqual({ id: "release", name: "Release" });
       expect(latest.hasMore).toBe(false);
       const beforePosition = latest.earlierPosition;
       if (beforePosition === undefined || beforePosition === null)
@@ -865,5 +907,200 @@ it.effect("sends a correlated manual answer without creating another request", (
       kind: "response",
       requestMessageId: "incoming-request",
     });
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("Home's settle names why the thread cannot settle and how to clear it", () => {
+  const refusal = (cause: unknown) =>
+    new Orchestrator.OrchestratorDispatchError({
+      commandId: CommandId.make("fleet:organize:settle"),
+      commandType: "thread.settle",
+      cause,
+    });
+  let cause: unknown;
+  const { layer } = setup({ dispatch: () => Effect.fail(refusal(cause)) });
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const settle = fleet
+      .execute({
+        actor,
+        request: { op: "threads.organize", input: { threadId, action: "settle" } },
+      })
+      .pipe(Effect.asVoid, Effect.flip);
+    cause = `Thread ${threadId} has a queued message. Send it or remove it from the queue before settling.`;
+    expect(yield* settle).toMatchObject({
+      code: "orchestration_error",
+      message: `Thread ${threadId} has a queued message. Send it or remove it from the queue before settling. t3_queue with this threadId lists it; cancel removes it.`,
+    });
+    // A cause the orchestrator did not write for people stays private.
+    cause = new Error("/private/state.sqlite is locked");
+    expect(yield* settle).toMatchObject({
+      code: "orchestration_error",
+      message: "The operation could not be completed.",
+    });
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect(
+  "lists archived threads only when asked, with or without a project, as t3_thread_list does",
+  () => {
+    const layer = realThreads("fleet-thread-list-archived");
+    return Effect.gen(function* () {
+      const commands = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const create = (id: string, projectId: string) =>
+        commands.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`fleet-archived:create:${id}`),
+          threadId: ThreadId.make(id),
+          projectId: ProjectId.make(projectId),
+          title: id,
+          modelSelection: { instanceId, model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+      yield* create("kept", "first");
+      yield* create("shelved", "first");
+      yield* create("elsewhere", "second");
+      yield* commands.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("fleet-archived:archive"),
+        threadId: ThreadId.make("shelved"),
+      });
+      const { layer: fleetLayer } = setup(threads);
+      yield* Effect.gen(function* () {
+        const fleet = yield* FleetService.FleetService;
+        const list = (input: FleetInput<"threads.list">) =>
+          fleet.execute({ actor, request: { op: "threads.list", input } }).pipe(
+            Effect.flatMap(decodeThreadList),
+            Effect.map((result) =>
+              result.threads
+                .map(
+                  (thread) =>
+                    `${thread.threadId}${thread.archivedAt === undefined ? "" : " archived"}`,
+                )
+                .toSorted(),
+            ),
+          );
+        const first = ProjectId.make("first");
+        for (const archived of [undefined, false]) {
+          const input = archived === undefined ? {} : { archived };
+          expect(yield* list(input)).toEqual(["elsewhere", "kept"]);
+          expect(yield* list({ ...input, projectId: first })).toEqual(["kept"]);
+        }
+        expect(yield* list({ archived: true })).toEqual(["shelved archived"]);
+        expect(yield* list({ archived: true, projectId: first })).toEqual(["shelved archived"]);
+        expect(yield* list({ archived: true, projectId: ProjectId.make("second") })).toEqual([]);
+      }).pipe(Effect.provide(fleetLayer));
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect("filters a thread list as t3_thread_list does", () => {
+  const { layer } = setup(
+    {
+      getShellSnapshot: () =>
+        Effect.succeed({
+          schemaVersion: 1,
+          snapshotSequence: 0,
+          threads: [
+            shell("Café notes", "a", 3, {
+              group: { id: "release", name: "Release" },
+            }),
+            // A subagent still running holds an idle thread, which the list reports as waiting.
+            shell("held", "b", 2, {
+              pendingBackgroundTasks: [{ taskId: "child", kind: "subagent" }],
+            }),
+          ],
+          archivedThreads: [],
+        } as unknown as OrchestrationV2ThreadShellSnapshot),
+    },
+    { threadGroupsEnabled: true },
+  );
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const list = (input: FleetInput<"threads.list">) =>
+      fleet
+        .execute({ actor, request: { op: "threads.list", input } })
+        .pipe(Effect.flatMap(decodeThreadList));
+    // Clients that fill every optional field send an empty status list, which filters nothing.
+    expect((yield* list({ statuses: [] })).total).toBe(2);
+    expect((yield* list({ statuses: ["waiting"] })).threads.map((t) => t.threadId)).toEqual([
+      "held",
+    ]);
+    expect((yield* list({ titleContains: "cafe" })).threads.map((t) => t.threadId)).toEqual([
+      "Café notes",
+    ]);
+    // allProjects wins over a projectId, as it does here.
+    expect((yield* list({ allProjects: true, projectId: ProjectId.make("a") })).total).toBe(2);
+    expect((yield* list({ projectId: ProjectId.make("a") })).threads[0]?.group).toEqual({
+      id: "release",
+      name: "Release",
+    });
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("refuses a reused send request ID with different text, as t3_thread_send does", () => {
+  const replayed = (text: string) =>
+    ({
+      run: { id: RunId.make("first-run"), status: "queued" },
+      delivery: "queued",
+      dispatch: {
+        replayed: true,
+        storedEvents: [
+          {
+            event: {
+              type: "message.updated",
+              payload: { id: MessageId.make("fleet:send:hub:home:worker:same-key"), text },
+            },
+          },
+        ],
+      },
+    }) as never;
+  const { layer } = setup({ sendToThread: () => Effect.succeed(replayed("Run the suite.")) });
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const send = (message: string) =>
+      fleet.execute({
+        actor,
+        request: { op: "threads.send", input: { threadId, message, clientRequestId: "same-key" } },
+      });
+    expect(yield* send("Run the suite.")).toMatchObject({ runId: "first-run" });
+    expect(yield* send("Delete the branch.").pipe(Effect.asVoid, Effect.flip)).toMatchObject({
+      code: "invalid_request",
+      message:
+        "clientRequestId same-key was already used for a different message, so this message was not sent. Use a new clientRequestId.",
+    });
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("Home's rename and send failures do not show the internal command", () => {
+  const refusal = new Orchestrator.OrchestratorDispatchError({
+    commandId: CommandId.make("fleet:rename:hub:home:worker:r1"),
+    commandType: "thread.metadata.update",
+    cause: new Error("/private/state.sqlite is locked"),
+  });
+  const { layer } = setup({
+    dispatch: () => Effect.fail(refusal),
+    sendToThread: () => Effect.fail(refusal),
+    interruptThread: () => Effect.fail(refusal),
+  });
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    for (const request of [
+      { op: "threads.rename", input: { threadId, title: "New title", clientRequestId: "r1" } },
+      { op: "threads.send", input: { threadId, message: "Go", clientRequestId: "r1" } },
+      { op: "threads.interrupt", input: { threadId } },
+    ] as const) {
+      const error = yield* fleet.execute({ actor, request }).pipe(Effect.asVoid, Effect.flip);
+      expect(error, request.op).toMatchObject({
+        code: "orchestration_error",
+        message: "The operation could not be completed.",
+      });
+    }
   }).pipe(Effect.provide(layer));
 });

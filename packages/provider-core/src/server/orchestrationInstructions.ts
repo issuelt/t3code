@@ -1,5 +1,6 @@
 import type { ProviderInteractionMode } from "@t3tools/contracts";
 import type { McpToolExposureMode } from "./mcpSession.ts";
+import { AGENT_FEEDBACK_INSTRUCTIONS } from "./runtimeInstructions.ts";
 
 // In the evals only an OpenAI model (GPT-6 Luna) edited files when asked to restyle T3 Code, so
 // only Codex carries this line.
@@ -30,26 +31,26 @@ Ordinary coding tasks need no T3 tools.
       ? `Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model (native types too), user-asked settings, children past native slots, a separate checkout (\`isolation:"worktree"\`), or \`delegate_task\` by name. Background agent: \`delegate_task\`, never a background \`Agent\`.`
       : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Set \`isolation:"worktree"\` for a separate checkout.`
   } Workflow only when asked.
-- Call \`orchestrator_capabilities\` once per thread before the first \`delegate_task\`; again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so; never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or \`task\`.
+- Call \`orchestrator_capabilities\` once per thread before the first \`delegate_task\`; again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so; never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in shell or \`task\`.
 - Reviews and re-checks: a new \`delegate_task\` by default (brief, prior findings, objections). Fix small findings yourself. Asked for fewer or no delegates: \`task_cancel\` extras, no replacement.
 - If the user wants to keep working with a reviewer, continue the delegate's thread with \`t3_thread_send\` even after the review ends. For native reviewers, use the provider's follow-up tool if available.
 - Give reviewers in separate worktrees a commit they can access or a patch. Before asking a remote reviewer to check unpushed work, run \`git diff --binary\` locally against their base. Include relevant new files and uncommitted edits, then paste the complete patch into the initial task or follow-up.
 - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
-- As a subagent or child, do the work; start subagents only if your task says to.`,
-  `- \`t3_thread_launch\`, \`create_threads\`: top-level threads, only when the user asks for one ("subagent", "delegate", "parallel" never do). Worktree thread: \`workspaceStrategy\` (default: project root, not yours). Honor a requested base; else independent: default branch as \`remote/branch\`, \`startFromOrigin:true\` (no remote: local default); unpublished or dependent: local base. Shell worktrees don't bind threads; no checkout setup in prompts.
-- Given a thread id, \`t3_thread_read\` it first. Settle threads, this one too: \`t3_thread_organize\`.
+- As a subagent or child, do the work; start subagents only if your task says.`,
+  `- \`t3_thread_launch\`, \`create_threads\`: top-level threads only when the user asks for one ("subagent", "delegate", "parallel" never do). Worktree thread: \`workspaceStrategy\` (default: project root, not yours). Honor a requested base; else independent: default branch as \`remote/branch\`, \`startFromOrigin:true\` (no remote: local default); unpublished or dependent: local base. Shell worktrees don't bind threads; no checkout setup in prompts.
+- Given a thread id, \`t3_thread_read\` first. Settle threads, this one too: \`t3_thread_organize\`.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 - Mention a thread in replies by its \`link\`, verbatim, never a title or bare id.
-- Logins, tokens, PINs, pairing codes or sudo passwords only the user has: \`request_secret\` (no chat ask or handoff; not for access you have). If \`sudo -n <cmd>\` wants a password: \`delivery: "file"\`, then \`sudo -S -p '' <cmd> < "$file"\`; stdin carries it; pass other input as a file. Asked only to schedule: \`schedule_task\` without running its prompt.
-- Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
+- Logins, tokens, PINs, pairing codes or sudo passwords only the user has: \`request_secret\` (no chat ask or handoff; not for access you have). \`sudo -n\` wants a password: reuse this thread's sudo file (<24h, same user@host) or \`delivery: "file"\`, then \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Asked only to schedule: \`schedule_task\`, don't run its prompt.
+- Add or change an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
 ${widgetRouting ? WIDGET_ROUTING : ""}${
     themeRouting
       ? THEME_ROUTING
       : // Leading with the tool makes a harness that reads its description peek at T3's theme before a project edit.
         `- \`t3_theme_set\` also arranges T3 Code's sidebar thread rows when asked by name (never settings.json). T3 source: only on request; other sidebars: project files.
 `
-  }- T3 tools may load late: try a name once before calling it absent.`,
+  }- T3 tools may load late: try once before calling one absent.`,
   `### Visuals and preview
 
 - Chart trends and comparisons. Show charts and requested visuals here via \`html_preview\` (HTML path or inline), then \`html_render\`. Disk screenshots and text don't count. Start no server for this. Local images: absolute paths, unresized. Page tools write only on request, never to show results. Images to post, send or reuse: a \`.png\` path, never \`html_render\`.
@@ -118,8 +119,6 @@ export function t3AcpPromptWithInstructions(input: {
   readonly state: T3AcpInstructionState;
   readonly previousState?: T3AcpInstructionState;
 }): string {
-  // Native slash commands must remain at the start of the prompt.
-  if (input.prompt.trimStart().startsWith("/")) return input.prompt;
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
@@ -148,18 +147,65 @@ export function t3AcpPromptWithInstructions(input: {
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
+const T3_PROMPT_START = /^<t3_code(?:_orchestration)?_instructions>/;
 const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
   /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
-// buildRuntimeInstructions' block always opens with this and is always the prompt's last block.
-const T3_RUNTIME_INSTRUCTIONS =
-  /^\s*<runtime_info>In case you're asked: you are running in T3 Code/;
+const T3_RUNTIME_START = "<runtime_info>In case you're asked: you are running in T3 Code";
+const FEEDBACK_LINES = Object.values(AGENT_FEEDBACK_INSTRUCTIONS).filter((line) => line !== "");
+
+/** Skips an optional `open...close` section; indexOf keeps the scan linear. */
+const skipSection = (text: string, open: string, close: string): string | null => {
+  if (!text.startsWith(open)) return text;
+  const end = text.indexOf(close, open.length);
+  return end === -1 ? null : text.slice(end + close.length).trimStart();
+};
+
+/** Whether `text` is exactly a buildRuntimeInstructions block; a quoted one with more text after is not. */
+function isT3RuntimeBlock(text: string): boolean {
+  const infoEnd = text.indexOf("</runtime_info>");
+  if (infoEnd === -1 || /[\r\n]/.test(text.slice(0, infoEnd))) return false;
+  const rest = skipSection(
+    text.slice(infoEnd + "</runtime_info>".length).trimStart(),
+    "<pull_request_linking>",
+    "</pull_request_linking>",
+  );
+  if (rest === null) return false;
+  const feedback = FEEDBACK_LINES.find((line) => rest.startsWith(line)) ?? "";
+  return (
+    skipSection(
+      rest.slice(feedback.length).trimStart(),
+      "<workspace_folders>",
+      "</workspace_folders>",
+    ) === ""
+  );
+}
+
+/** Whether text opens like T3's prompt envelope, before its end has been seen. */
+export function startsWithT3PromptInstructions(text: string): boolean {
+  return T3_PROMPT_START.test(text);
+}
+
+/** The display cut can split the envelope or a trailing runtime block. */
+export function mayContainT3PromptInstructions(text: string): boolean {
+  return T3_PROMPT_START.test(text) || text.includes(T3_RUNTIME_START);
+}
+
+/** Where the user's text ends before a trailing runtime block, or -1 when the text ends otherwise. */
+export function t3RuntimeSuffixStart(text: string): number {
+  const start = text.lastIndexOf(T3_RUNTIME_START);
+  if (start === -1 || !isT3RuntimeBlock(text.slice(start))) return -1;
+  return text.slice(0, start).replace(/(?:^\s+|\r?\n)$/, "").length;
+}
 
 /** Unwraps T3's prompt envelope and drops its runtime block when a provider echoes or replays a user prompt. */
 export function stripT3PromptInstructions(text: string): string {
-  if (T3_RUNTIME_INSTRUCTIONS.test(text)) return "";
-  const match = T3_PROMPT_INSTRUCTIONS_ENVELOPE.exec(text);
-  if (match === null) return text;
-  return match[1] ?? match[2] ?? "";
+  if (T3_PROMPT_START.test(text)) {
+    const match = T3_PROMPT_INSTRUCTIONS_ENVELOPE.exec(text);
+    return match?.[1] ?? match?.[2] ?? text;
+  }
+  // ACP can append changed runtime instructions to a plain follow-up without a separator.
+  const end = t3RuntimeSuffixStart(text);
+  return end === -1 ? text : text.slice(0, end);
 }
 
 const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>

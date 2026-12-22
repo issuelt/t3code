@@ -124,7 +124,11 @@ const boxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) => {
     getShellSnapshot: () => linked.pipe(Effect.map((shell) => ({ threads: [shell] }) as never)),
     sendToThread: (input) =>
       Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] })).pipe(
-        Effect.as({ run: run("running"), delivery: "started" } as never),
+        Effect.as({
+          run: run("running"),
+          delivery: "started",
+          dispatch: { sequence: 0, storedEvents: [] },
+        } as never),
       ),
     dispatch: (command) =>
       Ref.update(seen, (current) => ({
@@ -466,16 +470,15 @@ const makeLaptop = Effect.gen(function* () {
     name: string,
     args: Record<string, unknown>,
     capabilities?: ReadonlySet<McpInvocationContext.McpCapability>,
+    threadGroups?: boolean,
   ) =>
-    server
-      .callTool({ name, arguments: args })
-      .pipe(
-        Effect.provideService(
-          McpInvocationContext.McpInvocationContext,
-          scopeOf(caller, capabilities),
-        ),
-        Effect.provideService(McpSchema.McpServerClient, mcpClient),
-      );
+    server.callTool({ name, arguments: args }).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...scopeOf(caller, capabilities),
+        ...(threadGroups === undefined ? {} : { threadGroups }),
+      }),
+      Effect.provideService(McpSchema.McpServerClient, mcpClient),
+    );
   const callClient = (
     name: string,
     args: Record<string, unknown>,
@@ -549,6 +552,47 @@ it.effect("an external client reaches a linked environment and respects its own 
       );
       expect(sent.isError).toBe(false);
       expect((yield* Ref.get(seen)).sends).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  {
+    name: "names the setting when the machine there has Thread groups off",
+    capabilities: { threadGroups: true },
+    expected:
+      'Thread groups is off on "Box". Turn it on with t3_environment_preferences_update (threadGroupsEnabled: true) and this environmentId, or the user can in its Settings → Labs.',
+  },
+  {
+    name: "says an older machine there has no thread groups",
+    capabilities: {},
+    expected: '"Box" runs a T3 Code version without thread groups. It needs an update first.',
+  },
+])("a thread group call to a linked environment $name", ({ capabilities, expected }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const seen = yield* Ref.make<Seen>(nothingSeen);
+      const session = yield* Ref.make("");
+      const boxServer = yield* servePeer(
+        descriptorOf("environment-box", "Box", capabilities),
+        boxTools(seen, session),
+      );
+      const laptopServer = yield* makeLaptop;
+      yield* linkTo(laptopServer.links, boxServer, "full-access");
+      const result = yield* laptopServer.call(
+        "thread:laptop-home",
+        "t3_thread_group",
+        {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          action: "group",
+          group: { id: "group-fixture", name: "Fixture" },
+        },
+        undefined,
+        true,
+      );
+      expect(failureOf(result)).toMatchObject({ code: "capability_denied", message: expected });
+      expect((yield* Ref.get(seen)).stops).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

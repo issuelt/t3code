@@ -12,6 +12,7 @@ import type { createThreadEnvironmentAtoms } from "./threadCommands.ts";
 import { sameData, sameDataIgnoring } from "./sameData.ts";
 
 import {
+  canForkFromRun,
   canForkProjectedAssistantItem,
   deriveThreadQueueWorkflowState,
   getUserQueuedThreadRuns,
@@ -48,7 +49,10 @@ import {
   type ThreadPendingUserOnlyRequest,
 } from "./threadRequests.ts";
 import { arrayElementsEqual, arrayElementsEqualBy, parseThreadKey, threadKey } from "./entities.ts";
-import { getProjectionArrayReplacementIndex } from "./orchestrationV2Projection.ts";
+import {
+  getProjectionArrayReplacementIndex,
+  replaceProjectionArrayItem,
+} from "./orchestrationV2Projection.ts";
 
 const NO_FORK = Atom.make(null);
 const EMPTY_VISIBLE_TURN_ITEMS: OrchestrationV2ThreadProjection["visibleTurnItems"] = Object.freeze(
@@ -293,14 +297,46 @@ function toThreadStructureThread(thread: AppThread): ThreadStructureThread {
   return structure;
 }
 
-function toThreadStructure(projection: OrchestrationV2ThreadProjection): ThreadStructure {
+// `held` mirrors `previousSource`: rows held through streamed text differ only in stripped fields.
+function toStructureArray<T, S>(
+  source: ReadonlyArray<T>,
+  previousSource: ReadonlyArray<T> | undefined,
+  held: ReadonlyArray<S> | undefined,
+  convert: (item: T) => S,
+): ReadonlyArray<S> {
+  if (previousSource === undefined || held === undefined) return source.map(convert);
+  if (source === previousSource) return held;
+  const index = getProjectionArrayReplacementIndex(previousSource, source);
+  return index === undefined
+    ? source.map(convert)
+    : replaceProjectionArrayItem(held, index, convert(source[index]!));
+}
+
+function toThreadStructure(
+  projection: OrchestrationV2ThreadProjection,
+  previousProjection: OrchestrationV2ThreadProjection | null,
+  held: ThreadStructure | undefined,
+): ThreadStructure {
+  // Cached per projection, so `held` matches the previous projection's presentation.
   const presented = withPendingAgentMessages(projection);
+  const previousPresented =
+    previousProjection === null ? null : withPendingAgentMessages(previousProjection);
   const { updatedAt: _updatedAt, ...structure } = presented;
   return {
     ...structure,
     thread: toThreadStructureThread(projection.thread),
-    turnItems: projection.turnItems.map(toThreadStructureTurnItem),
-    visibleTurnItems: presented.visibleTurnItems.map(toThreadStructureVisibleTurnItem),
+    turnItems: toStructureArray(
+      projection.turnItems,
+      previousProjection?.turnItems,
+      held?.turnItems,
+      toThreadStructureTurnItem,
+    ),
+    visibleTurnItems: toStructureArray(
+      presented.visibleTurnItems,
+      previousPresented?.visibleTurnItems,
+      held?.visibleTurnItems,
+      toThreadStructureVisibleTurnItem,
+    ),
   };
 }
 
@@ -493,7 +529,7 @@ export function makeThreadStructureSelector() {
     ) {
       previous = {
         environmentId: next.environmentId,
-        projection: toThreadStructure(next.projection),
+        projection: toThreadStructure(next.projection, previousProjection, previous?.projection),
       };
     }
     // Comparing the latest projection lets consecutive replacements bypass history scans.
@@ -541,11 +577,29 @@ export function makeVisibleTurnItemsSelector() {
   };
 }
 
-/** @public */
+/**
+ * Each new structure publishes new rows, as readers of the quiet thread expect, even when the
+ * structure kept its rows.
+ * @public
+ */
 export function makeQuietVisibleTurnItemsSelector() {
   const projectQuestionHistory = createQuestionHistoryProjector<ThreadStructureVisibleTurnItem>();
-  return (thread: EnvironmentThreadStructure | null) =>
-    thread === null ? EMPTY_THREAD_STRUCTURE_TURN_ITEMS : projectQuestionHistory(thread.projection);
+  let previousThread: EnvironmentThreadStructure | null = null;
+  let previousRows: ReadonlyArray<ThreadStructureVisibleTurnItem> | null = null;
+  let value = EMPTY_THREAD_STRUCTURE_TURN_ITEMS;
+  return (thread: EnvironmentThreadStructure | null) => {
+    if (thread === null) {
+      previousThread = null;
+      previousRows = null;
+      value = EMPTY_THREAD_STRUCTURE_TURN_ITEMS;
+    } else if (thread !== previousThread) {
+      const rows = projectQuestionHistory(thread.projection);
+      value = rows === previousRows ? rows.slice() : rows;
+      previousThread = thread;
+      previousRows = rows;
+    }
+    return value;
+  };
 }
 
 /**
@@ -902,6 +956,8 @@ export function createEnvironmentThreadDetailAtoms<E>(
       const capabilities = source?.providerSessions.find(
         (session) => session.id === provider?.providerSessionId,
       )?.capabilities;
+      const run = source?.runs.find((candidate) => candidate.id === item.runId);
+      if (run && !canForkFromRun(run)) return null;
       return canForkProjectedAssistantItem({ projectedItem, capabilities })
         ? { sourceThreadId, runId: projectedItem.item.runId }
         : null;

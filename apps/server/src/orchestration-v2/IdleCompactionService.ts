@@ -98,6 +98,7 @@ export const make = Effect.gen(function* () {
           ],
           {
             messageRunIds: [run.id],
+            turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
             turnItemStatuses: ["pending", "running", "waiting"],
             // The latest run, active runs that hold background work, and rolled-back runs whose
             // items it ignores.
@@ -187,7 +188,7 @@ export const make = Effect.gen(function* () {
     // Run ordinal behind each waiting timer, so a late update for an earlier run cannot replace it.
     const timerRuns = new Map<ThreadId, { readonly ordinal: number }>();
     yield* forkParked(
-      Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
+      Stream.runForEach(orchestrator.streamReactorEvents("lifecycle"), (event) => {
         if (event.type !== "run.updated" || event.payload.status !== "completed")
           return Effect.void;
         const { threadId, payload: run } = event;

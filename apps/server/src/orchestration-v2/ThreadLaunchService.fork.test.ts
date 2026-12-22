@@ -52,6 +52,7 @@ import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import { reusedRequestIdConflicts } from "../mcp/OrchestratorMcpService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1257,4 +1258,69 @@ it.effect.each(["held", "original signal", "terminal signal"])(
         ["First", "Independent"],
       );
     }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+// Home's threads.send uses one ID for command and message; t3_thread_send derives two.
+it.effect.each(
+  [
+    { name: "a Home signal", target: "home:reuse-signal", signal: true },
+    { name: "a recorded Home send", target: "home:reuse-recorded", signal: false },
+    { name: "a plain thread", target: "reuse-plain", signal: false },
+  ].flatMap((variant) => [
+    { ...variant, ids: "one ID" },
+    { ...variant, target: `${variant.target}-two`, ids: "two IDs" },
+  ]),
+)(
+  "a reused request ID refuses only changed text, for $name with $ids",
+  ({ target, signal, ids }) => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const { threadId } = yield* launches.launch(
+        launchInput({ command: `create-${target}`, thread: target }),
+      );
+      const messageId = MessageId.make(
+        ids === "one ID" ? `${target}:command` : `${target}:message`,
+      );
+      const send = (text: string) =>
+        threads.sendToThread({
+          threadId,
+          projectId,
+          commandId: CommandId.make(`${target}:command`),
+          messageId,
+          linkedSender: {
+            threadId: ThreadId.make("worker"),
+            environmentId: EnvironmentId.make("peer"),
+            title: "Worker",
+          },
+          mode: "queue",
+          text,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "mcp",
+          ...(signal
+            ? {
+                homeSignal: {
+                  kind: "decision" as const,
+                  environmentId: EnvironmentId.make("peer"),
+                  runId: RunId.make(`${target}:run`),
+                },
+              }
+            : {}),
+        });
+      const first = yield* send("Ship it");
+      assert.isFalse(reusedRequestIdConflicts(first, messageId, "Ship it"));
+      const retry = yield* send("Ship it");
+      assert.isFalse(reusedRequestIdConflicts(retry, messageId, "Ship it"));
+      const changed = yield* send("Do not ship it");
+      assert.isTrue(reusedRequestIdConflicts(changed, messageId, "Do not ship it"));
+      if (first.delivery !== "recorded" && retry.delivery !== "recorded")
+        assert.equal(retry.message.id, first.message.id);
+      const projection = yield* threads.getThreadProjection(threadId);
+      const sent = projection.messages.filter((message) => message.role === "user");
+      assert.lengthOf(sent, first.delivery === "recorded" ? 0 : 1);
+      assert.lengthOf(projection.runs, first.delivery === "recorded" ? 0 : 1);
+    }).pipe(Effect.provide(harness.layer));
+  },
 );

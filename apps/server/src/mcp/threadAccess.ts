@@ -164,7 +164,8 @@ export const dispatchFailure = (
   error._tag === "OrchestratorProviderSelectionBusyError"
     ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
     : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
-        error._tag === "OrchestratorSubagentThreadReadOnlyError"
+        error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
+        error._tag === "OrchestratorThreadMovedError"
       ? new OrchestratorMcpFailure({ code: "thread_not_sendable", message: error.message })
       : (error._tag === "OrchestratorDispatchError" ||
             error._tag === "OrchestratorCommandRejectedError") &&
@@ -174,7 +175,27 @@ export const dispatchFailure = (
             code: "orchestration_error",
             message: Array.from(error.cause).slice(0, 1000).join(""),
           })
-        : unavailable();
+        : error._tag === "OrchestratorCommandPreviouslyRejectedError"
+          ? new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: Array.from(error.detail).slice(0, 1000).join(""),
+            })
+          : unavailable();
+
+// The orchestrator's reason serves people too, so the agent's way out is added here.
+const QUEUED_SETTLE_BLOCKER =
+  "has a queued message. Send it or remove it from the queue before settling.";
+
+/** `dispatchFailure` for a settle, naming the tool that clears a queued message. */
+export const settleFailure = (error: Parameters<typeof dispatchFailure>[0]) => {
+  const failure = dispatchFailure(error);
+  return failure.message.endsWith(QUEUED_SETTLE_BLOCKER)
+    ? new OrchestratorMcpFailure({
+        code: failure.code,
+        message: `${failure.message} t3_queue with this threadId lists it; cancel removes it.`,
+      })
+    : failure;
+};
 
 export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;
