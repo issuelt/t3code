@@ -1165,7 +1165,9 @@ function threadPullRequests(
 }
 
 // Awaited background work keeps a thread live after its turn ends, as auto-settle and the sidebar treat it.
-function threadStatus(shell: OrchestrationV2ThreadShell): OrchestratorMcpThreadListItem["status"] {
+export function threadStatus(
+  shell: OrchestrationV2ThreadShell,
+): OrchestratorMcpThreadListItem["status"] {
   if (shell.activityRunStatus != null) return shell.activityRunStatus;
   if (shell.status === "failed") return shell.status;
   return backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
@@ -1758,7 +1760,7 @@ function timelineItemsWithinBudget(
  * How many leading rows of a thread list page fit THREAD_RESULT_MAX_BYTES. Never zero for a
  * non-empty page, so paging always moves on.
  */
-function threadListRowsWithinBudget(
+export function threadListRowsWithinBudget(
   envelope: Omit<OrchestratorMcpThreadListResult, "threads" | "nextCursor">,
   rows: ReadonlyArray<OrchestratorMcpThreadListItem>,
 ): number {

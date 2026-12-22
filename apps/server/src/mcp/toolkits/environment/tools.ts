@@ -24,8 +24,9 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
+// Older linked machines omit some fields; a decoding default would report them as set.
 const PreferenceFields = {
-  environmentName: ServerSettings.fields.environmentName,
+  environmentName: ServerSettingsPatch.fields.environmentName,
   defaultThreadEnvMode: ServerSettings.fields.defaultThreadEnvMode,
   newWorktreesStartFromOrigin: ServerSettings.fields.newWorktreesStartFromOrigin,
   enableProviderUpdateChecks: ServerSettings.fields.enableProviderUpdateChecks,
@@ -36,7 +37,7 @@ const PreferenceFields = {
     customInstructions: Schema.String,
     truncated: Schema.Boolean,
   }),
-  threadGroupsEnabled: ServerSettings.fields.threadGroupsEnabled,
+  threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
 };
 const shared = {
   failure: OrchestratorMcpFailure,
