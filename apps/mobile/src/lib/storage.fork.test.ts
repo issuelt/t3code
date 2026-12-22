@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => {
   const values = new Map<string, string>();
@@ -101,8 +101,22 @@ vi.mock("react-native", () => ({
   },
 }));
 
-import { loadPreferences, savePreferencesPatch } from "../persistence/imperative";
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as MobileDatabase from "../persistence/mobile-database";
+import * as MobilePreferences from "../persistence/mobile-preferences";
+import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
 import { DEFAULT_WIDGET_CONFIGURATION } from "../widgets/subscriptionWidgetPreferences";
+
+// Provided per test: the store caches its last clean read, as upstream's storage.test.ts notes.
+const PreferencesLayer = MobilePreferences.layer.pipe(
+  Layer.provide(Layer.merge(MobileDatabase.layer, MobileSecureStorage.layer)),
+);
+const Store = MobilePreferences.MobilePreferencesStore;
+const loadPreferences = Store.pipe(Effect.flatMap((store) => store.load));
+const savePreferencesPatch = (patch: Partial<MobilePreferences.Preferences>) =>
+  Store.pipe(Effect.flatMap((store) => store.savePatch(patch)));
 
 describe("mobile connection storage (fork preferences)", () => {
   beforeEach(() => {
@@ -110,72 +124,81 @@ describe("mobile connection storage (fork preferences)", () => {
     vi.clearAllMocks();
   });
 
-  it("persists independent light and dark theme choices", async () => {
-    mocks.setPreferencesJson(
-      JSON.stringify({
+  effectIt.effect("persists independent light and dark theme choices", () =>
+    Effect.gen(function* () {
+      mocks.setPreferencesJson(
+        JSON.stringify({
+          themeId: "grove",
+          lightThemeId: "iris",
+          darkThemeId: "ocean",
+          themeMode: "system",
+        }),
+        10,
+      );
+      expect(yield* loadPreferences).toEqual({
         themeId: "grove",
         lightThemeId: "iris",
         darkThemeId: "ocean",
         themeMode: "system",
-      }),
-      10,
-    );
+      });
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
 
-    await expect(loadPreferences()).resolves.toEqual({
-      themeId: "grove",
-      lightThemeId: "iris",
-      darkThemeId: "ocean",
-      themeMode: "system",
-    });
-  });
+  effectIt.effect(
+    "retains independent usage widget profiles across preference reloads and other edits",
+    () =>
+      Effect.gen(function* () {
+        const subscriptionWidgets = {
+          defaults: DEFAULT_WIDGET_CONFIGURATION,
+          widgets: {
+            "12": {
+              ...DEFAULT_WIDGET_CONFIGURATION,
+              accountIds: ["codex:personal@example.com"],
+              resetDisplay: "remaining" as const,
+              quotaResetDisplays: { session: "both" as const },
+              showEnvironment: true,
+              theme: "dark" as const,
+            },
+            "13": {
+              ...DEFAULT_WIDGET_CONFIGURATION,
+              grouping: "pooled" as const,
+              showResetTimes: false,
+              showEnvironment: false,
+            },
+          },
+        };
+        yield* savePreferencesPatch({ subscriptionWidgets });
+        yield* savePreferencesPatch({ baseFontSize: 17 });
+        expect(yield* loadPreferences).toEqual({ subscriptionWidgets, baseFontSize: 17 });
+      }).pipe(Effect.provide(PreferencesLayer)),
+  );
 
-  it("retains independent usage widget profiles across preference reloads and other edits", async () => {
-    const subscriptionWidgets = {
-      defaults: DEFAULT_WIDGET_CONFIGURATION,
-      widgets: {
-        "12": {
-          ...DEFAULT_WIDGET_CONFIGURATION,
-          accountIds: ["codex:personal@example.com"],
-          resetDisplay: "remaining" as const,
-          quotaResetDisplays: { session: "both" as const },
-          showEnvironment: true,
-          theme: "dark" as const,
-        },
-        "13": {
-          ...DEFAULT_WIDGET_CONFIGURATION,
-          grouping: "pooled" as const,
-          showResetTimes: false,
-          showEnvironment: false,
-        },
-      },
-    };
-    await savePreferencesPatch({ subscriptionWidgets });
-    await savePreferencesPatch({ baseFontSize: 17 });
-    await expect(loadPreferences()).resolves.toEqual({ subscriptionWidgets, baseFontSize: 17 });
-  });
+  effectIt.effect("persists Material You independently for each appearance", () =>
+    Effect.gen(function* () {
+      const themes = { lightThemeId: "material-you", darkThemeId: "ocean" } as const;
+      yield* savePreferencesPatch(themes);
+      expect(yield* loadPreferences).toEqual(themes);
+      yield* savePreferencesPatch({ lightThemeId: "t3-chat" });
+      expect(yield* loadPreferences).toEqual({ ...themes, lightThemeId: "t3-chat" });
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
 
-  it("persists Material You independently for each appearance", async () => {
-    const themes = { lightThemeId: "material-you", darkThemeId: "ocean" } as const;
-    await savePreferencesPatch(themes);
-    await expect(loadPreferences()).resolves.toEqual(themes);
-    await savePreferencesPatch({ lightThemeId: "t3-chat" });
-    await expect(loadPreferences()).resolves.toEqual({ ...themes, lightThemeId: "t3-chat" });
-  });
+  effectIt.effect.each([true, false])(
+    "drops the removed Android layout preference (%s)",
+    (enabled) =>
+      Effect.gen(function* () {
+        mocks.setPreferencesJson(
+          JSON.stringify({ materialYouStyleLayoutEnabled: enabled, lightThemeId: "t3-chat" }),
+          10,
+        );
+        expect(yield* loadPreferences).toEqual({ lightThemeId: "t3-chat" });
+      }).pipe(Effect.provide(PreferencesLayer)),
+  );
 
-  it.each([true, false])("drops the removed Android layout preference (%s)", async (enabled) => {
-    mocks.setPreferencesJson(
-      JSON.stringify({
-        materialYouStyleLayoutEnabled: enabled,
-        lightThemeId: "t3-chat",
-      }),
-      10,
-    );
-    await expect(loadPreferences()).resolves.toEqual({ lightThemeId: "t3-chat" });
-  });
-
-  it("drops the removed theme transition preference", async () => {
-    mocks.setPreferencesJson(JSON.stringify({ themeTransition: "circle-bottom-left" }), 10);
-
-    await expect(loadPreferences()).resolves.toEqual({});
-  });
+  effectIt.effect("drops the removed theme transition preference", () =>
+    Effect.gen(function* () {
+      mocks.setPreferencesJson(JSON.stringify({ themeTransition: "circle-bottom-left" }), 10);
+      expect(yield* loadPreferences).toEqual({});
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
 });

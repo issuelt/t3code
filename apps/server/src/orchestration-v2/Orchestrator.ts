@@ -14863,10 +14863,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ) {
     const projection = yield* loadProjectionForCommand(
       command,
-      ["runs", "messages", "nodes", "attempts", "turnItems"],
-      // Cancelling reads the queued run's own message and root node, never a settled leaf.
+      ["runs", "messages", "nodes", "attempts", "subagents", "turnItems"],
+      // Cancelling reads the queued run's own message, root node and tasks, never a settled leaf.
       {
         runIds: [command.runId],
+        subagentRunIds: [command.runId],
         turnItemTypes: [],
         messageRoles: ["user"],
         messageRunIds: [command.runId],
@@ -14899,7 +14900,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection: {
           ...projection,
           runs: [...projection.runs, ...parent.runs],
-          subagents: parent.subagents,
+          subagents: [...projection.subagents, ...parent.subagents],
         },
         parentRunId,
         disposition: "disposed",

@@ -167,6 +167,7 @@ import {
   useEnvironmentThreadRefs,
   useProjects,
   useServerConfigs,
+  useHomeServerConfigs,
   useThreadHasSubagents,
   waitForProject,
 } from "../state/entities";
@@ -635,8 +636,10 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
+  const homeServerConfigs = useHomeServerConfigs();
   const activeThreadIsHome =
-    !!activeThread && activeThreadServerConfig?.settings.home.threadId === activeThread.id;
+    !!activeThread &&
+    homeServerConfigs.get(activeThread.environmentId)?.settings.home.threadId === activeThread.id;
   const activeThreadIsHomeFolder = !!activeThread && isHomeThreadId(activeThread.id);
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
@@ -1134,8 +1137,11 @@ function OpenCommandPaletteDialog(props: {
     readonly environmentId: EnvironmentId;
     readonly workspaceRoot: string;
   }) => {
-    const config = serverConfigs.get(project.environmentId);
-    return config === undefined || isHomeProject(project, config.homeWorkspaceRoot);
+    const config =
+      serverConfigs.get(project.environmentId) ??
+      environments.find((environment) => environment.environmentId === project.environmentId)
+        ?.serverConfig;
+    return config == null || isHomeProject(project, config.homeWorkspaceRoot);
   };
   // Pinning from a row keeps rows in place while the palette is open.
   const projectSearchItems = useOrderWhileOpen(

@@ -33,6 +33,8 @@ const UNMANAGEABLE_KEYS: ReadonlySet<string> = new Set([
   "projectScriptOverrides",
   "telemetryTier",
   "telemetryTierUpdatedAt",
+  // Fork: the server writes Home's thread and watches as Home rolls over and watches change.
+  "home",
 ]);
 
 /**
