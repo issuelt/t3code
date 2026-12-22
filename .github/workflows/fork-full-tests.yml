@@ -265,6 +265,13 @@ jobs:
           key: vitest-modules-server-${{ matrix.shard }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
           restore-keys: vitest-modules-server-${{ matrix.shard }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
+      # GitHub's runners are cloud VMs. When their metadata address answers in time,
+      # DirectEndpoints hides LAN routes, as it should, and its LAN test fails.
+      - name: Block the cloud metadata address
+        run: |
+          curl -s -o /dev/null -m 2 -w 'metadata answered %{http_code} in %{time_total}s\n' http://169.254.169.254/ || true
+          sudo iptables -I OUTPUT -d 169.254.169.254 -p tcp --dport 80 -j REJECT --reject-with tcp-reset
+
       - name: Test
         env:
           T3CODE_TRANSFER_BUDGET_REPORT_PATH: ${{ runner.temp }}/t3code-transfer-budget.md
