@@ -867,3 +867,34 @@ it.effect("sends a correlated manual answer without creating another request", (
     });
   }).pipe(Effect.provide(layer));
 });
+
+it.effect("Home's settle names why the thread cannot settle and how to clear it", () => {
+  const refusal = (cause: unknown) =>
+    new Orchestrator.OrchestratorDispatchError({
+      commandId: CommandId.make("fleet:organize:settle"),
+      commandType: "thread.settle",
+      cause,
+    });
+  let cause: unknown;
+  const { layer } = setup({ dispatch: () => Effect.fail(refusal(cause)) });
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const settle = fleet
+      .execute({
+        actor,
+        request: { op: "threads.organize", input: { threadId, action: "settle" } },
+      })
+      .pipe(Effect.asVoid, Effect.flip);
+    cause = `Thread ${threadId} has a queued message. Send it or remove it from the queue before settling.`;
+    expect(yield* settle).toMatchObject({
+      code: "orchestration_error",
+      message: `Thread ${threadId} has a queued message. Send it or remove it from the queue before settling. t3_queue with this threadId lists it; cancel removes it.`,
+    });
+    // A cause the orchestrator did not write for people stays private.
+    cause = new Error("/private/state.sqlite is locked");
+    expect(yield* settle).toMatchObject({
+      code: "orchestration_error",
+      message: "The operation could not be completed.",
+    });
+  }).pipe(Effect.provide(layer));
+});

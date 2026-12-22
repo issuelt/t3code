@@ -59,6 +59,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { dispatchFailure, settleFailure } from "../mcp/threadAccess.ts";
 
 const DEFAULT_LIST_LIMIT = 50;
 const decodeCapabilitiesInput = Schema.decodeEffect(OrchestratorMcpCapabilitiesInput);
@@ -172,10 +173,11 @@ const make = Effect.gen(function* () {
       ? Effect.fail(failure("invalid_request", "threadId is required in another environment."))
       : Effect.succeed(threadId);
 
+  // As the thread tools do: a refusal's own reason, never its private cause.
   const dispatch = (command: OrchestrationV2Command) =>
     threads.dispatch(command).pipe(
       Effect.map((result) => ({ sequence: result.sequence })),
-      Effect.mapError(threadManagementFailure),
+      Effect.mapError(command.type === "thread.settle" ? settleFailure : dispatchFailure),
     );
 
   const loadRequests = (threadId: ThreadId) =>
