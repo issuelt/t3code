@@ -1,13 +1,14 @@
 // oxlint-disable effecttsgo/node-builtin-import -- CI fixture script outside the Effect runtime.
 // Seeds the showcase T3 Code project into a fresh server data folder, then points its threads at
 // the free Replay (dev) provider so a sent message gets a recorded reply instead of a paid model.
+// Run from the checkout under test: the showcase seeder comes from there, not from beside this file.
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
+import * as NodeUrl from "node:url";
 
-import {
-  SHOWCASE_PROJECTS,
-  seedShowcaseEnvironment,
-} from "../../scripts/mobile-showcase-environment.ts";
+const { SHOWCASE_PROJECTS, seedShowcaseEnvironment } = (await import(
+  NodeUrl.pathToFileURL(NodePath.resolve("scripts/mobile-showcase-environment.ts")).href
+)) as typeof import("../../scripts/mobile-showcase-environment.ts");
 
 const [command, baseDir] = process.argv.slice(2);
 if (!baseDir || (command !== "workspace" && command !== "seed")) {

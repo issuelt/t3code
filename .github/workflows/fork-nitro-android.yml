@@ -53,7 +53,9 @@ jobs:
             code="${version##*.}"
             case "$code" in ''|*[!0-9]*) code="$GITHUB_RUN_NUMBER" ;; esac
           else
-            sha="$GITHUB_SHA"
+            # This PR only changes the workflow and its scripts, so build the base commit: like a
+            # release run, the app then comes from a commit that has none of the scripts.
+            sha="${{ github.event.pull_request.base.sha }}"
             version="0.0.0-pr.${{ github.event.pull_request.number }}.$GITHUB_RUN_NUMBER"
             code="$GITHUB_RUN_NUMBER"
           fi
@@ -211,6 +213,22 @@ jobs:
       - name: Drop checkout credentials
         uses: ./.github/actions/drop-checkout-credentials
 
+      # The app and server come from the commit under test; the test scripts come from this
+      # workflow's commit, since a release tag can predate them.
+      - name: Checkout the test scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          path: fork-nitro-scripts
+          persist-credentials: false
+          sparse-checkout: .github/fork-nitro
+          sparse-checkout-cone-mode: false
+
+      - name: Use the test scripts from the workflow's commit
+        run: |
+          echo "NITRO_SCRIPTS=$GITHUB_WORKSPACE/fork-nitro-scripts/.github/fork-nitro" >> "$GITHUB_ENV"
+          echo "- App and server from \`$(git rev-parse HEAD)\`, test scripts from \`$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
@@ -234,7 +252,7 @@ jobs:
       - name: Start the T3 server with fixture data
         run: |
           set -euo pipefail
-          url="$(bash .github/fork-nitro/server.sh start "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT" | tail -n 1)"
+          url="$(bash "$NITRO_SCRIPTS/server.sh" start "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT" | tail -n 1)"
           echo "::add-mask::${url#*#token=}"
           echo "PAIRING_URL=$url" >> "$GITHUB_ENV"
 
@@ -257,13 +275,13 @@ jobs:
           disable-animations: true
           script: |
             mkdir -p nitro-results && adb logcat -c || true
-            python3 -I .github/fork-nitro/emulator_test.py "$(ls nitro-apk/*.apk)" "$(ls fork-apk/*.apk | head -n 1)" nitro-results "$PAIRING_URL" || touch nitro-results/failed
+            python3 -I "$NITRO_SCRIPTS/emulator_test.py" "$(ls nitro-apk/*.apk)" "$(ls fork-apk/*.apk | head -n 1)" nitro-results "$PAIRING_URL" || touch nitro-results/failed
             adb logcat -d > nitro-results/logcat.txt || true
 
       - name: Stop the T3 server
         if: always()
         run: |
-          bash .github/fork-nitro/server.sh stop "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT"
+          bash "$NITRO_SCRIPTS/server.sh" stop "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT"
           cp "$RUNNER_TEMP/t3-nitro/server.log" nitro-results/ 2>/dev/null || true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

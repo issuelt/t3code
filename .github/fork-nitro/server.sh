@@ -2,7 +2,10 @@
 # Starts a T3 server from this checkout with a fresh data folder, the showcase fixture
 # project and the Replay (dev) provider, then prints an emulator pairing URL.
 # Usage: server.sh <start|stop> <base-dir> <port>
+# Run it from the checkout under test; the script itself may live in another checkout.
 set -euo pipefail
+
+seed="$(cd "$(dirname "$0")" && pwd)/seed.ts"
 
 command="$1"
 base="$2"
@@ -39,10 +42,10 @@ case "$command" in
   stop) stop ;;
   start)
     mkdir -p "$base"
-    workspace="$(node .github/fork-nitro/seed.ts workspace "$base")"
+    workspace="$(node "$seed" workspace "$base")"
     mkdir -p "$workspace"
     start
-    node .github/fork-nitro/seed.ts seed "$base"
+    node "$seed" seed "$base"
     # Fixture threads move into V2 at startup, so restart once after seeding.
     stop
     start
