@@ -328,18 +328,16 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         yield* check;
         const { settings } = yield* access;
         return preferences(
-          yield* settings
-            .updateSettings(patch)
-            .pipe(
-              Effect.mapError((error) =>
-                error.operation === "write-managed-setting"
-                  ? new OrchestratorMcpFailure({
-                      code: "capability_denied",
-                      message: error.message,
-                    })
-                  : unavailable(),
-              ),
+          yield* settings.updateSettings(patch).pipe(
+            Effect.mapError((error) =>
+              error.operation === "write-managed-setting"
+                ? new OrchestratorMcpFailure({
+                    code: "capability_denied",
+                    message: error.message,
+                  })
+                : unavailable(),
             ),
+          ),
         );
       });
       return yield* scope.thread === undefined
