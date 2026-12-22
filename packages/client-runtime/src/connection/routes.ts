@@ -174,10 +174,7 @@ export function isDirectUploadConnection(
   const tag = connection?.target._tag;
   if (tag !== "PrimaryConnectionTarget" && tag !== "BearerConnectionTarget") return false;
   try {
-    const hostname = new URL(connection!.httpBaseUrl).hostname;
-    // Browsers resolve every `.localhost` name to loopback (RFC 6761).
-    if (hostname.endsWith(".localhost")) return true;
-    const kind = directAddressKind(hostname, tailscalePeer);
+    const kind = directAddressKind(new URL(connection!.httpBaseUrl).hostname, tailscalePeer);
     return kind === "loopback" || kind === "lan" || kind === "tailnet" || kind === "vpn";
   } catch {
     return false;

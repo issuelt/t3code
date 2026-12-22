@@ -41,7 +41,8 @@
     {
       "number": 35260,
       "takenSha": "d15f7df9d48a8df93bda4e710814c8e349b0b382",
-      "reason": "Inline videos stop when they scroll out of view"
+      "reason": "Inline videos stop when they scroll out of view",
+      "closedUpstream": true
     },
     {
       "number": 38948,
@@ -106,12 +107,6 @@
       "note": "The fork also fixes its two open review findings: silent sockets count as route losses, and removing an environment forgets cached ath hashes. Since sync 20261218 upstream orders cooled-down routes last in the driver and cools a route that drops before it stabilizes; the fork keeps only the cooldown after three losses within three minutes."
     },
     {
-      "number": 45004,
-      "takenSha": "e1ef7271350ebe5403ee52f0cbca7537850deca0",
-      "reason": "An interrupted session lookup no longer drops the provider session's idle timer",
-      "note": "Upstream's idle-timer rework registers the idle checker on its own fiber, which covers this. Since sync 20261215 the fork carries only the regression test."
-    },
-    {
       "number": 46362,
       "takenSha": "46dda4786d18492bafc7d219f0f18f987d0a8eca",
       "reason": "Long event replays stream page by page instead of holding every page in memory"
@@ -138,37 +133,38 @@
     {
       "number": 51765,
       "takenSha": "0ab70295df63f220c62084cc9b95c79aaeff20c9",
-      "reason": "Skin-tone and ZWJ emoji stay one glyph in the terminal"
+      "reason": "Skin-tone and ZWJ emoji stay one glyph in the terminal",
+      "closedUpstream": true
     },
     {
       "number": 51782,
       "takenSha": "99dcdb6ace2a394d0d764f06496926e0e4939b24",
-      "reason": "Pinning environments from two tabs no longer drops one of the pins"
+      "reason": "Pinning environments from two tabs no longer drops one of the pins",
+      "closedUpstream": true
     },
     {
       "number": 52351,
       "takenSha": "f3ef341947be703e4425636ef1ada5d8c421191d",
-      "reason": "Servers on any 127.x address open projects in local editors"
-    },
-    {
-      "number": 52355,
-      "takenSha": "befe5f324999d65dce8168a22fd788fe08f270b7",
-      "reason": ".localhost servers take attachments up to the local size limit"
+      "reason": "Servers on any 127.x address open projects in local editors",
+      "closedUpstream": true
     },
     {
       "number": 52356,
       "takenSha": "cb87edd73112398bf1f3e9b58b8c8b557130fab1",
-      "reason": "A late update for an earlier Claude turn no longer cancels idle compaction"
+      "reason": "A late update for an earlier Claude turn no longer cancels idle compaction",
+      "closedUpstream": true
     },
     {
       "number": 52362,
       "takenSha": "a8c36323357e5e98155363c3c3d9c84bed116c4d",
-      "reason": "A browser tab whose session was revoked shows pairing instead of reconnecting forever"
+      "reason": "A browser tab whose session was revoked shows pairing instead of reconnecting forever",
+      "closedUpstream": true
     },
     {
       "number": 52402,
       "takenSha": "4509e07badf7f7a74ec3d660c7b53e8f1cb1f77a",
-      "reason": "Pasting a $skill or @mention against a word keeps it as typed"
+      "reason": "Pasting a $skill or @mention against a word keeps it as typed",
+      "closedUpstream": true
     },
     {
       "number": 53712,
