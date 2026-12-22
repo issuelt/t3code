@@ -1,0 +1,345 @@
+name: Fork Nitro Android
+
+# Builds upstream's Nitro UI phone app (apps/mobile-nitro, com.t3tools.nitrotrial) on a
+# GitHub-hosted runner, signs it with the fork release key, and tests it on an emulator
+# against a T3 server from the same commit. A dispatch with a release tag builds that tag's
+# commit and adds the APK and its .sha256 to the release; existing assets stay untouched.
+# Upstream's mobile-nitro-cd.yml needs Blacksmith runners and their sticky disk, so this
+# repeats its build steps with actions/cache instead.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/fork-nitro-android.yml
+      - .github/fork-nitro/**
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach the APK to (for example v0.1.17-nightly.20261222.237)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-nitro-android-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and sign
+    if: github.repository == 'issuelt/t3code' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - name: Resolve the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            case "$TAG" in v[0-9]*) ;; *) echo "::error::Tag must look like v1.2.3: $TAG"; exit 1 ;; esac
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null
+            sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+            version="${TAG#v}"
+            # The release counter (last number of the tag) only grows, so updates install over older ones.
+            code="${version##*.}"
+            case "$code" in ''|*[!0-9]*) code="$GITHUB_RUN_NUMBER" ;; esac
+          else
+            # This PR only changes the workflow and its scripts, so build the base commit: like a
+            # release run, the app then comes from a commit that has none of the scripts.
+            sha="${{ github.event.pull_request.base.sha }}"
+            version="0.0.0-pr.${{ github.event.pull_request.number }}.$GITHUB_RUN_NUMBER"
+            code="$GITHUB_RUN_NUMBER"
+          fi
+          {
+            echo "sha=$sha"
+            echo "version=$version"
+            echo "code=$code"
+          } >> "$GITHUB_OUTPUT"
+          echo "- Commit \`$sha\`, versionName \`$version\`, versionCode \`$code\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ steps.version.outputs.sha }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      # A standard runner has 4 cores, 16 GB and about 14 GB free disk; the NDK build and Gradle need more room.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Prepare Android build cache
+        run: |
+          {
+            echo "CCACHE_DIR=$HOME/.cache/ccache"
+            echo "CCACHE_MAXSIZE=3G"
+            echo "CCACHE_COMPILERCHECK=%compiler% -v"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+          sudo apt-get update -qq && sudo apt-get install -y -qq ccache ninja-build
+
+      - name: Cache ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: fork-nitro-ccache-v1-${{ github.run_id }}
+          restore-keys: fork-nitro-ccache-v1-
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Setup Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile-nitro...
+
+      - name: Cache T3Markdown vendor
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/mobile-nitro/Modules/T3Markdown/vendor
+          key: nitro-t3markdown-vendor-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mobile-nitro/Modules/T3Markdown/scripts/vendor.sh', 'apps/mobile/deps/react-native-enriched-markdown-*.tgz', 'apps/mobile/assets/link-icons/**', 'apps/mobile/assets/file-icons/**') }}
+
+      - name: Prepare native Android project
+        run: vp run --filter @t3tools/mobile-nitro prepare:native
+
+      # Built unsigned-for-release (debug key); the next step re-signs with the fork key.
+      - name: Build release APK
+        working-directory: apps/mobile-nitro/android
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease --no-daemon \
+            -PnitroVersionCode="$VERSION_CODE" -PnitroVersionName="$VERSION_NAME" \
+            -PnitroUIAbis=arm64-v8a,x86_64 \
+            -Dorg.gradle.workers.max=3 \
+            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8"
+          ls -la app/build/outputs/apk/release/
+          ccache --show-stats || true
+
+      - name: Sign APK with the fork release key
+        env:
+          KEYSTORE: ${{ secrets.FORK_ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.FORK_ANDROID_KEYSTORE_PASSWORD }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/release.p12"' EXIT
+          (umask 077 && printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.p12")
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          mkdir -p release-nitro
+          apk="release-nitro/T3-Code-Nitro-$VERSION-android.apk"
+          "$apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias t3code-fork --v4-signing-enabled false --out "$apk" \
+            apps/mobile-nitro/android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Verify the APK
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          apk="release-nitro/T3-Code-Nitro-$VERSION-android.apk"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          aapt2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -n 1)"
+          "$apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt"
+          grep -q "SHA-256 digest: 1efbb2ba4b48bd062959684e8bf4b955576e16b907f8853e0490d289a5cf0d22" "$RUNNER_TEMP/certs.txt"
+          "$aapt2" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code):" | tee "$RUNNER_TEMP/badging.txt"
+          grep -q "name='com.t3tools.nitrotrial'" "$RUNNER_TEMP/badging.txt"
+          grep -q "versionName='$VERSION'" "$RUNNER_TEMP/badging.txt"
+          grep -q "'arm64-v8a'" "$RUNNER_TEMP/badging.txt"
+          grep -q "'x86_64'" "$RUNNER_TEMP/badging.txt"
+          (cd release-nitro && sha256sum "$(basename "$apk")" > "$(basename "$apk").sha256")
+          {
+            echo "### Nitro APK"
+            echo '```'
+            cat "$RUNNER_TEMP/badging.txt"
+            cat "release-nitro/$(basename "$apk").sha256"
+            echo "size $(stat -c %s "$apk") bytes"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nitro-android-apk
+          path: release-nitro/
+          if-no-files-found: error
+          retention-days: 14
+
+  emulator-test:
+    name: Emulator test
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SERVER_PORT: "13780"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      # The app and server come from the commit under test; the test scripts come from this
+      # workflow's commit, since a release tag can predate them.
+      - name: Checkout the test scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          path: fork-nitro-scripts
+          persist-credentials: false
+          sparse-checkout: .github/fork-nitro
+          sparse-checkout-cone-mode: false
+
+      - name: Use the test scripts from the workflow's commit
+        run: |
+          echo "NITRO_SCRIPTS=$GITHUB_WORKSPACE/fork-nitro-scripts/.github/fork-nitro" >> "$GITHUB_ENV"
+          echo "- App and server from \`$(git rev-parse HEAD)\`, test scripts from \`$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/scripts...
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nitro-android-apk
+          path: nitro-apk
+
+      # Step 7 installs the normal fork app beside Nitro: the newest fork release's APK.
+      - name: Download the normal fork APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName')"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'T3-Code-[0-9]*-android.apk' --dir fork-apk
+          ls -la fork-apk
+
+      - name: Start the T3 server with fixture data
+        run: |
+          set -euo pipefail
+          url="$(bash "$NITRO_SCRIPTS/server.sh" start "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT" | tail -n 1)"
+          echo "::add-mask::${url#*#token=}"
+          echo "PAIRING_URL=$url" >> "$GITHUB_ENV"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run the seven checks
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          cores: 3
+          ram-size: 4096M
+          disable-animations: true
+          script: |
+            mkdir -p nitro-results && adb logcat -c || true
+            python3 -I "$NITRO_SCRIPTS/emulator_test.py" "$(ls nitro-apk/*.apk)" "$(ls fork-apk/*.apk | head -n 1)" nitro-results "$PAIRING_URL" || touch nitro-results/failed
+            adb logcat -d > nitro-results/logcat.txt || true
+
+      - name: Stop the T3 server
+        if: always()
+        run: |
+          bash "$NITRO_SCRIPTS/server.sh" stop "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT"
+          cp "$RUNNER_TEMP/t3-nitro/server.log" nitro-results/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: nitro-emulator-results
+          path: nitro-results/
+          retention-days: 14
+
+      - name: Require every check to pass
+        run: |
+          cat nitro-results/results.json
+          test ! -e nitro-results/failed
+
+  attach:
+    name: Attach to the release
+    needs: [build, emulator-test]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nitro-android-apk
+          path: nitro-apk
+
+      # Adds two files and changes nothing else: SHA256SUMS, the feeds and every other asset stay as they are.
+      - name: Upload the APK and its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          apk="T3-Code-Nitro-$VERSION-android.apk"
+          cd nitro-apk
+          sha256sum --check "$apk.sha256"
+          snapshot() {
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq '.assets[] | "\(.name) \(.size) \(.digest // "")"' | sort
+          }
+          snapshot > "$RUNNER_TEMP/before"
+          if grep -q -E "^($apk|$apk\.sha256) " "$RUNNER_TEMP/before"; then
+            echo "::error::$TAG already has $apk; delete it first to replace it."
+            exit 1
+          fi
+          gh release upload "$TAG" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY"
+          snapshot > "$RUNNER_TEMP/after"
+          # Every earlier asset must be unchanged, and exactly the two new names added.
+          comm -23 "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" > "$RUNNER_TEMP/changed"
+          test ! -s "$RUNNER_TEMP/changed" || { cat "$RUNNER_TEMP/changed"; echo "::error::Existing assets changed."; exit 1; }
+          test "$(comm -13 "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" | awk '{print $1}' | sort | tr '\n' ' ')" = "$apk $apk.sha256 "
+          {
+            echo "### Attached to $TAG"
+            echo "- \`$apk\` and \`$apk.sha256\`"
+            echo '```'
+            cat "$apk.sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
