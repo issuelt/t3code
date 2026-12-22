@@ -22,6 +22,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   dispatchFailure,
+  settleFailure,
   newCommandId,
   readCaller,
   readThread,
@@ -543,7 +544,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       if (input.action === "settle") {
         return yield* threads
           .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
-          .pipe(Effect.mapError(dispatchFailure));
+          .pipe(Effect.mapError(settleFailure));
       }
       let command: OrchestrationV2Command;
       switch (input.action) {
