@@ -156,7 +156,7 @@ jobs:
           mkdir -p release-nitro
           apk="release-nitro/T3-Code-Nitro-$VERSION-android.apk"
           "$apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-pass env:KEYSTORE_PASSWORD \
-            --ks-key-alias t3code-fork --out "$apk" \
+            --ks-key-alias t3code-fork --v4-signing-enabled false --out "$apk" \
             apps/mobile-nitro/android/app/build/outputs/apk/release/app-release.apk
 
       - name: Verify the APK
@@ -190,3 +190,138 @@ jobs:
           path: release-nitro/
           if-no-files-found: error
           retention-days: 14
+
+  emulator-test:
+    name: Emulator test
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SERVER_PORT: "13780"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/scripts...
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nitro-android-apk
+          path: nitro-apk
+
+      # Step 7 installs the normal fork app beside Nitro: the newest fork release's APK.
+      - name: Download the normal fork APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName')"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'T3-Code-[0-9]*-android.apk' --dir fork-apk
+          ls -la fork-apk
+
+      - name: Start the T3 server with fixture data
+        run: |
+          set -euo pipefail
+          url="$(bash .github/fork-nitro/server.sh start "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT" | tail -n 1)"
+          echo "::add-mask::${url#*#token=}"
+          echo "PAIRING_URL=$url" >> "$GITHUB_ENV"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run the seven checks
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          cores: 3
+          ram-size: 4096M
+          disable-animations: true
+          script: |
+            mkdir -p nitro-results && adb logcat -c || true
+            python3 -I .github/fork-nitro/emulator_test.py "$(ls nitro-apk/*.apk)" "$(ls fork-apk/*.apk | head -n 1)" nitro-results "$PAIRING_URL" || touch nitro-results/failed
+            adb logcat -d > nitro-results/logcat.txt || true
+
+      - name: Stop the T3 server
+        if: always()
+        run: |
+          bash .github/fork-nitro/server.sh stop "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT"
+          cp "$RUNNER_TEMP/t3-nitro/server.log" nitro-results/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: nitro-emulator-results
+          path: nitro-results/
+          retention-days: 14
+
+      - name: Require every check to pass
+        run: |
+          cat nitro-results/results.json
+          test ! -e nitro-results/failed
+
+  attach:
+    name: Attach to the release
+    needs: [build, emulator-test]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nitro-android-apk
+          path: nitro-apk
+
+      # Adds two files and changes nothing else: SHA256SUMS, the feeds and every other asset stay as they are.
+      - name: Upload the APK and its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          apk="T3-Code-Nitro-$VERSION-android.apk"
+          cd nitro-apk
+          sha256sum --check "$apk.sha256"
+          snapshot() {
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq '.assets[] | "\(.name) \(.size) \(.digest // "")"' | sort
+          }
+          snapshot > "$RUNNER_TEMP/before"
+          if grep -q -E "^($apk|$apk\.sha256) " "$RUNNER_TEMP/before"; then
+            echo "::error::$TAG already has $apk; delete it first to replace it."
+            exit 1
+          fi
+          gh release upload "$TAG" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY"
+          snapshot > "$RUNNER_TEMP/after"
+          # Every earlier asset must be unchanged, and exactly the two new names added.
+          comm -23 "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" > "$RUNNER_TEMP/changed"
+          test ! -s "$RUNNER_TEMP/changed" || { cat "$RUNNER_TEMP/changed"; echo "::error::Existing assets changed."; exit 1; }
+          test "$(comm -13 "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" | awk '{print $1}' | sort | tr '\n' ' ')" = "$apk $apk.sha256 "
+          {
+            echo "### Attached to $TAG"
+            echo "- \`$apk\` and \`$apk.sha256\`"
+            echo '```'
+            cat "$apk.sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

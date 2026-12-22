@@ -1,0 +1,193 @@
+"""Drives the Nitro APK on an Android emulator through the seven usability checks.
+
+Uses only adb, uiautomator dumps and screencap. Every step saves a screenshot, the view
+hierarchy and a line in results.json; a person still has to look at the screenshots.
+
+Usage: emulator_test.py <nitro.apk> <fork.apk|-> <out-dir> <pairing-url>
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+
+NITRO = "com.t3tools.nitrotrial"
+FORK = "com.t3tools.t3code.preview"
+THREAD_TITLE = "Make remote coding feel local"
+THREAD_BODY = re.compile(r"612 tests passed|remote-first command center|Moonbase", re.I)
+PROMPT = "Respond with exactly: first fixture turn complete"
+REPLY = "first fixture turn complete"
+
+nitro_apk, fork_apk, out, pairing_url = sys.argv[1:5]
+os.makedirs(out, exist_ok=True)
+results = []
+
+
+def adb(*args, check=True, capture=True):
+    proc = subprocess.run(["adb", *args], capture_output=capture, text=True, timeout=180)
+    if check and proc.returncode != 0:
+        raise RuntimeError(f"adb {' '.join(args)} failed: {proc.stderr or proc.stdout}")
+    return proc.stdout if capture else ""
+
+
+def shot(name):
+    with open(os.path.join(out, f"{name}.png"), "wb") as handle:
+        handle.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=60).stdout)
+
+
+def dump(name=None):
+    raw = subprocess.run(
+        ["adb", "exec-out", "uiautomator", "dump", "--compressed", "/dev/tty"],
+        capture_output=True, text=True, timeout=60,
+    ).stdout
+    xml = raw[raw.find("<?xml"): raw.rfind(">") + 1] if "<?xml" in raw else "<hierarchy/>"
+    if name:
+        with open(os.path.join(out, f"{name}.xml"), "w") as handle:
+            handle.write(xml)
+    try:
+        return ET.fromstring(xml)
+    except ET.ParseError:
+        return ET.fromstring("<hierarchy/>")
+
+
+def labels(node):
+    return f"{node.get('text', '')} {node.get('content-desc', '')}".strip()
+
+
+def find(pattern, root=None, exact=False):
+    root = root if root is not None else dump()
+    for node in root.iter("node"):
+        for value in (node.get("text", ""), node.get("content-desc", "")):
+            if not value:
+                continue
+            if (exact and value.strip() == pattern) or (not exact and re.search(pattern, value, re.I)):
+                return node
+    return None
+
+
+def wait_for(pattern, seconds=60, exact=False):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        node = find(pattern, exact=exact)
+        if node is not None:
+            return node
+        time.sleep(2)
+    return None
+
+
+def tap(node):
+    left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
+    adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+
+
+def alive(package):
+    return adb("shell", "pidof", package, check=False).strip() != ""
+
+
+def record(step, name, passed, detail):
+    shot(name)
+    dump(name)
+    results.append({"step": step, "name": name, "passed": passed, "detail": detail})
+    print(f"step {step} {'PASS' if passed else 'FAIL'}: {detail}", flush=True)
+    with open(os.path.join(out, "results.json"), "w") as handle:
+        json.dump(results, handle, indent=2)
+
+
+def launch():
+    adb("shell", "am", "start", "-W", "-n", f"{NITRO}/.MainActivity")
+
+
+def all_texts():
+    return [labels(node) for node in dump().iter("node") if labels(node)]
+
+
+# 1. Installs and starts.
+adb("install", "-r", nitro_apk)
+launch()
+time.sleep(10)
+record(1, "01-launch", alive(NITRO), f"process alive={alive(NITRO)}; texts={all_texts()[:15]}")
+
+# 2. Pairs. The link fills the Add environment form; the user still taps Add.
+link = "t3nitro://connections/new?" + urllib.parse.urlencode({"pairingUrl": pairing_url})
+adb("shell", f"am start -a android.intent.action.VIEW -d '{link}' {NITRO}")
+add = wait_for(r"^Add environment$", 45)
+shot("02a-form")
+dump("02a-form")
+if add is not None:
+    tap(add)
+paired = wait_for(r"T3 Code|Make remote coding|Threads|Connected", 60)
+time.sleep(5)
+record(2, "02-paired", add is not None and paired is not None,
+       f"add button={'found' if add is not None else 'missing'}; texts={all_texts()[:20]}")
+
+# 3. The thread list shows the seeded thread. Back out of Settings if pairing left us there.
+title = None
+for _ in range(4):
+    title = wait_for(THREAD_TITLE, 20)
+    if title is not None:
+        break
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+record(3, "03-threads", title is not None, f"thread row={'found' if title is not None else 'missing'}")
+
+# 4. The thread opens with its messages.
+body = None
+if title is not None:
+    tap(title)
+    body = wait_for(THREAD_BODY.pattern, 45)
+    time.sleep(3)
+record(4, "04-thread", body is not None, f"message text={'found' if body is not None else 'missing'}")
+
+# 5. A message sends and the Replay reply appears.
+reply = None
+editor = next((n for n in dump().iter("node") if "EditText" in n.get("class", "")), None)
+if editor is not None:
+    tap(editor)
+    time.sleep(1)
+    adb("shell", "input", "text", PROMPT.replace(" ", "%s"))
+    time.sleep(1)
+    shot("05a-typed")
+    dump("05a-typed")
+    send = find(r"^Send( message)?$")
+    if send is not None:
+        tap(send)
+    else:
+        adb("shell", "input", "keyevent", "KEYCODE_ENTER")
+    reply = wait_for(REPLY, 90, exact=True)
+    time.sleep(3)
+record(5, "05-reply", reply is not None,
+       f"editor={'found' if editor is not None else 'missing'}; exact reply node={'found' if reply is not None else 'missing'}")
+
+# 6. Still paired after a force-stop.
+adb("shell", "am", "force-stop", NITRO)
+time.sleep(2)
+launch()
+again = wait_for(THREAD_TITLE, 60)
+pair_form = find(r"^Add environment$|Pairing code")
+record(6, "06-relaunch", again is not None and pair_form is None,
+       f"thread row after relaunch={'found' if again is not None else 'missing'}; pairing form={'shown' if pair_form is not None else 'absent'}")
+
+# 7. The normal fork app installs beside it and both start.
+if fork_apk != "-":
+    adb("install", "-r", fork_apk)
+    adb("shell", "monkey", "-p", FORK, "-c", "android.intent.category.LAUNCHER", "1")
+    time.sleep(12)
+    shot("07a-fork-app")
+    packages = adb("shell", "pm", "list", "packages", "com.t3tools")
+    fork_alive = alive(FORK)
+    launch()
+    time.sleep(5)
+    both = NITRO in packages and FORK in packages
+    record(7, "07-side-by-side", both and fork_alive and alive(NITRO),
+           f"packages={packages.split()}; fork alive={fork_alive}; nitro alive={alive(NITRO)}")
+else:
+    results.append({"step": 7, "passed": False, "detail": "no fork APK"})
+
+with open(os.path.join(out, "results.json"), "w") as handle:
+    json.dump(results, handle, indent=2)
+failed = [r["step"] for r in results if not r["passed"]]
+print("FAILED steps:", failed if failed else "none")
+sys.exit(1 if failed else 0)
