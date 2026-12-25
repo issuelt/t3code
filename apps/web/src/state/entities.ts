@@ -8,6 +8,7 @@ import type {
   EnvironmentProject,
   EnvironmentThread,
   EnvironmentThreadShell,
+  EnvironmentThreadOutline,
   EnvironmentThreadStructure,
   ThreadStructure,
   ThreadStructureVisibleTurnItem,
@@ -23,23 +24,17 @@ import {
   parseThreadKey,
   threadKey,
 } from "@t3tools/client-runtime/state/entities";
+import type { EnvironmentId, NodeId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ThreadIssueLink } from "@t3tools/contracts/issue";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
-  ModelSelection,
-  ScopedProjectRef,
-  ScopedThreadRef,
-  ThreadIssueLink,
-} from "@t3tools/contracts";
-import type {
-  EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2RemoteTaskChild,
   OrchestrationV2ThreadShell,
-  NodeId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentProjects } from "./projects";
 import { useEnvironmentQuery } from "./query";
@@ -149,26 +144,32 @@ const serverConfigEnvironmentIdsAtom = Atom.make((get) => {
 }).pipe(Atom.withLabel("web-server-config-environment-ids"));
 
 type HomeServerConfig = {
+  readonly homeWorkspaceRoot?: string | undefined;
   readonly settings: { readonly home: { readonly threadId: ThreadId | null } };
 };
 
-// Stable until an environment's Home thread changes, so the sidebar skips other config pushes.
+// Stable until an environment's Home thread or folder changes, so the sidebar skips other config pushes.
 const homeServerConfigsAtom = Atom.make((get) => {
   const next = new Map<EnvironmentId, HomeServerConfig>();
   for (const [environmentId, config] of get(environmentPresentations.serverConfigsAtom)) {
-    next.set(environmentId, { settings: { home: { threadId: config.settings.home.threadId } } });
+    next.set(environmentId, {
+      homeWorkspaceRoot: config.homeWorkspaceRoot,
+      settings: { home: { threadId: config.settings.home.threadId } },
+    });
   }
   const previous = Option.getOrNull(get.self<ReadonlyMap<EnvironmentId, HomeServerConfig>>());
   return previous !== null &&
     previous.size === next.size &&
     [...next].every(
-      ([id, config]) => previous.get(id)?.settings.home.threadId === config.settings.home.threadId,
+      ([id, config]) =>
+        previous.get(id)?.settings.home.threadId === config.settings.home.threadId &&
+        previous.get(id)?.homeWorkspaceRoot === config.homeWorkspaceRoot,
     )
     ? previous
     : next;
 }).pipe(Atom.withLabel("web-home-server-configs"));
 
-/** Each environment's active Home thread, as a config-shaped map. */
+/** Each environment's active Home thread and Home folder, as a config-shaped map. */
 export function useHomeServerConfigs(): ReadonlyMap<EnvironmentId, HomeServerConfig> {
   return useAtomValue(homeServerConfigsAtom);
 }
@@ -359,6 +360,63 @@ export function useQuietThreadProjection(
 ): EnvironmentThreadStructure | null {
   return useAtomValue(
     ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
+  );
+}
+
+/** The structure without rows and nodes, held through tool starts and finishes; see ThreadOutline. */
+export function useThreadOutline(ref: ScopedThreadRef | null): EnvironmentThreadOutline | null {
+  return useAtomValue(
+    ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.threadOutlineAtom(ref),
+  );
+}
+
+const nullSelections = new WeakMap<object, Atom.Atom<unknown>>();
+
+function nullSelectionAtom<S, A>(select: (value: S) => A, empty: S): Atom.Atom<A> {
+  let atom = nullSelections.get(select);
+  if (atom === undefined) {
+    atom = Atom.make(() => select(empty));
+    nullSelections.set(select, atom);
+  }
+  return atom as Atom.Atom<A>;
+}
+
+/**
+ * One value read from the thread's structure, held while it stays equal: a tool start or finish
+ * that leaves it alone does not render the caller. `select` must keep its identity between renders.
+ */
+export function useThreadStructureValue<A>(
+  ref: ScopedThreadRef | null,
+  select: (structure: ThreadStructure | null) => A,
+): A {
+  return useAtomValue(
+    ref === null
+      ? nullSelectionAtom(select, null)
+      : environmentThreadDetails.structureValueAtom(ref, select),
+  );
+}
+
+/** As `useThreadStructureValue`, over the rows `useQuietThreadVisibleTurnItems` returns. */
+export function useQuietThreadVisibleTurnItemsValue<A>(
+  ref: ScopedThreadRef | null,
+  select: (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) => A,
+): A {
+  return useAtomValue(
+    ref === null
+      ? nullSelectionAtom(select, EMPTY_VISIBLE_TURN_ITEMS)
+      : environmentThreadDetails.quietVisibleTurnItemsValueAtom(ref, select),
+  );
+}
+
+const EMPTY_THREAD_NODES: ThreadStructure["nodes"] = Object.freeze([]);
+const selectThreadNodes = (thread: EnvironmentThreadStructure | null) =>
+  thread?.projection.nodes ?? EMPTY_THREAD_NODES;
+
+/** The thread's execution nodes, which the outline leaves out: every tool call replaces them. */
+export function useThreadNodes(ref: ScopedThreadRef | null): ThreadStructure["nodes"] {
+  return useAtomValue(
+    ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
+    selectThreadNodes,
   );
 }
 

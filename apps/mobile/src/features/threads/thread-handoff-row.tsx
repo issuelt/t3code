@@ -12,16 +12,14 @@ import {
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
 } from "@t3tools/client-runtime/state/provider-instance-display";
-import {
-  isHomeRollContextHandoffId,
-  resolveEnvironmentMachineKind,
-  type EnvironmentId,
-  type OrchestrationV2ModelSwitch,
-  type OrchestrationV2ProjectedTurnItem,
-  type ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ModelSwitch,
+  OrchestrationV2ProjectedTurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { resolveEnvironmentMachineKind, type ServerProvider } from "@t3tools/contracts/server";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT } from "gt-react-native";
 import { useMemo } from "react";
 import { Pressable, View, type ColorValue } from "react-native";
@@ -33,6 +31,7 @@ import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSym
 import { useEnvironments } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { ThreadContextDivider } from "./thread-context-divider";
+import { isHomeRollContextHandoffId } from "@t3tools/contracts/home";
 
 type HandoffProvider = ServerProvider & {
   readonly driverKind: ServerProvider["driver"];

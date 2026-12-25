@@ -1,9 +1,7 @@
-import {
-  CommandId,
-  ProviderInstanceId,
-  isProviderAvailable,
-  type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isProviderAvailable } from "@t3tools/contracts/server";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";

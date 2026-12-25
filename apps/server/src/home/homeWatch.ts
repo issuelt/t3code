@@ -4,15 +4,17 @@
  */
 import {
   EnvironmentId,
-  type HomeSettings,
-  isHomeThreadId,
-  isListedThreadLineage,
-  type OrchestrationV2ThreadShell,
-  type OrchestratorMcpThreadListItem,
   RunId,
   type RuntimeRequestId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { isHomeThreadId } from "@t3tools/contracts/home";
+import type { HomeSettings } from "@t3tools/contracts/homeSettings";
+import {
+  isListedThreadLineage,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadListRow } from "@t3tools/contracts/orchestratorMcp";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -222,7 +224,7 @@ export interface ListedRequests {
  * `isListedThreadLineage` for a list item. A linked environment that predates `sideChat` lists
  * its side chats as forks.
  */
-const isListedItem = (item: OrchestratorMcpThreadListItem) =>
+const isListedItem = (item: OrchestratorMcpThreadListRow) =>
   item.relationshipToParent !== "subagent" && item.sideChat !== true;
 
 /**
@@ -230,13 +232,13 @@ const isListedItem = (item: OrchestratorMcpThreadListItem) =>
  * waits names its requests only when asked, so `requests` holds what each waiting one listed.
  */
 export function listViews(
-  items: ReadonlyArray<OrchestratorMcpThreadListItem>,
+  items: ReadonlyArray<OrchestratorMcpThreadListRow>,
   requests: ReadonlyMap<ThreadId, ListedRequests>,
 ) {
   const threads = items.map((item) => ({
     item,
     threadId: item.threadId,
-    parentThreadId: item.parentThreadId,
+    parentThreadId: item.parentThreadId ?? null,
     sideChat: item.sideChat === true,
     listed: isListedItem(item),
     approvals: requests.get(item.threadId)?.approvals ?? [],
@@ -252,9 +254,9 @@ export function listViews(
         title: item.title,
         approvals: [...approvals, ...(rolled?.approval ?? [])],
         questions: [...questions, ...(rolled?.question ?? [])],
-        failedRunId: item.status === "failed" ? item.latestRunId : null,
+        failedRunId: item.status === "failed" ? (item.latestRunId ?? null) : null,
         completed:
-          item.status === "completed" && item.latestRunId !== null
+          item.status === "completed" && item.latestRunId != null
             ? {
                 runId: item.latestRunId,
                 ...(item.latestRunStartedAt == null ? {} : { startedAt: item.latestRunStartedAt }),
@@ -262,7 +264,7 @@ export function listViews(
                   item.latestRunStartedByUser === true || item.latestRunUserParticipated === true,
               }
             : null,
-        ended: item.settled,
+        ended: item.settled ?? item.settledAt != null,
       }),
     ];
   });

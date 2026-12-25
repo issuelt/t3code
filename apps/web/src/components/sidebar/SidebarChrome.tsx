@@ -24,7 +24,6 @@ import { hasMcpFailuresAtom } from "../../state/presentation";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
-import { hasFleetChiefsAtom } from "../../state/fleet";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -53,6 +52,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { hasFleetChiefsAtom } from "../../state/fleet";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -229,8 +229,8 @@ function SidebarUtilityItem({
   onClick: () => void;
 }) {
   return (
-    // Shrinking below the button width spends the menu gap, so a narrow sidebar still fits every icon.
-    <SidebarMenuItem className="min-w-7">
+    // Shrinks only when the footer row runs out of room.
+    <SidebarMenuItem className="min-w-0 *:max-w-full">
       <SharedTooltipTrigger
         render={
           <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
@@ -350,8 +350,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         </>
       )}
       <SidebarThreadUndoNotice />
-      <SidebarUpdatePill />
       <SidebarHostPressureWarning />
+      <SidebarUpdatePill />
     </SidebarMenu>
   );
 });

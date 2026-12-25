@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useIsFocused, useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import { collectLimitAccounts } from "@t3tools/shared/usageLimits";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { requireOptionalNativeModule } from "expo";
 import { useEffect, useState } from "react";
 import { Alert, AppState, Pressable } from "react-native";

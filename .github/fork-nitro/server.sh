@@ -2,7 +2,7 @@
 # Starts a T3 server from this checkout with a fresh data folder, the showcase fixture
 # project and the Replay (dev) provider, then prints an emulator pairing URL.
 # Usage: server.sh <start|stop> <base-dir> <port>
-# Run it from the checkout under test; the script itself may live in another checkout.
+# Run it from the root of the checkout under test.
 set -euo pipefail
 
 seed="$(cd "$(dirname "$0")" && pwd)/seed.ts"

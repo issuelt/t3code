@@ -1,8 +1,7 @@
-import {
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2RunAttempt,
-} from "@t3tools/contracts";
-import { withSenderNoteFor } from "@t3tools/provider-core/server/agentMessageLabel";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2RunAttempt,
+} from "@t3tools/contracts/orchestrationV2";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import * as Effect from "effect/Effect";
@@ -11,6 +10,7 @@ import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isProviderCommand } from "./runOutput.ts";
+import { withSenderNoteFor } from "@t3tools/provider-core/server/agentMessageLabel";
 
 export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSteerPrompt")(
   function* (input: {

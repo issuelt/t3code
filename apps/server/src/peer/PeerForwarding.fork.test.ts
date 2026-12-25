@@ -2,16 +2,14 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  ScheduledTask,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadShell,
-  type SourceControlCloneRepositoryInput,
-  ProjectId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import type { SourceControlCloneRepositoryInput } from "@t3tools/contracts/sourceControl";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -20,7 +18,8 @@ import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import { HomeToolkit } from "../mcp/toolkits/home/tools.ts";
 import * as HomeHandlers from "../mcp/toolkits/home/handlers.ts";
@@ -121,6 +120,8 @@ const boxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) => {
         Effect.as({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
       ),
     listProjectThreads: () => linked.pipe(Effect.map((shell) => [shell] as never)),
+    listActiveThreadPage: () =>
+      linked.pipe(Effect.map((shell) => ({ total: 1, threads: [shell] }) as never)),
     getShellSnapshot: () => linked.pipe(Effect.map((shell) => ({ threads: [shell] }) as never)),
     sendToThread: (input) =>
       Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] })).pipe(

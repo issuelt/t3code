@@ -456,3 +456,32 @@ it("reports which input category changed when files mutate during a passing run"
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
 });
+
+it("--skip-vitest leaves Vitest files to the full suites and keeps the other checks", () => {
+  using project = launcherFixture();
+  project.write("packages/example/value.test.ts", "export {};\n");
+  project.write("apps/web/src/App.tsx", "export {};\n");
+  project.write(".github/scripts/tool.test.cjs", "");
+  project.write(".github/fork/gate.test.cjs", "");
+  const vitest = () => project.calls().filter(({ args }) => args[0] === "test");
+
+  const skipped = project.run("", ["--skip-vitest"]);
+  expect(skipped.status, skipped.stdout + skipped.stderr).toBe(0);
+  expect(vitest()).toEqual([]);
+  expect(skipped.stdout).toContain("Vitest skipped: the full suites run it");
+  const steps = project.calls().map(({ args }) => args.slice(0, 2).join(" "));
+  // Vitest would pass a failing node:test file.
+  expect(
+    project
+      .calls()
+      .find(({ args }) => args[1] === "node")
+      ?.args.slice(2),
+  ).toEqual(["--test", ".github/fork/gate.test.cjs", ".github/scripts/tool.test.cjs"]);
+  expect(steps).toContain("exec effect-tsgo");
+  expect(steps).toContain("run knip:check");
+
+  // Its pass must not stand in for a run that includes them.
+  const complete = project.run();
+  expect(complete.stdout).not.toContain("cache: hit");
+  expect(vitest().some(({ args }) => args.includes("packages/example/value.test.ts"))).toBe(true);
+});

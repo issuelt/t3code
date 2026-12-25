@@ -1,14 +1,11 @@
 import { mSource as m } from "gt-react-native";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../test-fixtures";
-import {
-  commandPaletteEntityItems,
-  filterCommandPaletteItems,
-  type CommandPaletteItem,
-} from "./commandPaletteItems";
+import { commandPaletteEntityItems } from "./commandPaletteEntityItems";
+import { filterCommandPaletteItems, type CommandPaletteItem } from "./commandPaletteItems";
 
 const NOW = Date.UTC(2026, 9, 23);
 

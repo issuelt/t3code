@@ -4,15 +4,12 @@
  * request started or joined there and delivers its reply into Home's thread as a coordination
  * result, as a request here is answered.
  */
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  MessageId,
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadWaitResult,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

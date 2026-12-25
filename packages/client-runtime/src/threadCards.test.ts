@@ -2,7 +2,7 @@ import type {
   ThreadPullRequestLink,
   ThreadPullRequestWatch,
   ThreadPullRequestWatchChecks,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadPullRequest";
 import { describe, expect, it } from "vite-plus/test";
 
 import { resolveThreadCards, summarizeWatchChecks } from "./threadCards.ts";

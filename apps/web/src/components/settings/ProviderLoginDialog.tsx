@@ -12,7 +12,8 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { type EnvironmentId, type ProviderInstanceId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { EMPTY_PROVIDER_LOGIN_STATE } from "@t3tools/client-runtime/state/provider-login";
 
 import { providerLoginEnvironment } from "../../state/providerLogin";

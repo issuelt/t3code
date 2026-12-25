@@ -1,35 +1,22 @@
-import { AsyncResult, Atom } from "effect/reactivity";
-import { toastManager } from "../ui/toast";
-import {
-  watchReportHeading,
-  watchReportMarkdown,
-  watchReportSummaryLines,
-} from "@t3tools/client-runtime/user-message";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
-import { findRevealRef } from "./markdownFindContext";
 import {
   getQuestionAnswerHistory,
   getQuestionTextPreview,
   userInputRequestQuestions,
 } from "@t3tools/client-runtime/work-log/user-input";
+import type { EnvironmentId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
-  type EnvironmentId,
   type OrchestrationV2ThreadReference,
   type OrchestrationV2TurnItem,
-  type RunId,
-  type ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
-import { isImageAttachment, type ChatAttachment } from "../../types";
+} from "@t3tools/contracts/orchestrationV2";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { splitThreadNames } from "@t3tools/client-runtime/thread-origin";
 import { useSyncLayout } from "@legendapp/list/react";
 import { Link } from "@tanstack/react-router";
 import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
-import { getDiscardableAgentRunIds } from "@t3tools/client-runtime/state/thread-workflows";
 import {
   resolveViewedImageAsset,
   resolveWorkEntryToolPresentation,
@@ -48,16 +35,15 @@ import { claudeSkillInvocation, commandNotificationLabel } from "@t3tools/shared
 import { msg, T, useGT, useMessages, Var, select, part } from "gt-react";
 import { memo, use, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
-  selectMessageImageResources,
   workEntryDisplayIndicatesToolFailure,
   workEntrySignalsSevereFailure,
   workLogEntryIsToolLike,
+  selectMessageImageResources,
 } from "../../session-logic";
-import { MessageAttachments } from "./MessageAttachments";
-import { buildExpandedImagePreview } from "./ExpandedImagePreview";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
-import type { ExpandedImagePreview } from "./ExpandedImagePreview";
+import { type ExpandedImagePreview, buildExpandedImagePreview } from "./ExpandedImagePreview";
+import { findRevealRef } from "./markdownFindContext";
 import { workGroupImageGallery } from "./markdownImageGallery";
 import { McpSignInAction } from "./McpSignInAction";
 import { useMcpServerIcon } from "./McpServerIconsContext";
@@ -66,30 +52,24 @@ import * as DateTime from "effect/DateTime";
 import {
   ChevronRightIcon,
   CircleAlertIcon,
-  EyeIcon,
-  MessagesSquareIcon,
   ExternalLinkIcon,
   XIcon,
   RotateCcwIcon,
+  EyeIcon,
+  MessagesSquareIcon,
 } from "lucide-react";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { Button, InlineButton } from "../ui/button";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { observeResize } from "../../lib/observeResize";
-import {
-  useQuietThreadShell,
-  useQuietThreadShellById,
-  useThreadProjection,
-} from "../../state/entities";
-import { threadEnvironment } from "../../state/threads";
 import { useThreadTitle } from "../../state/threadTitles";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { workEntryDisplayLabel, workEntryReadOutput } from "./MessagesTimeline.logic";
 import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import { environmentPresentations } from "../../state/presentation";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { useTurnItemDetail } from "../../state/queries";
+import { workEntryDisplayLabel, workEntryReadOutput } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import type { MessageResolver } from "~/i18n/messages";
@@ -119,6 +99,24 @@ import {
   thoughtPreviewMarkdown,
 } from "./TimelineWorkEntryRow.logic";
 import { inspectorHasDetail, inspectorRepeatsLabel } from "./V2ItemInspector.logic";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { toastManager } from "../ui/toast";
+import {
+  watchReportHeading,
+  watchReportMarkdown,
+  watchReportSummaryLines,
+} from "@t3tools/client-runtime/user-message";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isImageAttachment, type ChatAttachment } from "../../types";
+import { getDiscardableAgentRunIds } from "@t3tools/client-runtime/state/thread-workflows";
+import { MessageAttachments } from "./MessageAttachments";
+import {
+  useQuietThreadShell,
+  useQuietThreadShellById,
+  useThreadProjection,
+} from "../../state/entities";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 
 const NO_TARGET = Atom.make(null);
 
@@ -225,9 +223,7 @@ export function ThreadReadLabel({
     children: label.title,
   };
   const title = !linked ? (
-    // Not `truncate`: the live row's `background-clip: text` shine paints a right-to-left
-    // scroll container's text at the wrong offset, so this clips without scrolling.
-    <span className="min-w-0 overflow-clip text-ellipsis whitespace-nowrap" dir={dir}>
+    <span className="min-w-0 truncate" dir={dir}>
       {label.title}
     </span>
   ) : label.useLinkedRoute || links.has(label.environmentId) ? (
@@ -1239,7 +1235,7 @@ function QuestionAnswerHistory({
   hidden,
   revealRef,
 }: {
-  answer: import("@t3tools/contracts").UserInputAttachmentAnswerPayload;
+  answer: import("@t3tools/contracts/providerPolicy").UserInputAttachmentAnswerPayload;
   questions: ReturnType<typeof userInputRequestQuestions>;
   hidden: boolean;
   revealRef: ReturnType<typeof findRevealRef>;

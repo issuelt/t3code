@@ -4,19 +4,16 @@
  * linked environment cannot tell this one, so while Home watches anything there its thread
  * list is read on every `LinkedLookTicks` tick, every 15 seconds.
  */
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { FleetRequestsListResult } from "@t3tools/contracts/home";
+import type { HomeSettings, HomeWatch } from "@t3tools/contracts/homeSettings";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import {
-  EnvironmentId,
-  RunId,
-  FleetRequestsListResult,
-  type HomeSettings,
-  type HomeWatch,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListInput,
   OrchestratorMcpThreadListResult,
-  type OrchestratorMcpThreadListItem,
-  type OrchestrationV2DomainEvent,
-  ThreadId,
-} from "@t3tools/contracts";
+  type OrchestratorMcpThreadListRow,
+} from "@t3tools/contracts/orchestratorMcp";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Context from "effect/Context";
@@ -29,7 +26,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { Tool } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -272,7 +269,7 @@ const make = Effect.gen(function* () {
     scope: McpInvocationContext.McpThreadInvocationScope,
     environmentId: EnvironmentId,
   ) {
-    const items: Array<OrchestratorMcpThreadListItem> = [];
+    const items: Array<OrchestratorMcpThreadListRow> = [];
     let cursor: number | null = 0;
     for (let page = 0; cursor !== null && page < MAX_PAGES; page += 1) {
       const listed: OrchestratorMcpThreadListResult = yield* forwarding.call(

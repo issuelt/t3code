@@ -1,4 +1,5 @@
-import { HOME_THREAD_ID_PREFIX, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { HOME_THREAD_ID_PREFIX } from "@t3tools/contracts/home";
 import { describe, expect, it } from "vite-plus/test";
 
 import { withSenderNoteFor } from "./agentMessageLabel.ts";

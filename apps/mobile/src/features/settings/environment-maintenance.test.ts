@@ -1,8 +1,8 @@
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import { FORK_RELEASES_URL } from "@t3tools/shared/fork";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { canMaintainEnvironment, findEnvironmentUpdate } from "./environment-maintenance";
+import { FORK_RELEASES_URL } from "@t3tools/shared/fork";
 
 afterEach(() => vi.unstubAllGlobals());
 

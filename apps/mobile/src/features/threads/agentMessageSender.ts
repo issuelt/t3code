@@ -1,4 +1,5 @@
-import type { EnvironmentId, OrchestrationV2ConversationMessage } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 
 /** The thread an agent-delivered message came from, here or in a linked environment. */
 export function agentMessageSender(

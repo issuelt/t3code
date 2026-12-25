@@ -1,37 +1,37 @@
+import type {
+  EnvironmentId,
+  ThreadId,
+  RuntimeRequestId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  idleCompactionOf,
-  isLiveRunForShell,
-  userOnlyCardWaits,
-  type EnvironmentId,
-  type ModelSelection,
-  type ScopedThreadRef,
-  type ThreadId,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2UserInputQuestion,
-  type ProviderApprovalFullAccessOverride,
-  type ProviderApprovalOption,
-  type ProviderApprovalPushHooks,
-  type ProviderApprovalDecision,
-  type ProviderRequestKind,
-  type RuntimeRequestId,
-  type TurnItemId,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
-import { arrayElementsEqualBy, parseThreadKey, threadKey } from "./entities.ts";
+  idleCompactionOf,
+  isLiveRunForShell,
+  userOnlyCardWaits,
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  ProviderApprovalFullAccessOverride,
+  ProviderApprovalOption,
+  ProviderApprovalPushHooks,
+  ProviderApprovalDecision,
+  ProviderRequestKind,
+} from "@t3tools/contracts/providerPolicy";
+import * as Atom from "effect/reactivity/Atom";
+import { parseThreadKey, threadKey, arrayElementsEqualBy } from "./entities.ts";
 import {
   getProjectionArrayReplacementIndex,
   replaceProjectionArrayItem,
 } from "./orchestrationV2Projection.ts";
-import type { EnvironmentThreadShell } from "./models.ts";
+import type { EnvironmentThreadShell, ThreadStructureTurnItem } from "./models.ts";
 import type { PendingUserInputDraftAnswer } from "./pendingUserInput.ts";
 import * as DateTime from "effect/DateTime";
 import type { AtomCommandResult } from "./runtime.ts";
-import type {
-  ThreadStructure,
-  ThreadStructureTurnItem,
-  ThreadStructureVisibleTurnItem,
-} from "./models.ts";
+import type { ThreadStructure, ThreadStructureVisibleTurnItem } from "./models.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -426,7 +426,7 @@ export function pruneResolvedUserInputDrafts<T>(
     : Object.fromEntries(retained);
 }
 
-/** Custom answers typed for `unansweredRequestIds`, which a Stop or expiry closed unsent. */
+/** Custom answers typed for `unansweredRequestIds`, which closed unsent. */
 export function unsentCustomAnswers(
   draftsByRequestKey: Record<string, Record<string, PendingUserInputDraftAnswer>>,
   environmentId: string,
@@ -482,7 +482,7 @@ export interface ThreadRequestsResolved {
   readonly threadId: ThreadId;
   /** Every request the thread still waits on; drafts for any other request are stale. */
   readonly pendingRequestIds: ReadonlyArray<RuntimeRequestId>;
-  /** Requests that closed without an answer (cancelled or expired), so typed drafts were never sent. */
+  /** Requests that closed without an answer (stopped, expired or dismissed), so typed drafts were never sent. */
   readonly unansweredRequestIds: ReadonlyArray<RuntimeRequestId>;
 }
 
@@ -524,11 +524,11 @@ export function makeThreadRequestsResolvedAnnouncer(
 ) {
   let announced: ReadonlySet<RuntimeRequestId> | null = null;
   let lastRuntimeRequests: ReadonlyArray<
-    Pick<OrchestrationV2ThreadProjection["runtimeRequests"][number], "id" | "status">
+    Pick<OrchestrationV2ThreadProjection["runtimeRequests"][number], "id" | "status" | "answers">
   > | null = null;
   return (
     runtimeRequests: ReadonlyArray<
-      Pick<OrchestrationV2ThreadProjection["runtimeRequests"][number], "id" | "status">
+      Pick<OrchestrationV2ThreadProjection["runtimeRequests"][number], "id" | "status" | "answers">
     >,
   ) => {
     if (announced !== null && runtimeRequests === lastRuntimeRequests) return;
@@ -541,7 +541,7 @@ export function makeThreadRequestsResolvedAnnouncer(
     announced = pending;
     if (!resolvedSome) return;
     const unansweredRequestIds = runtimeRequests.flatMap((request) =>
-      request.status === "cancelled" || request.status === "expired" ? [request.id] : [],
+      request.status !== "pending" && request.answers === undefined ? [request.id] : [],
     );
     notifyThreadRequestsResolved({
       environmentId,

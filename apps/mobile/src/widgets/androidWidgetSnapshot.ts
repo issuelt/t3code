@@ -1,4 +1,4 @@
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 import type { WidgetPresentations } from "./androidSubscriptionUsageSnapshot";
 import type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
 

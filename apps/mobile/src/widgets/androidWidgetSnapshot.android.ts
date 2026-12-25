@@ -1,5 +1,6 @@
 import * as Linking from "expo-linking";
-import { AsyncResult, type Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
 import { mobilePreferencesAtom } from "../state/preferences";
 import {
   withAndroidWidgetSnapshots,

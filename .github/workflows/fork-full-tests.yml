@@ -1,7 +1,8 @@
 name: Fork Full Tests
 
 # The full suite as upstream's ci.yml runs it (Test, Test Web, Test Server, Rust), for upstream
-# syncs. Fork CI's changed-file check stays the gate for every other pull request.
+# syncs and pull requests with the full-tests label. Only those can become a nightly. Fork CI's
+# changed-file check stays the gate for every other pull request, and leaves Vitest to this suite here.
 # Every job runs on GitHub-hosted ubuntu-24.04, which costs nothing on this public repository.
 # Upstream's 8 vCPU web runners become 4 shards on hosted 4 vCPU runners; its 4 vCPU server
 # shards keep their count.
@@ -16,13 +17,16 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 concurrency:
+  # A newer push to main cancels the older one, because its suite covers the whole tree again.
   # A label other than full-tests gets its own group, so it cannot cancel a running suite.
   group: >-
-    fork-full-tests-${{ github.event.pull_request.number || github.sha }}${{
+    fork-full-tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}${{
     github.event.action == 'labeled' && github.event.label.name != 'full-tests' && format('-{0}', github.run_id) || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   select:
@@ -31,8 +35,23 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
-      run: ${{ steps.decide.outputs.run }}
+      run: ${{ steps.evidence.outputs.tested == 'true' && 'false' || steps.decide.outputs.run }}
     steps:
+      # A merge whose files equal what its pull request tested needs no second run.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/fork
+            .github/scripts
+      - id: evidence
+        if: github.event_name == 'push'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            await require('./.github/fork/tested-main.cjs').reuse({ github, context, core, suite: 'full' });
+
       - name: Select suite ${{ github.sha }}
         id: decide
         env:
@@ -60,7 +79,7 @@ jobs:
           echo "Full suite: $run"
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
-  # Every package except `t3` (apps/server) and the web app, as upstream's Test job.
+  # Every package except `t3` (apps/server), the web app and the phone app, as upstream's Test job.
   test:
     name: Test
     needs: select
@@ -113,6 +132,7 @@ jobs:
             .github/scripts/test-delta.test.cjs
             .github/scripts/workflow-credentials.test.cjs
             .github/fork/known-test-failures.test.cjs
+            .github/fork/tested-main.test.cjs
           )
           for file in "${tests[@]}"; do
             [[ -s "$file" ]] || { echo "Missing required test: $file" >&2; exit 1; }
@@ -120,18 +140,23 @@ jobs:
           node --test "${tests[@]}"
 
       - name: Test
-        env:
-          T3CODE_CLIENT_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-client-wire-benchmark.md
-          T3CODE_CLIENT_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/client-wire-benchmark.json
         run: |
           set -o pipefail
           # Standard ubuntu-24.04 runners have 4 vCPUs; 4 Vitest workspaces at once starves knip-check.test.ts past 60s.
           # The runner's trace writer can crash on surrogate pairs in test output.
-          vp run --parallel --concurrency-limit 2 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' test 2>&1 | python3 -u -c '
+          vp run --parallel --concurrency-limit 2 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' --filter '!@t3tools/mobile' test 2>&1 | python3 -u -c '
           import sys
           for line in sys.stdin:
               sys.stdout.write(line.encode("ascii", "backslashreplace").decode("ascii"))
           '
+
+      # `vp run` keeps these paths from the cached client-runtime task, so measure outside it.
+      - name: Measure client wire benchmark
+        working-directory: packages/client-runtime
+        env:
+          T3CODE_CLIENT_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-client-wire-benchmark.md
+          T3CODE_CLIENT_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/client-wire-benchmark.json
+        run: vp test run benchmarks/wireEfficiency.test.ts
 
       - name: Upload client wire benchmark result
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -140,6 +165,30 @@ jobs:
           path: ${{ runner.temp }}/client-wire-benchmark.json
           if-no-files-found: error
           retention-days: 30
+
+  # Split from Test because its files take as long as all the other packages together.
+  test_mobile:
+    name: Test Mobile
+    needs: select
+    if: needs.select.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Test
+        run: vp run --filter @t3tools/mobile test
 
   test_web:
     name: Test Web ${{ matrix.shard }}
@@ -360,9 +409,10 @@ jobs:
 
   # One check to require, as upstream's Check: it fails when any suite job fails or is cancelled.
   check:
-    name: Full tests
-    if: always() && (needs.select.result != 'success' || needs.select.outputs.run != 'false' || github.event_name != 'pull_request')
-    needs: [select, test, test_web, test_server, rust]
+    # A skipped check counts as passed, so a run without the suite must not report under this name.
+    name: ${{ needs.select.outputs.run == 'false' && 'Suite not selected' || 'Full tests' }}
+    if: always() && (needs.select.result != 'success' || needs.select.outputs.run != 'false')
+    needs: [select, test, test_mobile, test_web, test_server, rust]
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -371,7 +421,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          jq -e 'keys == ["rust","select","test","test_server","test_web"] and
+          jq -e 'keys == ["rust","select","test","test_mobile","test_server","test_web"] and
             .select.outputs.run == "true" and all(.[]; .result == "success")' <<< "$RESULTS" >/dev/null
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803

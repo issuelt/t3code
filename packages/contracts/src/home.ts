@@ -60,7 +60,7 @@ import {
 
 /** Why Home watches a thread. Threads Home launched also stop notifying the user. */
 // Kept apart so settings.ts can read Home's state without importing the MCP contracts.
-export { DEFAULT_HOME_SETTINGS, HomeSettings, HomeWatch, HomeWatchReason } from "./homeSettings.ts";
+export { HomeSettings, HomeWatch, HomeWatchReason } from "./homeSettings.ts";
 
 /**
  * Every Home thread's id starts with this, the current one and any a fresh

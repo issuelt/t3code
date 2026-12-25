@@ -3,6 +3,7 @@ name: Issuelt Nightly Package
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
       revision:
@@ -17,7 +18,10 @@ on:
         options: [macos-26, t3-fork-mac]
 
 concurrency:
-  group: issuelt-nightly-package-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  # A label other than full-tests gets its own group, so it cannot cancel a running check.
+  group: >-
+    issuelt-nightly-package-${{ github.event_name == 'pull_request' && github.ref || 'main' }}${{
+    github.event.action == 'labeled' && github.event.label.name != 'full-tests' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -29,32 +33,45 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
 
 jobs:
-  speech:
-    name: Check Apple Speech
-    if: github.repository == 'issuelt/t3code' && github.event_name == 'pull_request'
-    runs-on: macos-15-intel
-    timeout-minutes: 10
-    permissions:
-      contents: read
+  # A nightly comes only from a pull request that also ran Fork Full Tests. Others build the
+  # package unless they change only files it never uses.
+  select:
+    name: Select
+    if: >-
+      github.repository == 'issuelt/t3code' &&
+      (github.event_name == 'pull_request' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'full-tests') ||
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          fetch-depth: 2
+          filter: blob:none
           persist-credentials: false
-          sparse-checkout: |
-            apps/desktop/scripts
-            native/apple-speech
-      - name: Compile required Apple Speech helper ${{ github.sha }}
+          sparse-checkout: .github/fork
+      - name: Select package build ${{ github.sha }}
+        id: decide
+        env:
+          FULL_SUITE: ${{ startsWith(github.head_ref, 'sync/') || contains(github.event.pull_request.labels.*.name, 'full-tests') }}
         run: |
           set -euo pipefail
-          xcodebuild -version
-          xcrun --sdk macosx --show-sdk-version
-          helper="$RUNNER_TEMP/t3-apple-speech"
-          node apps/desktop/scripts/build-apple-speech.mjs --arch arm64 --output "$helper"
-          test -x "$helper"
-          xcrun lipo "$helper" -verify_arch arm64
+          run="$FULL_SUITE"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then run=true; fi
+          # Everything except what the package cannot contain or be built by.
+          files="$(git diff --name-only --no-renames HEAD^1 HEAD -- . ':!docs' ':!evals' ':!.repos' \
+            ':!apps/marketing' ':!apps/mobile/src' ':!apps/mobile/modules' ':!apps/mobile/plugins' \
+            ':!apps/mobile-nitro/src' ':!apps/mobile-nitro/Modules' ':!apps/mobile-nitro/android' ':!apps/mobile-nitro/ios')"
+          if [[ -n "$files" ]]; then run=true; fi
+          echo "Package build: $run"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   version:
-    if: github.repository == 'issuelt/t3code' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1))
+    needs: select
+    if: needs.select.outputs.run == 'true'
     uses: ./.github/workflows/fork-release-linux.yml
     with:
       stage: version
@@ -92,8 +109,8 @@ jobs:
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
-          # Uploading the package store over a home connection takes longer than the build.
-          cache: ${{ runner.environment == 'github-hosted' }}
+          # Uploading the package store takes longer than the downloads it saves.
+          cache: false
           run-install: false
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -150,6 +167,9 @@ jobs:
             --build-version "${{ needs.version.outputs.version }}" \
             --verbose
 
+      # The only Apple Speech check. Pull requests have none, because GitHub often has no free Mac:
+      # this build compiles the same helper and runs it, and tested-main.cjs refuses to publish a
+      # build without this step.
       - name: Verify macOS certificate pin and run packaged Apple Speech helpers
         if: matrix.platform == 'mac'
         run: |
@@ -243,11 +263,31 @@ jobs:
       version: ${{ needs.version.outputs.version }}
 
   signed-linux:
-    needs: [version, desktop]
+    needs: version
     if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
     uses: ./.github/workflows/fork-release-linux.yml
     with:
       stage: build
+      version: ${{ needs.version.outputs.version }}
+
+  # Apart from signed-linux, so Windows doesn't wait for the APK.
+  android:
+    needs: version
+    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    uses: ./.github/workflows/fork-release-linux.yml
+    with:
+      stage: android
+      revision: ${{ inputs.revision }}
+      version: ${{ needs.version.outputs.version }}
+    secrets:
+      FORK_ANDROID_KEYSTORE: ${{ secrets.FORK_ANDROID_KEYSTORE }}
+      FORK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FORK_ANDROID_KEYSTORE_PASSWORD }}
+
+  nitro:
+    needs: version
+    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    uses: ./.github/workflows/fork-nitro-android.yml
+    with:
       revision: ${{ inputs.revision }}
       version: ${{ needs.version.outputs.version }}
     secrets:

@@ -1,4 +1,4 @@
-import type { ProviderLoginStreamEvent } from "@t3tools/contracts";
+import type { ProviderLoginStreamEvent } from "@t3tools/contracts/providerLogin";
 import { parseProviderLoginCode, parseProviderLoginUrl } from "@t3tools/shared/providerLogin";
 
 export type ProviderLoginStatus = "starting" | "running" | "exited" | "error";
