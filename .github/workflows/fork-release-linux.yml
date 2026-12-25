@@ -105,6 +105,22 @@ jobs:
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git -c checkout.workers=0 checkout --detach FETCH_HEAD
 
+      - uses: ./.github/actions/setup-apt-mirrors
+
+      # Only the desktop needs these libraries. Start apt during setup, then
+      # check its exit status before packaging, as in release-desktop.yml.
+      - name: Start installing Linux desktop build libraries
+        shell: bash
+        run: |
+          (
+            set +e
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+              sudo apt-get install -y --no-install-recommends libsecret-1-dev pkg-config imagemagick
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
@@ -113,11 +129,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: 1.99.1
-
-      - name: Install Linux desktop build libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libsecret-1-dev pkg-config imagemagick
 
       # Official builds bake T3 Connect's public Clerk and relay ids into the bundle;
       # without them, desktop and CLI builds ship with T3 Connect disabled.
@@ -169,6 +180,14 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
+
+      - name: Finish installing Linux desktop build libraries
+        shell: bash
+        run: |
+          for _ in {1..600}; do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
 
       - name: Build desktop artifact
         shell: bash
