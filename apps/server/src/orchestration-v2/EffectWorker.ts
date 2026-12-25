@@ -185,6 +185,7 @@ export const layerExecutor: Layer.Layer<
                 : {}),
               sourceRunId: request.sourceRunId,
               ...(request.failed ? { failed: true } : {}),
+              ...(request.routine ? { routine: true } : {}),
               text: request.text,
             };
             return Effect.gen(function* () {

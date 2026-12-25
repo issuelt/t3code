@@ -63,8 +63,12 @@ the one running Home. Home can also ask you to link a machine it needs.
 Link with **Full access** to let Home act there as it does on its own machine:
 answer questions, approve requests, and change any thread or project. Through a
 narrower link Home works like any other agent, within what the link allows.
-When a thread there that Home sent a message to answers, the answer comes back
-into Home's thread.
+When a thread there answers a message from Home, a routine reply is saved in
+Activity, as it is on Home's own machine. Failures, questions, and answers Home
+asked to hear come back into Home's thread.
+
+Update your linked machines before the one Home runs on, so Home hears every
+result they report.
 
 On another machine, Home can also search threads, clone a repository, and
 register or update a project.

@@ -119,6 +119,7 @@ const homeToolkitLayer = (
   forwarding: Layer.Layer<PeerForwarding.PeerForwarding> = Layer.mock(
     PeerForwarding.PeerForwarding,
   )({}),
+  threads: Partial<ThreadManagement.ThreadManagementService["Service"]> = {},
 ) =>
   layerOrchestratorToolkit.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
@@ -128,6 +129,7 @@ const homeToolkitLayer = (
         getThreadShell: (threadId) =>
           Effect.succeed(McpToolAccessTestkit.liveThreadShell(threadId)),
         registerCoordinationRequest: () => Effect.void,
+        ...threads,
       }),
     ),
     Layer.provide(home),
@@ -173,3 +175,46 @@ it.effect("Home reads its own thread when it omits threadId", () => {
     expect(requests).toEqual([{ op: "threads.read", input: { threadId } }]);
   }).pipe(Effect.provide(homeToolkitLayer(home)));
 });
+
+it.effect.each(["mcp-core-environment", "studio"])(
+  "a wait marks Home's requests as awaited before it can time out: %s",
+  (target) => {
+    const steps: Array<unknown> = [];
+    const homeThreadId = ThreadId.make("home:current");
+    const worker = ThreadId.make("worker");
+    const home = Layer.mergeAll(
+      Layer.mock(HomeService.HomeService)({ isHome: () => Effect.succeed(true) }),
+      Layer.mock(HomeWorkspace.HomeWorkspace)({ root: "/home" }),
+      Layer.mock(FleetService.FleetService)({}),
+      Layer.mock(HomeRemoteRequests.HomeRemoteRequests)({}),
+    );
+    const waited = Effect.sync(() => {
+      steps.push("wait");
+      return { projectId: null, run: null, timedOut: true } as never;
+    });
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      yield* server
+        .callTool({
+          name: "t3_thread_wait",
+          arguments: { environmentId: target, threadId: worker },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            thread: { ...scope.thread!, threadId: homeThreadId },
+          }),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(steps[0]).toEqual([homeThreadId, { environmentId: target, threadId: worker }]);
+      if (target === "studio") expect(steps).toHaveLength(2);
+    }).pipe(
+      Effect.provide(
+        homeToolkitLayer(home, Layer.mock(PeerForwarding.PeerForwarding)({ call: () => waited }), {
+          awaitCoordinationResults: (requester, responder) =>
+            Effect.sync(() => void steps.push([requester, responder])),
+        }),
+      ),
+    );
+  },
+);

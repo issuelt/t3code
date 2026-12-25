@@ -326,7 +326,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Target modes cannot exceed yours. For `readOnly`, message its parent. Home saves ordinary sends silently; alert it via homeSignal (your runId and kind). Answer requests with replyToMessageId alone. auto starts idle, steers running or queues. queue starts a new turn, steer is read between tool calls, restart interrupts then restarts. Sending to a finished child starts a new task, returning its taskId. Cite its `link` verbatim.",
+    "Target modes cannot exceed yours. For `readOnly`, message its parent. Home saves sends and replies silently; alert it via homeSignal (your runId and kind). Answer requests with replyToMessageId. auto starts idle, steers running or queues. queue starts a new turn, steer is read between tool calls, restart interrupts then restarts. Sending to a finished child starts a new task, returning its taskId. Cite its `link` verbatim.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,

@@ -207,6 +207,7 @@ it.effect("delivers a result here and leaves another environment's to its own fo
           requester: { environmentId, threadId: requester },
           requestMessageId: MessageId.make("question"),
           sourceRunId: runId,
+          routine: true,
           text: "Pinned to version 3.",
         },
       }) satisfies EffectOutbox.OrchestrationEffectV2;
@@ -221,6 +222,7 @@ it.effect("delivers a result here and leaves another environment's to its own fo
           threadId: requester,
           requestMessageId: MessageId.make("question"),
           sourceRunId: runId,
+          routine: true,
           text: "Pinned to version 3.",
         },
         actor: { environmentId: EnvironmentId.make("test"), threadId },

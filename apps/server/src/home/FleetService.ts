@@ -504,7 +504,9 @@ const make = Effect.gen(function* () {
             {
               threadId: input.threadId,
               requestMessageId: input.replyToMessageId,
+              replyMessageId: MessageId.make(yield* commandId(actor, "send", input)),
               text: input.message,
+              ...(input.homeSignal === undefined ? { routine: true } : {}),
             },
             actor,
           )
@@ -541,6 +543,7 @@ const make = Effect.gen(function* () {
             requesterThreadId: requester.threadId,
             responder: { environmentId, threadId: input.threadId },
             requestMessageId: messageId,
+            ...(input.outputSchema === undefined ? {} : { awaited: true }),
           })
           .pipe(Effect.mapError(commandFailure));
       }

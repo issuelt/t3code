@@ -66,6 +66,7 @@ let declare: <P, A, E, R>(
  */
 type RemoteCheck<P> = (
   params: P,
+  environmentId: EnvironmentId,
 ) => Effect.Effect<unknown, OrchestratorMcpFailure, Effect.Services<typeof writingCaller>>;
 let remoteCheckOf: <Handler>(declaration: Declaration<Handler>) => RemoteCheck<never> | undefined;
 
@@ -352,8 +353,8 @@ export const either = <P, A, E, R, A2, E2, R2>(
   return declare(
     (params: P): Effect.Effect<A | A2, E | E2, R | R2> =>
       useFirst(params) ? checkedHandler(first)(params) : checkedHandler(second)(params),
-    (params) =>
-      remotes[useFirst(params) ? 0 : 1]?.(params) ??
+    (params, environmentId) =>
+      remotes[useFirst(params) ? 0 : 1]?.(params, environmentId) ??
       Effect.fail(
         new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -376,6 +377,31 @@ export const afterForwarding = <P, A, E, R, E2, R2>(
     remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
     forwarded,
   );
+
+/**
+ * `declaration`, with `before` run here first, whether the call then acts here or in the linked
+ * environment `environmentId` names.
+ */
+export const beforeCall = <P, A, E, R>(
+  declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
+  before: (
+    params: P,
+    environmentId: EnvironmentId,
+  ) => Effect.Effect<void, OrchestratorMcpFailure, Effect.Services<typeof writingCaller>>,
+) => {
+  const remote = remoteCheckOf(declaration) as RemoteCheck<P> | undefined;
+  return declare(
+    (params: P) =>
+      McpInvocationContext.McpInvocationContext.pipe(
+        Effect.flatMap((scope) => before(params, scope.environmentId)),
+        Effect.andThen(checkedHandler(declaration)(params)),
+      ),
+    remote === undefined
+      ? undefined
+      : (params: P, environmentId: EnvironmentId) =>
+          remote(params, environmentId).pipe(Effect.andThen(before(params, environmentId))),
+  );
+};
 
 const fullAccessRequired =
   "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.";
@@ -542,7 +568,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           return yield* threadIdRequiredThere;
         if (target === undefined) return yield* here(params);
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
-        yield* (remote as RemoteCheck<typeof params>)(params);
+        yield* (remote as RemoteCheck<typeof params>)(params, target);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
         const result = yield* forwarding.value.call(scope, tool, target, {
           ...params,

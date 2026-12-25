@@ -453,7 +453,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
           kind: "request",
           requester: {
             environmentId: EnvironmentId.make("requester-env"),
-            threadId: ThreadId.make("requester"),
+            threadId: ThreadId.make("home:requester"),
           },
         },
       });
@@ -477,6 +477,29 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       yield* eventSink.writeWithEffects({
         commandId,
         events: [
+          ...["Which one should I take?", " \n"].map((text, index) => {
+            const id = MessageId.make(`restart-answer:${index}`);
+            return {
+              id: EventId.make(id),
+              type: "message.updated" as const,
+              threadId: source,
+              occurredAt: now,
+              payload: {
+                createdBy: "agent" as const,
+                creationSource: "provider" as const,
+                id,
+                threadId: source,
+                runId: continuationId,
+                nodeId: null,
+                role: "assistant" as const,
+                text,
+                attachments: [],
+                streaming: false,
+                createdAt: DateTime.add(now, { seconds: index }),
+                updatedAt: DateTime.add(now, { seconds: index }),
+              },
+            };
+          }),
           {
             ...continuation,
             payload: { ...continuation.payload, restartContinuationOfRunId: request.run.id },
@@ -491,8 +514,21 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         effect.request.type === "coordination.result" ? [effect.request] : [],
       );
       assert.deepEqual(
-        results.map((result) => [result.requestMessageId, result.sourceRunId]),
-        [[MessageId.make("restart-request"), continuationId]],
+        results.map((result) => [
+          result.requestMessageId,
+          result.sourceRunId,
+          result.routine,
+          result.text,
+        ]),
+        [[MessageId.make("restart-request"), continuationId, true, "Which one should I take?"]],
+      );
+      // Only a completed run's reply may stay silent in Home.
+      const cut = (yield* outbox.listByCommandId(CommandId.make("restart-cut"))).flatMap((effect) =>
+        effect.request.type === "coordination.result" ? [effect.request] : [],
+      );
+      assert.deepEqual(
+        cut.map((result) => [result.sourceRunId, result.routine]),
+        [[request.run.id, undefined]],
       );
     }),
   );

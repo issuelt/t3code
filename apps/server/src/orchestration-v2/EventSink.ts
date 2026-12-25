@@ -801,7 +801,8 @@ const layerBase: Layer.Layer<
             { messageRunIds: [event.payload.id], messageRoles: ["assistant"] },
           );
           const text =
-            output.filter((message) => !message.streaming).at(-1)?.text ?? event.payload.status;
+            output.filter(({ streaming, text }) => !streaming && text.trim() !== "").at(-1)?.text ??
+            event.payload.status;
           const effects = results.map(
             (result) =>
               ({
@@ -820,6 +821,10 @@ const layerBase: Layer.Layer<
                         }),
                       }
                     : { text }),
+                  ...(event.payload.status === "completed" &&
+                  isHomeThreadId(result.requester.threadId)
+                    ? { routine: true }
+                    : {}),
                 },
               }) satisfies EffectOutbox.PendingOrchestrationEffectV2,
           );

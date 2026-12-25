@@ -346,6 +346,7 @@ export function threadManagementFailure(error: unknown): OrchestratorMcpFailure 
       return failure("invalid_request", error.message);
     case "ThreadManagementThreadNotInterruptibleError":
       return failure("thread_not_interruptible", error.message);
+    case "ThreadManagementHomeReplyError":
     case "ThreadManagementProjectionLoadError":
     case "ThreadManagementProjectThreadsListError":
     case "ThreadManagementDurableRunProjectionError":
@@ -4758,7 +4759,9 @@ const make = Effect.gen(function* () {
             {
               threadId: input.threadId,
               requestMessageId: input.replyToMessageId,
+              replyMessageId: messageId,
               text: input.message,
+              ...(input.homeSignal === undefined ? { routine: true } : {}),
             },
             { environmentId: scope.environmentId, threadId: parent.thread.id },
           )

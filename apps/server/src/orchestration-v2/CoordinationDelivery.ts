@@ -95,9 +95,7 @@ export function answeredBySend(
   return (
     target !== undefined &&
     target.threadId === requester.threadId &&
-    (target.replyToMessageId === undefined
-      ? !isHomeThreadId(requester.threadId)
-      : target.replyToMessageId === requestMessageId) &&
+    (target.replyToMessageId === undefined || target.replyToMessageId === requestMessageId) &&
     (target.environmentId === undefined || target.environmentId === requester.environmentId)
   );
 }
@@ -106,7 +104,7 @@ export function answeredBySend(
  * One result per requester: a run that took in several requests from the same thread answers
  * them together, so the requester receives that answer once, for its latest request. A
  * requester whose `t3_thread_send` was the run chain's last completed tool work has its answer and
- * gets none unless Home needs to hear that the run subsequently failed.
+ * gets none. Home always gets the run's own answer: it can ask or report more than the send did.
  */
 export function requestResults(input: {
   readonly messages: ReadonlyArray<Message>;
@@ -135,13 +133,13 @@ export function requestResults(input: {
   }
   return [...byRequester.values()].flatMap(({ requester, ids }) => {
     const requestMessageId = ids.at(-1)!;
-    const failedHome = input.failed && isHomeThreadId(requester.threadId);
-    if (!failedHome && answeredBySend(input.toolItems, requester, requestMessageId)) return [];
+    const home = isHomeThreadId(requester.threadId);
+    if (!home && answeredBySend(input.toolItems, requester, requestMessageId)) return [];
     return [
       {
         requester,
         requestMessageId,
-        ...(failedHome && ids.length > 1 ? { requestMessageIds: ids } : {}),
+        ...(home && ids.length > 1 ? { requestMessageIds: ids } : {}),
         sourceRunId: input.sourceRunId,
         text: input.text,
       },
@@ -170,4 +168,19 @@ export function homeFailure(source: {
   readonly threadId: ThreadId;
 }) {
   return `Worker failed. See ${formatThreadLink(source, "source thread")} for details.`;
+}
+
+/**
+ * Whether a reply asks anything: a question mark outside code, comments and links. Agents are told
+ * to signal a question to Home, but one that forgets would otherwise wait unheard. It errs toward
+ * waking Home, so a question the reply answers itself counts too.
+ */
+export function asksQuestion(text: string) {
+  const prose = text
+    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[`~]*[ \t]*$/gm, " ")
+    .replace(/(`+)[^`\n]+\1/g, " ")
+    .replace(/<!--[\s\S]*?--!?>/g, " ")
+    // A question mark that ends a link belongs to the sentence.
+    .replace(/[a-z][\w+.-]*:\/\/\S+/gi, (url) => (/[?\uFF1F]\W*$/u.test(url) ? "?" : " "));
+  return /[?\uFF1F]/u.test(prose);
 }

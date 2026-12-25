@@ -1342,11 +1342,12 @@ it.effect("keeps linked Home progress quiet and delivers a decision once over th
         message: "The user is already here",
         homeSignal: { kind: "result", runId: parentRunId },
       });
-      expect(direct.structuredContent).toMatchObject({ delivery: "recorded" });
+      // The user reading along there does not make a signalled result less wanted here.
+      expect(direct.structuredContent).toMatchObject({ runId: expect.any(String) });
       const saved = yield* send(false);
       expect(saved.isError, JSON.stringify(saved.content)).toBe(false);
       expect(saved.structuredContent).toMatchObject({ delivery: "recorded" });
-      expect((yield* a.orchestrator.getThreadProjection(threadId)).runs).toHaveLength(0);
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).runs).toHaveLength(1);
       const [first, retry] = yield* Effect.all([send(true), send(true)], {
         concurrency: "unbounded",
       });
@@ -1355,8 +1356,8 @@ it.effect("keeps linked Home progress quiet and delivers a decision once over th
       expect(retry.structuredContent).toEqual(first.structuredContent);
       expect((yield* send(true)).structuredContent).toEqual(first.structuredContent);
       const projection = yield* a.orchestrator.getThreadProjection(threadId);
-      expect(projection.runs).toHaveLength(1);
       expect(projection.messages.map((m) => m.text)).toEqual([
+        expect.stringContaining("The user is already here"),
         expect.stringContaining("Choose the target"),
       ]);
       const blocker = yield* a.call("t3_thread_send", {
@@ -1370,6 +1371,7 @@ it.effect("keeps linked Home progress quiet and delivers a decision once over th
       expect(
         (yield* a.orchestrator.getThreadProjection(threadId)).messages.map((m) => m.text),
       ).toEqual([
+        expect.stringContaining("The user is already here"),
         expect.stringContaining("Choose the target"),
         expect.stringContaining("Waiting for a required review"),
       ]);
