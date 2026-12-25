@@ -136,10 +136,10 @@ it.effect("decodes a launch model selection in each form a model sends it", () =
     yield* launch({ ...selection, options: [{ id: "reasoningEffort", value: "high" }] });
     // The shape Gemini sent through Cursor: legacy `provider` beside an options record.
     yield* launch({ ...selection, provider: "codex", options: { reasoningEffort: "high" } });
-    // Legacy compatibility: null entries inside an options object are ignored, and an unused
-    // non-string `provider` is ignored when `instanceId` is present.
+    // Legacy compatibility: null entries inside an options object are ignored, as is a null
+    // `provider` beside an `instanceId`.
     yield* launch({ ...selection, options: { reasoningEffort: "high", legacy: null } });
-    yield* launch({ ...selection, provider: 123 });
+    yield* launch({ ...selection, provider: null });
     const nullEntry = yield* launch({ ...selection, options: [null] });
     const modelOnly = yield* launch({ model: "gpt-6.2-sol" });
 

@@ -1667,11 +1667,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 return { action: "decline" };
               }
               if (own !== undefined || form === undefined || form.questions.length === 0) {
-                if (
-                  own === undefined &&
-                  request.mode !== "url" &&
-                  state.applied.permissionMode === "full-access"
-                ) {
+                if (own === undefined && ProviderAdapter.acceptsEveryApproval(state.policy)) {
                   return { action: "accept", content: {} };
                 }
                 const result = await ask<CopilotElicitationResult>(

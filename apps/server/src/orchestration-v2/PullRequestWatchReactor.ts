@@ -265,7 +265,15 @@ const checksBeforeOf = ({ watch }: WatchTarget) => ({
   ...(watch.pushedAt !== undefined && { pushedAtBefore: watch.pushedAt }),
 });
 
-const watchesEqual = Schema.toEquivalence(ThreadPullRequestWatch);
+const sameWatch = Schema.toEquivalence(ThreadPullRequestWatch);
+
+// A read never sets `requestedAt`, and always names `rebaseRequired`, even when the host does not.
+const readPartOf = ({ requestedAt: _, ...watch }: ThreadPullRequestWatch) => ({
+  ...watch,
+  rebaseRequired: watch.rebaseRequired,
+});
+const watchesEqual = (left: ThreadPullRequestWatch, right: ThreadPullRequestWatch) =>
+  sameWatch(readPartOf(left), readPartOf(right));
 
 export class PullRequestWatchReactor extends Context.Service<
   PullRequestWatchReactor,

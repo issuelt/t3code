@@ -423,6 +423,36 @@ describe("CopilotAdapter", () => {
       ),
     );
 
+    it.effect.each([
+      { mode: "form", requestedSchema: { type: "object", properties: {} } },
+      { mode: "url", url: "https://example.com/consent" },
+    ])("accepts the $mode consent an MCP server wants in Full access", (request) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let action: string | undefined;
+          const { thread } = yield* open({
+            runtimeMode: "full-access",
+            onSend: (session, message) => {
+              session.readPrompt(message);
+              const answer = session.options.interaction?.onElicitationRequest?.({
+                sessionId: session.sessionId,
+                requestId: "elicitation-1",
+                message: "Delete the record?",
+                ...request,
+              } as never);
+              void Promise.resolve(answer).then((result) => {
+                action = result?.action;
+                session.idle();
+              });
+            },
+          });
+          const { terminal } = yield* thread.turn("Delete it");
+          assert.equal(terminal.status, "completed");
+          assert.equal(action, "accept");
+        }),
+      ),
+    );
+
     it.effect("asks for the consent an MCP server wants and passes the answer on", () =>
       Effect.scoped(
         Effect.gen(function* () {

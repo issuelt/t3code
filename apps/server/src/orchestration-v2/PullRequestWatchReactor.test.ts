@@ -565,6 +565,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
   it.effect("baselines a new watch across restarts and reports later changes", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       const threadId = ThreadId.make("runtime-pull-request-watch-told");
       const projectId = ProjectId.make("pr-watch-told-project");
@@ -650,6 +651,16 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       yield* reactor.sweep;
       yield* worker.drain();
       assert.deepEqual(yield* summaries, []);
+
+      // Asking again must not make every read without news store the watch again.
+      yield* watch(true, "repeat");
+      yield* reactor.sweep;
+      yield* worker.drain();
+      const quiet = yield* eventSink.latestSequence({ threadId });
+      yield* TestClock.adjust("10 minutes");
+      yield* reactor.sweep;
+      yield* worker.drain();
+      assert.equal(yield* eventSink.latestSequence({ threadId }), quiet);
 
       const restarted = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
       yield* restarted.sweep;

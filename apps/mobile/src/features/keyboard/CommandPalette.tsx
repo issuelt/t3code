@@ -75,12 +75,12 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { ThreadSearchMatchExcerpt } from "../threads/thread-search-match";
 import { useStartTriage } from "../triage/useStartTriage";
 import { useActiveNewTaskEnvironmentId } from "../../state/active-new-task";
+import { commandPaletteEntityItems } from "./commandPaletteEntityItems";
 import {
   filterCommandPaletteItems,
   nextPaletteIndex,
   type CommandPaletteItem,
   type CommandPaletteResult,
-  commandPaletteEntityItems,
 } from "./commandPaletteItems";
 import { parseActiveThreadPath, type HardwareKeyboardCommand } from "./hardwareKeyboardCommands";
 import { threadJumpIndex } from "./threadKeyboardShortcuts";

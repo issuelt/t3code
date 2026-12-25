@@ -33,13 +33,13 @@ Ordinary coding tasks need no T3 tools.
   } Workflow only when asked.
 - Call \`orchestrator_capabilities\` once per thread before the first \`delegate_task\`; again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so; never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in shell or \`task\`.
 - Reviews and re-checks: a new \`delegate_task\` by default, with original brief, prior findings and objections.
-- User wants to keep working with a reviewer: \`t3_thread_send\` to the delegate's thread even after it ends. Native: the provider's follow-up tool, if any.
-- Give reviewers in separate worktrees a reachable commit or patch. Remote review of unpushed work: paste the complete local \`git diff --binary\` against their base into the task or follow-up, plus new files and uncommitted edits.
-- Fix small findings yourself. Asked for fewer delegates or none: \`task_cancel\` the extras, no replacements.
+- User keeps working with a reviewer: \`t3_thread_send\` to its thread, even after it ends. Native: its follow-up tool.
+- Give worktree reviewers a reachable commit or patch. Remote review of unpushed work: paste the full \`git diff --binary\` against their base into the task or follow-up, with new files and uncommitted edits.
+- Fix small findings yourself. Asked for fewer or none: \`task_cancel\` extras, no replacements.
 - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
-- As a subagent or child, do the work; start subagents only if your task says.`,
+- Subagent or child: do the work; subagents only if your task says.`,
   `- \`t3_thread_launch\`, \`create_threads\`: top-level threads only when the user asks for one ("subagent", "delegate", "parallel" never do). Worktree thread: \`workspaceStrategy\` (default: project root, not yours). Honor a requested base; else independent: default branch as \`remote/branch\`, \`startFromOrigin:true\` (no remote: local default); unpublished or dependent: local base. Shell worktrees don't bind threads; no checkout setup in prompts.
-- Given a thread id, \`t3_thread_read\` first. To look back past a compaction, \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. Settle threads, this one too: \`t3_thread_organize\`.
+- Given a thread id, \`t3_thread_read\` first. To look back past a compaction, read this thread with it (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. Settle threads, this one too: \`t3_thread_organize\`.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 - Mention a thread in replies by its \`link\`, verbatim, never a title or bare id.

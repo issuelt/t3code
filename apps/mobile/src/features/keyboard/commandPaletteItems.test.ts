@@ -4,11 +4,8 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchem
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../test-fixtures";
-import {
-  commandPaletteEntityItems,
-  filterCommandPaletteItems,
-  type CommandPaletteItem,
-} from "./commandPaletteItems";
+import { commandPaletteEntityItems } from "./commandPaletteEntityItems";
+import { filterCommandPaletteItems, type CommandPaletteItem } from "./commandPaletteItems";
 
 const NOW = Date.UTC(2026, 9, 23);
 

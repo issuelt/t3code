@@ -28,7 +28,7 @@ const EMBED_RULE =
   "Sandbox: no cookies or storage. Never embed hosted widgets (they often render blank); fetch data and plot locally with a chart library.";
 
 export const HtmlPreviewTool = Tool.make("html_preview", {
-  description: `Check before html_render. Returns PNG, contentHeight and console output. Inline <style> and <script>. Absolute local images inline in full-access threads; relative paths do not load, so embed fonts and other files as data: URIs. Remote URLs load directly. Let content set height: vh, vb, vmax and their s/d/l variants are rejected; height:100% on html/body loops. Sandbox, embed, theme and layout rules: see html_render.`,
+  description: `Check before html_render. Returns PNG, contentHeight and console output. Inline <style> and <script>. Absolute local images inline with full access. Relative paths don't load: embed fonts and files as data: URIs. Remote URLs load directly. Any vh, vb or vmax unit is rejected; height:100% on html/body loops. Other rules: see html_render.`,
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),
