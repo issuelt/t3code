@@ -55,17 +55,9 @@ jobs:
           curl -s -o /dev/null -m 2 -w 'metadata answered %{http_code} in %{time_total}s\n' http://169.254.169.254/ || true
           sudo iptables -I OUTPUT -d 169.254.169.254 -p tcp --dport 80 -j REJECT --reject-with tcp-reset
 
+      # Always, because it also fails when a required Home case is missing or skipped.
       - name: Check Home delivery and workflow retry
-        env:
-          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == push ]] || ! git diff --quiet "$BASE_REF" HEAD -- package.json .github/workflows/fork-ci-linux.yml \
-            apps/server/scripts/home.vitest.ts apps/server/src/home \
-            apps/server/src/persistence/ForkMigrations apps/server/src/persistence/ForkMigrations.ts \
-            apps/server/src/orchestration-v2/{CoordinationDelivery,DelegatedCompletionDelivery.test,EffectOutbox,EffectWorker,EventSink,ThreadManagementService,ThreadLaunchService.test}.ts \
-            apps/server/src/workflows/{WorkflowEngine,WorkflowStore,WorkflowStore.test,Workflows.test}.ts; then
-            vp run check:home
-          fi
+        run: vp run check:home
       - name: Install test browsers
         if: env.FULL_SUITE != 'true'
         run: |

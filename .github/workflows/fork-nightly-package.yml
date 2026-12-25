@@ -33,14 +33,44 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
 
 jobs:
-  # Only pull requests that run Fork Full Tests can become a nightly.
-  version:
+  # A nightly comes only from a pull request that also ran Fork Full Tests. Others build the
+  # package when they change what goes into it.
+  select:
+    name: Select
     if: >-
       github.repository == 'issuelt/t3code' &&
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 ||
-      github.event_name == 'pull_request' &&
-      (github.event.action == 'labeled' && github.event.label.name == 'full-tests' || github.event.action != 'labeled' &&
-      (startsWith(github.head_ref, 'sync/') || contains(github.event.pull_request.labels.*.name, 'full-tests'))))
+      (github.event_name == 'pull_request' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'full-tests') ||
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: .github/fork
+      - name: Select package build ${{ github.sha }}
+        id: decide
+        env:
+          FULL_SUITE: ${{ startsWith(github.head_ref, 'sync/') || contains(github.event.pull_request.labels.*.name, 'full-tests') }}
+          INPUTS: >-
+            ^(apps/desktop|apps/server/scripts|native|packaging|patches|scripts/lib|\.github/actions/setup-ci-deps)/|^apps/[^/]+/(package\.json|vite\.config\.ts)$|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.env\.example)$|^scripts/(build|smoke|update-release|resolve-nightly|prepare)-|^\.github/workflows/fork-(nightly-package|release-linux)\.yml$
+        run: |
+          set -euo pipefail
+          run="$FULL_SUITE"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then run=true; fi
+          files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+          if grep -E "$INPUTS" <<< "$files"; then run=true; fi
+          echo "Package build: $run"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  version:
+    needs: select
+    if: needs.select.outputs.run == 'true'
     uses: ./.github/workflows/fork-release-linux.yml
     with:
       stage: version

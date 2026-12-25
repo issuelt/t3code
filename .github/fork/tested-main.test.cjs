@@ -54,7 +54,7 @@ const suite = () => [
   ]),
 ];
 const changes = (testedTree = tree) => [
-  job("Reuse pull request results", [], "skipped"),
+  job("Reuse pull request results", []),
   job("check / Fork changed-file checks", [
     "Verify checkout and parents",
     "Check Home delivery and workflow retry",
@@ -163,6 +163,24 @@ test("a pull request without the full suite leaves it to main", async () => {
   );
   assert.equal(await reuse("full", { runs: full(jobs) }), false);
   assert.equal(await reuse("changes", { runs: full(jobs) }), true);
+});
+
+test("a run for an unrelated label is passed over for the real one", async () => {
+  const label = suite().map((item) =>
+    item.name === "Select"
+      ? item
+      : {
+          ...item,
+          conclusion: "skipped",
+          name: item.name === "Full tests" ? "Unrelated label" : item.name,
+        },
+  );
+  const runs = (jobs, conclusion = "success") => ({
+    "fork-ci": [{ jobs: changes() }],
+    "fork-full-tests": [{ jobs: label }, { jobs, conclusion }],
+  });
+  assert.equal(await reuse("full", { runs: runs(suite()) }), true);
+  assert.equal(await reuse("full", { runs: runs(suite(), "failure") }), false);
 });
 
 test("a run skipped by an unrelated label hides neither a pass nor a failure", async () => {

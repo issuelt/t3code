@@ -12,26 +12,30 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: issuelt-change-checks-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Each push to main keeps its own run: the next one compares only with this one.
+  group: issuelt-change-checks-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A merge whose files equal what its pull request tested needs no second run.
+  # A merge whose files equal what its pull request tested needs no second run. Runs on pull
+  # requests too, without a step to do: a skipped job would also skip jobs further down.
   reuse:
     name: Reuse pull request results
-    if: github.repository == 'issuelt/t3code' && github.event_name == 'push'
+    if: github.repository == 'issuelt/t3code'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
       tested: ${{ steps.evidence.outputs.tested }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: github.event_name == 'push'
         with:
           persist-credentials: false
           sparse-checkout: |
             .github/fork
             .github/scripts
       - id: evidence
+        if: github.event_name == 'push'
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
         with:
           script: |
@@ -39,5 +43,5 @@ jobs:
 
   check:
     needs: reuse
-    if: always() && github.repository == 'issuelt/t3code' && needs.reuse.outputs.tested != 'true'
+    if: ${{ !cancelled() && github.repository == 'issuelt/t3code' && needs.reuse.outputs.tested != 'true' }}
     uses: ./.github/workflows/fork-ci-linux.yml

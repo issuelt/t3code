@@ -120,7 +120,6 @@ async function pullEvidence({ github, context, sha }) {
       const entries = await evidence(github, repo, run, file, head, "pull_request");
       if (
         file === "fork-full-tests" &&
-        entries.some((job) => job.name === "Full tests" && job.conclusion === "skipped") &&
         entries.every((job) => job.name === "Select" || job.conclusion === "skipped")
       ) {
         continue;
@@ -138,6 +137,7 @@ async function pullEvidence({ github, context, sha }) {
   const [, number, synthetic, testedTree] = pattern.exec(proof);
   assert.equal(testedTree, tree, "PR and merged trees differ");
   requireJobs(pullJobs, [
+    ["Reuse pull request results", []],
     ["check / Fork changed-file checks", checks],
     [proof, [`Record tested tree ${base}`]],
   ]);
@@ -159,6 +159,7 @@ async function tested({ github, context, sha }) {
     ["Agent context budget", [`Compare fork budget ${synthetic}`]],
   ]);
   requireJobs(await jobs(packaging), [
+    ["Select", [`Select package build ${synthetic}`]],
     ["version / version", []],
     ["linux / Build linux-x64", ["Build desktop artifact", `Smoke-test CLI archive ${synthetic}`]],
   ]);
@@ -203,6 +204,7 @@ tested.build = async ({ github, context, sha, run_id }) => {
   const mac = jobs.find((job) => job.name === "Build mac-arm64");
   const ownMac = mac?.labels?.length === 1 && mac.labels[0] === "t3-fork-mac";
   requireJobs(jobs, [
+    ["Select", [`Select package build ${sha}`]],
     ["version / version", ["Require the tested main revision before signing"]],
     ["signed-linux / Build linux-x64", ["Build desktop artifact", `Smoke-test CLI archive ${sha}`]],
     [

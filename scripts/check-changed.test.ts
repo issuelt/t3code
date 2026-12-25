@@ -462,6 +462,7 @@ it("--skip-vitest leaves Vitest files to the full suites and keeps the other che
   project.write("packages/example/value.test.ts", "export {};\n");
   project.write("apps/web/src/App.tsx", "export {};\n");
   project.write(".github/scripts/tool.test.cjs", "");
+  project.write(".github/fork/gate.test.cjs", "");
   const vitest = () => project.calls().filter(({ args }) => args[0] === "test");
 
   const skipped = project.run("", ["--skip-vitest"]);
@@ -469,7 +470,13 @@ it("--skip-vitest leaves Vitest files to the full suites and keeps the other che
   expect(vitest()).toEqual([]);
   expect(skipped.stdout).toContain("Vitest skipped: the full suites run it");
   const steps = project.calls().map(({ args }) => args.slice(0, 2).join(" "));
-  expect(steps).toContain("exec node");
+  // Vitest would pass a failing node:test file.
+  expect(
+    project
+      .calls()
+      .find(({ args }) => args[1] === "node")
+      ?.args.slice(2),
+  ).toEqual(["--test", ".github/fork/gate.test.cjs", ".github/scripts/tool.test.cjs"]);
   expect(steps).toContain("exec effect-tsgo");
   expect(steps).toContain("run knip:check");
 
