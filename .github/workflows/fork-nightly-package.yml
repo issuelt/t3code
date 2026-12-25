@@ -243,16 +243,16 @@ jobs:
         if: always() && matrix.platform == 'mac'
         run: .github/fork/mac-signing-keychain.sh cleanup
 
-  # Waits for the Linux job, whose CLI archive the Windows app embeds as its WSL runtime.
+  # Windows can set up while Linux builds the CLI archive it embeds as its WSL runtime.
   desktop-win:
     if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
-    needs: [version, signed-linux]
+    needs: version
     uses: ./.github/workflows/fork-release-windows-build.yml
     with:
       ref: ${{ github.sha }}
       version: ${{ needs.version.outputs.version }}
       artifact: desktop-win-x64
-      wsl_runtime_artifact: desktop-linux-x64
+      wsl_runtime_artifact: wsl-runtime-x64
 
   linux:
     needs: version
@@ -270,7 +270,6 @@ jobs:
       stage: build
       version: ${{ needs.version.outputs.version }}
 
-  # Apart from signed-linux, so Windows doesn't wait for the APK.
   android:
     needs: version
     if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
