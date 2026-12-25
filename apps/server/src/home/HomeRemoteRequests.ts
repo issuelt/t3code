@@ -22,6 +22,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
 import { homeFailure } from "../orchestration-v2/CoordinationDelivery.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -56,9 +57,11 @@ interface RemoteReply {
 
 type ThreadItem = OrchestratorMcpThreadReadResult["items"][number];
 
-/** Blank text says nothing, so the words before it are the reply. */
+/** Blank or silent text says nothing, so the words before it are the reply. */
 const isReply = (item: ThreadItem) =>
-  item.type === "assistant_message" && (item.text ?? "").trim() !== "";
+  item.type === "assistant_message" &&
+  (item.text ?? "").trim() !== "" &&
+  !isSilentAnswer(item.text ?? "");
 
 export interface HomeRemoteRequest {
   readonly requesterThreadId: ThreadId;

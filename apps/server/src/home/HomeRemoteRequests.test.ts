@@ -356,6 +356,25 @@ it.effect("a blank last message there leaves the question before it as the reply
   ),
 );
 
+it.effect("a silent last answer there leaves the report before it as the reply", () =>
+  withDatabase(
+    Effect.gen(function* () {
+      const { layer, deliveries } = yield* follower({
+        waits: [waited({})],
+        reply: page([
+          { position: 0, type: "user_message", runId, text: "Which dependency is pinned?" },
+          { position: 1, type: "assistant_message", runId, text: "Pinned to version 3." },
+          { position: 2, type: "assistant_message", runId, text: "<!-- quiet -->" },
+        ]),
+      });
+      yield* Effect.gen(function* () {
+        yield* (yield* HomeRemoteRequests.HomeRemoteRequests).track(request);
+        expect((yield* Queue.take(deliveries)).input.text).toBe("Pinned to version 3.");
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  ),
+);
+
 it.effect("counts a restart's continuation of a requested run there as its answer", () =>
   withDatabase(
     Effect.gen(function* () {

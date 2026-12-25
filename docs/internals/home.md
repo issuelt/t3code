@@ -127,6 +127,13 @@ until the follower hears of it the hub asks there. It ends watches on settle or
 archive and sends one message into Home's thread with `mode: "auto"`, which
 steers an active turn or queues behind it.
 
+When Home has nothing to say it answers `<!-- quiet -->`, because Claude Code
+refuses an empty final message. Such an answer is stored as sent and counts as no
+answer wherever it would show (`@t3tools/shared/silentAnswer`). The server marks
+the run `latestRunQuiet`, which unread marks and every notification already obey.
+Settlement reads a narrower value: a silent scheduled check settles its thread at
+once, and a thread someone works in must not.
+
 Two traps in the watch diff. A settled or archived thread leaves the list the
 hub reads, so a watched thread missing from it counts as ended; a list that
 could not be read proves nothing. And watching everything may already hold a

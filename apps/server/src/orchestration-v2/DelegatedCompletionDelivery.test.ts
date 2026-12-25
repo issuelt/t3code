@@ -477,7 +477,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       yield* eventSink.writeWithEffects({
         commandId,
         events: [
-          ...["Which one should I take?", " \n"].map((text, index) => {
+          ...["Which one should I take?", "<!-- quiet -->", " \n"].map((text, index) => {
             const id = MessageId.make(`restart-answer:${index}`);
             return {
               id: EventId.make(id),

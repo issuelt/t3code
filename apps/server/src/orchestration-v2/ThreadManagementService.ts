@@ -56,6 +56,7 @@ import type {
 import {
   delegatedTaskProgress,
   delegatedTaskReportRuns,
+  endsSilently,
 } from "@t3tools/provider-core/server/subagentProjection";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -2076,8 +2077,9 @@ const make = Effect.gen(function* () {
           turnItemTypes: ["assistant_message"],
           turnItemRunIds: [run.id],
         });
-        return turnItems.some(
-          (item) => item.type === "assistant_message" && item.text.trim().length > 0,
+        return (
+          !endsSilently(turnItems, run.id) &&
+          turnItems.some((item) => item.type === "assistant_message" && item.text.trim().length > 0)
         );
       });
       // Callers read only the named run, so a wake that ended without a reply names the run that

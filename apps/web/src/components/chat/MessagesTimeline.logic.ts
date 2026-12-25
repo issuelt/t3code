@@ -90,6 +90,7 @@ import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { mcpAppReferencesEqual, type McpAppReference } from "@t3tools/shared/mcpApp";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import type { MessageResolver } from "../../i18n/messages";
 import { collectToolFilePaths } from "@t3tools/shared/toolActivity";
@@ -855,6 +856,15 @@ function deriveTerminalAssistantMessageIds(timelineEntries: ReadonlyArray<Timeli
   }
 
   return new Set(lastAssistantMessageIdByResponseKey.values());
+}
+
+/** An answer of only HTML comments. It still ends its turn's fold, but gets no row. */
+function isSilentMessage(message: ChatMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    !message.attachments?.length &&
+    isSilentAnswer(message.text, message.streaming)
+  );
 }
 
 interface TurnFold {
@@ -2853,6 +2863,8 @@ export function deriveMessagesTimelineRows(
       continue;
     }
 
+    if (isSilentMessage(timelineEntry.message)) continue;
+
     const assistantResponseStillInProgress =
       timelineEntry.message.role === "assistant" &&
       runIdIsActiveResponse(timelineEntry.message.runId);
@@ -2950,7 +2962,8 @@ export function deriveMessagesTimelineRows(
   const replyIsStreaming =
     latestTimelineEntry?.kind === "message" &&
     latestTimelineEntry.message.role === "assistant" &&
-    latestTimelineEntry.message.streaming;
+    latestTimelineEntry.message.streaming &&
+    !isSilentMessage(latestTimelineEntry.message);
   const hasWorkingRow = nextRows.some((row) => row.kind === "working");
   if (input.isWorking && !hasWorkingRow && activeTurnHeaderIndex === timelineEntries.length) {
     appendWorkingRow();

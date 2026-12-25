@@ -3,6 +3,7 @@ import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -362,6 +363,11 @@ function isBlankText(text: string): boolean {
   return true;
 }
 
+/** What a timeline shows of streaming text: nothing yet, a silent answer it leaves out, or words. */
+function streamedTextVisibility(text: string) {
+  return isBlankText(text) ? "blank" : isSilentAnswer(text, true) ? "silent" : "shown";
+}
+
 function sameTurnItemStructure(previous: TurnItem, next: TurnItem): boolean {
   if (previous === next) return true;
   if (
@@ -425,7 +431,7 @@ function sameApartFromStreamedAssistantText(
         after.item.type === "assistant_message" &&
         after.item.streaming &&
         // An empty message can be absent from the feed until its first visible text.
-        isBlankText(before.item.text) === isBlankText(after.item.text) &&
+        streamedTextVisibility(before.item.text) === streamedTextVisibility(after.item.text) &&
         sameVisibleTurnItemStructure(before, after)),
   );
 }
@@ -448,7 +454,7 @@ function sameApartFromStreamedTurnText(
         after.item.type === before.item.type &&
         after.item.streaming &&
         // An empty item stays absent or non-expandable until its first visible text.
-        isBlankText(before.item.text) === isBlankText(after.item.text) &&
+        streamedTextVisibility(before.item.text) === streamedTextVisibility(after.item.text) &&
         sameVisibleTurnItemStructure(before, after)),
   );
 }

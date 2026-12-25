@@ -582,6 +582,54 @@ describe("deriveMessagesTimelineRows", () => {
     }
   });
 
+  it.each([
+    ["<!-- quiet -->", false],
+    ["<!-- qui", true],
+    ["<!-- note --> Done.", false],
+  ])("shows no row for a silent answer, only its turn's work: %j", (text, streaming) => {
+    const runId = RunId.make("silent-run");
+    const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+    const message = (id: string, second: number, role: "user" | "assistant"): TimelineEntry => ({
+      kind: "message",
+      id,
+      createdAt: time(second),
+      message: {
+        id: MessageId.make(id),
+        role,
+        text: role === "user" ? "Report" : text,
+        runId,
+        createdAt: time(second),
+        updatedAt: time(second),
+        streaming: role === "assistant" && streaming,
+      },
+    });
+    const ids = deriveMessagesTimelineRows({
+      timelineEntries: [
+        message("prompt", 0, "user"),
+        {
+          kind: "work",
+          id: "work",
+          createdAt: time(1),
+          entry: { id: "work", createdAt: time(1), runId, label: "Ran command", tone: "tool" },
+        },
+        message("answer", 5, "assistant"),
+      ],
+      latestRun: {
+        runId,
+        status: streaming ? "running" : "completed",
+        startedAt: time(0),
+        completedAt: streaming ? null : time(5),
+      },
+      isWorking: streaming,
+      expandedRunIds: new Set(),
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    }).map((row) => row.id);
+    if (text.endsWith("Done.")) expect(ids).toContain("answer");
+    else expect(ids).not.toContain("answer");
+    if (!streaming) expect(ids).toContain(`turn-fold:${runId}`);
+  });
+
   it("splits a settled turn's work at each steer and keeps the total time on top", () => {
     const runId = RunId.make("steered-run");
     const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();

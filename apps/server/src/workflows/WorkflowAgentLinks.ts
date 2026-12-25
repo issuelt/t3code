@@ -1,4 +1,5 @@
 // Agent steps in a linked environment: the same three operations, as that environment's T3 tools.
+import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpFailure,
@@ -150,7 +151,10 @@ export const make = Effect.gen(function* () {
       });
       last =
         read.items.findLast(
-          (item) => item.type === "assistant_message" && item.runId === turn.turnId,
+          (item) =>
+            item.type === "assistant_message" &&
+            item.runId === turn.turnId &&
+            !isSilentAnswer(item.text ?? ""),
         ) ?? last;
       const { earlierPosition, nextPosition, hasMore } = read;
       // Backward pages are chronological too, and hasMore points toward newer items.

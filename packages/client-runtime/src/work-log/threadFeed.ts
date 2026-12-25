@@ -94,6 +94,7 @@ import {
 } from "@t3tools/shared/toolActivityCopy";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
 import { truncate } from "@t3tools/shared/String";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
@@ -1250,6 +1251,16 @@ function singleToolCallLabel(activity: ThreadFeedActivity, expanded: boolean, re
   return command ? truncate(command, WORK_LOG_LABEL_MAX_LENGTH) : activity.summary;
 }
 
+/** An answer of only HTML comments. It still ends its turn's fold, but gets no row. */
+export function isSilentFeedMessage(entry: ThreadFeedEntry): boolean {
+  return (
+    entry.type === "message" &&
+    entry.message.role === "assistant" &&
+    entry.message.attachments.length === 0 &&
+    isSilentAnswer(entry.message.text, entry.message.streaming)
+  );
+}
+
 function isEmptyMessage(entry: RawThreadFeedEntry): boolean {
   return (
     entry.type === "message" &&
@@ -2286,7 +2297,7 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): {
         : { line: null, streamingSource: pendingStreamingSource };
     }
     if (entry.type === "message") {
-      if (entry.message.role !== "assistant") continue;
+      if (entry.message.role !== "assistant" || isSilentFeedMessage(entry)) continue;
       const projected = entry.message.projectedItem;
       const streamingSource =
         entry.message.streaming && projected?.item.type === "assistant_message"
@@ -2753,6 +2764,7 @@ export function deriveThreadFeedPresentation(
       )
     )
       continue;
+    if (isSilentFeedMessage(entry)) continue;
     if (!collapsedEntryIds.has(entry.id)) {
       let visibleEntry: typeof entry | null = entry;
       if (

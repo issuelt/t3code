@@ -264,9 +264,12 @@ it.effect(
       });
       // A scheduled check's blank reply is quiet; a report is not.
       const checks = new Map<string, ThreadId>();
-      for (const [name, reply] of [
-        ["quiet-check", " \n\t "],
-        ["reported-check", "Host is offline."],
+      for (const [name, reply, scheduled] of [
+        ["quiet-check", " \n\t ", true],
+        ["silent-check", "<!-- quiet -->", true],
+        ["reported-check", "Host is offline.", true],
+        ["silent-chief", " <!-- quiet -->\n", false],
+        ["talking-chief", "<!-- note --> Host is offline.", false],
       ] as const) {
         const threadId = yield* createThread(name);
         const runId = yield* createRun(threadId);
@@ -291,7 +294,9 @@ it.effect(
               text,
               attachments: [],
               streaming: false,
-              ...(role === "user" ? { scheduledTaskId: ScheduledTaskId.make("task:check") } : {}),
+              ...(role === "user" && scheduled
+                ? { scheduledTaskId: ScheduledTaskId.make("task:check") }
+                : {}),
               createdAt: old,
               updatedAt: old,
             },
@@ -318,8 +323,17 @@ it.effect(
         ]),
       );
       assert.deepEqual(
-        candidates.filter((thread) => thread.latestRunQuiet).map((thread) => thread.id),
-        [checks.get("quiet-check")],
+        new Set(candidates.filter((thread) => thread.latestRunQuiet).map((thread) => thread.id)),
+        new Set([checks.get("quiet-check"), checks.get("silent-check")]),
+      );
+      // A silent answer has nothing to notify or mark, but only a check settles on it.
+      assert.deepEqual(
+        new Set(shell.threads.filter((thread) => thread.latestRunQuiet).map((thread) => thread.id)),
+        new Set([
+          checks.get("quiet-check"),
+          checks.get("silent-check"),
+          checks.get("silent-chief"),
+        ]),
       );
       assert.deepEqual(
         new Set(eligible.map((thread) => thread.id)),
@@ -341,8 +355,11 @@ it.effect(
           yield* store.getThreadProjection(candidate.id),
         );
         assert.deepEqual(
-          [expected.latestRunQuiet, memory.latestRunQuiet],
-          [candidate.latestRunQuiet, candidate.latestRunQuiet],
+          [memory.latestRunQuiet, candidate.latestRunQuiet],
+          [
+            expected.latestRunQuiet,
+            expected.latestRunQuiet && candidate.id !== checks.get("silent-chief"),
+          ],
         );
         const settings = {
           pullRequest: null,

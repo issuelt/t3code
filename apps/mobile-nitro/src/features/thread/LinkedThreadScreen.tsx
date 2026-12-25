@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/linked-thread";
 import {
   buildThreadFeed,
+  isSilentFeedMessage,
   createThreadFeedCache,
   type ThreadFeedEntry,
 } from "@t3tools/client-runtime/work-log/thread-feed";
@@ -53,7 +54,9 @@ function LinkedThreadEntry(props: { readonly entry: ThreadFeedEntry }) {
     );
   }
   if (entry.type === "sent-message") return <Markdown text={entry.text} />;
-  if (entry.type !== "message" || entry.message.text.trim() === "") return null;
+  if (entry.type !== "message" || entry.message.text.trim() === "" || isSilentFeedMessage(entry)) {
+    return null;
+  }
   return entry.message.role === "user" ? (
     <View
       layout={{

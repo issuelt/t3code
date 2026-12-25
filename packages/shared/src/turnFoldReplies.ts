@@ -1,4 +1,5 @@
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import { isSilentAnswer } from "./silentAnswer.ts";
 import { looksLikeInterimNarration } from "./orchestrationV2Timeline.ts";
 
 type AssistantMessagePhase = Extract<
@@ -236,7 +237,8 @@ export function selectRetainedTurnFoldAssistantIds(
   const terminal = entries[terminalIndex];
   if (terminal?.kind !== "assistant") return retained;
   const terminalText = terminal.text.trim();
-  if (!isThinReply(terminalText)) return retained;
+  // A silent answer signs nothing off: the whole turn folds.
+  if (isSilentAnswer(terminalText) || !isThinReply(terminalText)) return retained;
   let housekeepingTools = 0;
   let workItems = 0;
   const reply = replyBefore(entries, terminalIndex, (skipped) => {

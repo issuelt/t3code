@@ -20,6 +20,7 @@ const cases = {
     "a denied timeline retries only unresolved reads after restart: subagent",
     "a turn there whose reply was not read whole is not routine: cut short",
     "a turn there whose reply was not read whole is not routine: out of reach",
+    "a silent last answer there leaves the report before it as the reply",
     "a dropped link never turns an unread answer into a routine one",
     "a held reply that cannot be delivered stops no other, at any start",
     "a blank last message there leaves the question before it as the reply",

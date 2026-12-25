@@ -27,6 +27,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
+import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type * as Statement from "effect/sql/Statement";
 import * as Layer from "effect/Layer";
@@ -801,8 +802,11 @@ const layerBase: Layer.Layer<
             { messageRunIds: [event.payload.id], messageRoles: ["assistant"] },
           );
           const text =
-            output.filter(({ streaming, text }) => !streaming && text.trim() !== "").at(-1)?.text ??
-            event.payload.status;
+            output
+              .filter(
+                ({ streaming, text }) => !streaming && text.trim() !== "" && !isSilentAnswer(text),
+              )
+              .at(-1)?.text ?? event.payload.status;
           const effects = results.map(
             (result) =>
               ({
