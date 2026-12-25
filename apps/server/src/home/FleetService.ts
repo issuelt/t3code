@@ -41,6 +41,7 @@ import {
   providerCapabilities,
   readThreadPage,
   reusedRequestIdConflicts,
+  reusedRequestIdMessage,
   threadListRowsWithinBudget,
   threadManagementFailure,
   threadSettlement,
@@ -511,6 +512,8 @@ const make = Effect.gen(function* () {
             actor,
           )
           .pipe(Effect.mapError(commandFailure));
+        if (reusedRequestIdConflicts(result, result.message.id, input.message))
+          return yield* failure("invalid_request", reusedRequestIdMessage(input.clientRequestId));
         if (result.delivery === "recorded")
           return {
             threadId: input.threadId,
@@ -574,10 +577,7 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(commandFailure));
       if (reusedRequestIdConflicts(result, messageId, input.message)) {
-        return yield* failure(
-          "invalid_request",
-          `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
-        );
+        return yield* failure("invalid_request", reusedRequestIdMessage(input.clientRequestId));
       }
       if (result.delivery === "recorded")
         return { threadId: result.message.threadId, messageId, delivery: result.delivery };

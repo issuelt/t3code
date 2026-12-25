@@ -466,10 +466,11 @@ const make = Effect.gen(function* () {
             if (event.runId === undefined) return Effect.succeed(false);
             if (event.environmentId !== environmentId)
               return remoteRequests.answers(
+                homeThreadId,
                 event.environmentId,
                 event.threadId,
                 event.runId,
-                event.kind === "failed" ? homeThreadId : undefined,
+                event.kind === "failed",
               );
             const runId = event.runId;
             return threads.getThreadRecords(event.threadId, ["runs"]).pipe(

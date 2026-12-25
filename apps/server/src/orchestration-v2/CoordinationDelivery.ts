@@ -184,3 +184,7 @@ export function asksQuestion(text: string) {
     .replace(/[a-z][\w+.-]*:\/\/\S+/gi, (url) => (/[?\uFF1F]\W*$/u.test(url) ? "?" : " "));
   return /[?\uFF1F]/u.test(prose);
 }
+
+/** A run stopped midway can end on "Starting the migration.", which reads like progress. */
+export const cutShort = (status: string, text: string) =>
+  `The run was cut short (${status}).${text === status ? "" : `\n\n${text}`}`;

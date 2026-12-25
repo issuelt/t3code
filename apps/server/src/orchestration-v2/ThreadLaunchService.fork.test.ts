@@ -861,6 +861,71 @@ it.effect("an id the previous version used for a direct reply is free for no fin
   }).pipe(Effect.provide(makeHarness().layer)),
 );
 
+it.effect("a send saved silently wakes Home once it is repeated as a signal", () =>
+  Effect.gen(function* () {
+    const actor = responders.linked;
+    const home = yield* homeAsking(actor);
+    const send = (text: string, signal: boolean) =>
+      home.threads.sendToThread({
+        threadId: home.threadId,
+        projectId,
+        commandId: CommandId.make("need"),
+        messageId: MessageId.make("need"),
+        linkedSender: { ...actor, title: "Chief" },
+        mode: "auto",
+        text,
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        ...(signal
+          ? {
+              homeSignal: {
+                kind: "decision" as const,
+                environmentId: actor.environmentId,
+                runId: RunId.make("run"),
+              },
+            }
+          : {}),
+      });
+    assert.equal((yield* send("A or B?", false)).delivery, "recorded");
+    // Other words under the same id are refused, not delivered as if they were these.
+    const other = yield* send("C or D?", true);
+    assert.isTrue(reusedRequestIdConflicts(other, MessageId.make("need"), "C or D?"));
+    assert.isEmpty(yield* home.heard);
+    yield* send("A or B?", true);
+    yield* send("A or B?", true);
+    const heard = yield* home.heard;
+    assert.lengthOf(heard, 1);
+    assert.include(heard[0], "A or B?");
+    assert.isEmpty(yield* home.saved);
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("a direct reply reusing an id for other words is refused, not swapped", () =>
+  Effect.gen(function* () {
+    const actor = responders.here;
+    const home = yield* homeAsking(actor);
+    const reply = (text: string) =>
+      home.threads
+        .deliverCoordinationResult(
+          {
+            threadId: home.threadId,
+            requestMessageId: MessageId.make("asked"),
+            replyMessageId: MessageId.make("same"),
+            routine: true,
+            text,
+          },
+          actor,
+        )
+        .pipe(Effect.map((result) => reusedRequestIdConflicts(result, result.message.id, text)));
+    assert.isFalse(yield* reply("Fine."));
+    assert.isFalse(yield* reply("Fine."));
+    assert.isTrue(yield* reply("Which B?"));
+    const kept = [...(yield* home.heard), ...(yield* home.saved)];
+    assert.deepStrictEqual(kept, ["Fine."]);
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
 it.effect("a watch added in the turn that asked releases an answer that came first", () =>
   Effect.gen(function* () {
     const actor = responders.linked;
@@ -959,7 +1024,10 @@ it.effect.each(["same run", "independent run"])(
           yield* Deferred.succeed(release, undefined);
           yield* Fiber.await(yield* Deferred.await(following));
         }
-        const { messages } = yield* threads.getThreadProjection(threadId);
+        const all = (yield* threads.getThreadProjection(threadId)).messages;
+        const messages = all.filter(({ text }) => !text.includes("its machine refuses"));
+        // One notice for the refused wait, and one for the second run's refused answer.
+        assert.lengthOf(all, messages.length + (same ? 1 : 2));
         assert.lengthOf(messages, 2);
         assert.include(messages[0]!.text, "Failed");
         assert.equal(messages[1]!.text, "Keep");

@@ -24,6 +24,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import createTable from "../persistence/ForkMigrations/005_HomeRemoteRequests.ts";
 import createActivity from "../persistence/ForkMigrations/006_HomeActivity.ts";
 import createDelivery from "../persistence/ForkMigrations/007_HomeDelivery.ts";
@@ -93,18 +94,22 @@ const sendToHome = (position: number, run: RunId, message: string, replyToMessag
   ),
 });
 
+const denied = new OrchestratorMcpFailure({ code: "capability_denied", message: "Link expired" });
+
 /**
  * One server's follower: what it hears there, and what it delivers into Home's thread. A wait
  * scripted as `held`, or every wait without a script, is handed to the test to answer.
  */
 const follower = (there: {
-  readonly waits?: ReadonlyArray<OrchestratorMcpThreadWaitResult | "never" | "held">;
+  readonly waits?: ReadonlyArray<OrchestratorMcpThreadWaitResult | "never" | "held" | "refused">;
   readonly reply:
     | OrchestratorMcpThreadReadResult
     | ((input: OrchestratorMcpThreadReadInput) => OrchestratorMcpThreadReadResult)
     | Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
   /** A thread that takes no deliveries, as an archived Home. */
   readonly refuses?: ThreadId;
+  /** The current Home, when it is not the one that asked. */
+  readonly current?: ThreadId;
 }) =>
   Effect.gen(function* () {
     const deliveries = yield* Queue.unbounded<{
@@ -124,6 +129,7 @@ const follower = (there: {
           Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
             getEnvironmentId: Effect.succeed(hub),
           }),
+          ServerSettings.layerTest({ home: { threadId: there.current ?? home, watches: [] } }),
           Layer.mock(ThreadManagement.ThreadManagementService)({
             getThreadShell: () =>
               Effect.succeed({
@@ -147,11 +153,13 @@ const follower = (there: {
                 ? hold
                 : Ref.modify(waits, ([next, ...rest]) => [next, rest] as const).pipe(
                     Effect.flatMap((next) =>
-                      next === "held"
-                        ? hold
-                        : next === "never"
-                          ? Effect.never
-                          : Effect.succeed(next ?? waited({ status: "running", timedOut: true })),
+                      next === "refused"
+                        ? Effect.fail(denied)
+                        : next === "held"
+                          ? hold
+                          : next === "never"
+                            ? Effect.never
+                            : Effect.succeed(next ?? waited({ status: "running", timedOut: true })),
                     ),
                   ),
             readThread: (_scope, _environmentId, input) =>
@@ -210,8 +218,8 @@ it.effect("delivers the reply of the run Home's request started there, once it e
           actor: { environmentId: studio, threadId: worker },
         });
         // Its completion is the answer Home already gets, not separate news.
-        expect(yield* requests.answers(studio, worker, runId)).toBe(true);
-        expect(yield* requests.answers(studio, worker, RunId.make("run-2"))).toBe(false);
+        expect(yield* requests.answers(home, studio, worker, runId)).toBe(true);
+        expect(yield* requests.answers(home, studio, worker, RunId.make("run-2"))).toBe(false);
       }).pipe(Effect.provide(layer), Effect.scoped);
     }),
   ),
@@ -402,8 +410,8 @@ it.effect("counts a restart's continuation of a requested run there as its answe
         yield* Queue.take(held);
         // The followers' waits are still out, as while the link was down, when the watch there
         // sees the continuation complete.
-        expect(yield* requests.answers(studio, worker, continuation)).toBe(true);
-        expect(yield* requests.answers(studio, worker, RunId.make("run-2"))).toBe(false);
+        expect(yield* requests.answers(home, studio, worker, continuation)).toBe(true);
+        expect(yield* requests.answers(home, studio, worker, RunId.make("run-2"))).toBe(false);
 
         // The continuation answers both requests once, for the latest.
         yield* Deferred.succeed(following, waited({ runId: continuation }));
@@ -415,7 +423,7 @@ it.effect("counts a restart's continuation of a requested run there as its answe
           },
         });
         // Once its follower heard, the continuation answers without asking there.
-        expect(yield* requests.answers(studio, worker, continuation)).toBe(true);
+        expect(yield* requests.answers(home, studio, worker, continuation)).toBe(true);
       }).pipe(Effect.provide(layer), Effect.scoped);
     }),
   ),
@@ -454,7 +462,61 @@ it.effect("follows a request still owed an answer again after a restart", () =>
   ),
 );
 
-const denied = new OrchestratorMcpFailure({ code: "capability_denied", message: "Link expired" });
+it.effect.each([true, false])(
+  "a refused wait tells only the Home that is still current: %s",
+  (isCurrent) =>
+    withDatabase(
+      Effect.gen(function* () {
+        const { layer, deliveries } = yield* follower({
+          waits: ["refused", "never"],
+          reply: read(null),
+          ...(isCurrent ? {} : { current: ThreadId.make("home:fresh") }),
+        });
+        yield* Effect.gen(function* () {
+          const requests = yield* HomeRemoteRequests.HomeRemoteRequests;
+          yield* requests.start();
+          yield* requests.track(request);
+          // The scan picks a refused request up again, so the refusal was handled before it.
+          yield* TestClock.adjust("5 minutes");
+          expect((yield* Queue.clear(deliveries)).map(({ input }) => input.replyMessageId)).toEqual(
+            isCurrent ? ["refused-wait"] : [],
+          );
+        }).pipe(Effect.provide(layer), Effect.scoped);
+      }),
+    ),
+);
+
+it.effect("a request the replaced Home sent does not cover a completion for the new one", () =>
+  withDatabase(
+    Effect.gen(function* () {
+      const { layer } = yield* follower({ waits: ["never"], reply: read(null) });
+      yield* Effect.gen(function* () {
+        const requests = yield* HomeRemoteRequests.HomeRemoteRequests;
+        yield* requests.track(request);
+        const fresh = ThreadId.make("home:fresh");
+        expect(yield* requests.answers(home, studio, worker, runId)).toBe(true);
+        expect(yield* requests.answers(fresh, studio, worker, runId)).toBe(false);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  ),
+);
+
+it.effect("an interrupted run there says it was cut short", () =>
+  withDatabase(
+    Effect.gen(function* () {
+      const { layer, deliveries } = yield* follower({
+        waits: [waited({ status: "interrupted" })],
+        reply: read("Starting the migration."),
+      });
+      yield* Effect.gen(function* () {
+        yield* (yield* HomeRemoteRequests.HomeRemoteRequests).track(request);
+        expect((yield* Queue.take(deliveries)).input.text).toBe(
+          "The run was cut short (interrupted).\n\nStarting the migration.",
+        );
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  ),
+);
 
 it.effect.each(["unread", "subagent"])(
   "a denied timeline retries only unresolved reads after restart: %s",
@@ -487,7 +549,25 @@ it.effect.each(["unread", "subagent"])(
           expect(reads).toBe(1);
           yield* TestClock.adjust("1 minute");
           expect(reads).toBe(kind === "unread" ? 2 : 1);
-          expect(yield* Queue.clear(before.deliveries)).toEqual([]);
+          const notices = yield* Queue.clear(before.deliveries);
+          // Every try names the same notice, so Home wakes for it once.
+          expect(
+            notices.map(({ input }) => [
+              input.requestMessageId,
+              input.replyMessageId,
+              input.sourceRunId,
+              input.routine,
+            ]),
+          ).toEqual(
+            kind === "unread"
+              ? Array.from({ length: 2 }, () => [
+                  requestMessageId,
+                  "refused-answer",
+                  undefined,
+                  undefined,
+                ])
+              : [],
+          );
         }).pipe(Effect.provide(before.layer), Effect.scoped);
         expect(yield* sql`SELECT terminal_run_id, answered FROM home_remote_requests`).toEqual([
           { terminal_run_id: terminal, answered: kind === "unread" ? 0 : 1 },
@@ -688,7 +768,7 @@ it.effect("reports terminal failure with a source link even if the last reply wa
         expect(input.text).toContain("Worker failed.");
         expect(input.text).toContain("studio/worker");
         expect(input.text).not.toContain("starting");
-        expect(yield* requests.answers(studio, worker, runId)).toBe(true);
+        expect(yield* requests.answers(home, studio, worker, runId)).toBe(true);
       }).pipe(Effect.provide(layer), Effect.scoped);
     }),
   ),

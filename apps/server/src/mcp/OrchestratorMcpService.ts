@@ -1352,6 +1352,9 @@ function detailActiveRunId(
   );
 }
 
+export const reusedRequestIdMessage = (clientRequestId: string | undefined) =>
+  `clientRequestId ${clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`;
+
 /**
  * Whether a send under a reused request ID names a different message than the first one did. The
  * key alone names the send, so a replay under it would drop the different message unseen.
@@ -4766,6 +4769,8 @@ const make = Effect.gen(function* () {
             { environmentId: scope.environmentId, threadId: parent.thread.id },
           )
           .pipe(Effect.mapError(threadManagementFailure));
+        if (reusedRequestIdConflicts(result, result.message.id, input.message))
+          return yield* failure("invalid_request", reusedRequestIdMessage(input.clientRequestId));
         if (result.delivery === "recorded")
           return {
             threadId: input.threadId,
@@ -4838,10 +4843,7 @@ const make = Effect.gen(function* () {
           ),
         );
       if (reusedRequestIdConflicts(result, messageId, input.message)) {
-        return yield* failure(
-          "invalid_request",
-          `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
-        );
+        return yield* failure("invalid_request", reusedRequestIdMessage(input.clientRequestId));
       }
       if (result.delivery === "recorded")
         return { threadId: result.message.threadId, messageId, delivery: result.delivery };

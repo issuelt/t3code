@@ -23,9 +23,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
-import { homeFailure } from "../orchestration-v2/CoordinationDelivery.ts";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { cutShort, homeFailure } from "../orchestration-v2/CoordinationDelivery.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { runEndKey } from "./homeDelivery.ts";
 
 /** A linked environment that stops answering is retried, backing off to five minutes. */
@@ -85,10 +87,11 @@ export class HomeRemoteRequests extends Context.Service<
      * restart's continuation of such a run answers in its place.
      */
     readonly answers: (
+      home: ThreadId,
       environmentId: EnvironmentId,
       threadId: ThreadId,
       runId: RunId,
-      failedHome?: ThreadId,
+      failed?: boolean,
     ) => Effect.Effect<boolean>;
     /** Follows every request still owed an answer, including after a restart. */
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
@@ -149,6 +152,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const forwarding = yield* PeerForwarding.PeerForwarding;
+  const settings = yield* ServerSettings.ServerSettingsService;
   const hereId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity).getEnvironmentId;
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
@@ -161,6 +165,32 @@ const make = Effect.gen(function* () {
       ? Effect.void
       : sql`UPDATE home_remote_requests SET answered = 1, wait_refused = 0
           WHERE ${sql.in("request_message_id", ids)}`.pipe(Effect.asVoid);
+
+  /**
+   * Tells Home once that access was refused, beside the answer, which can still arrive. A Home a
+   * fresh start replaced is refused here and must not wake for it.
+   */
+  const reportRefusal = Effect.fn("HomeRemoteRequests.reportRefusal")(function* (
+    request: HomeRemoteRequest,
+    requestId: string,
+    refused: "wait" | "answer",
+  ) {
+    const { home } = yield* settings.getSettings;
+    if (home.threadId !== request.requesterThreadId) return;
+    const link = formatThreadLink(request, "The linked thread");
+    yield* threads.deliverCoordinationResult(
+      {
+        threadId: request.requesterThreadId,
+        requestMessageId: MessageId.make(requestId),
+        replyMessageId: MessageId.make(`refused-${refused}`),
+        text:
+          refused === "answer"
+            ? `${link} finished, but its machine refuses to let Home read the answer.`
+            : `${link} can't be followed: its machine refuses Home access, or the thread is gone.`,
+      },
+      { environmentId: request.environmentId, threadId: request.threadId },
+    );
+  });
 
   /**
    * Read the remote timeline outside the delivery lock.
@@ -243,6 +273,7 @@ const make = Effect.gen(function* () {
       if (!isFinal(end)) return yield* end;
       if (waited.status === "completed") {
         // The answer was never read. Retry on the existing five-minute scan.
+        yield* reportRefusal(request, latest, "answer");
         yield* sql`UPDATE home_remote_requests SET wait_refused = 1
           WHERE ${sql.in("request_message_id", owed)} AND answered = 0`;
         return;
@@ -266,7 +297,10 @@ const make = Effect.gen(function* () {
             : {}),
           ...(waited.status === "completed" ? { routine: true } : {}),
           ...(end.asks ? { asks: true } : {}),
-          text: end.text,
+          text:
+            waited.status === "completed" || waited.status === "failed"
+              ? end.text
+              : cutShort(waited.status, end.text),
         },
         { environmentId: request.environmentId, threadId: request.threadId },
       );
@@ -298,6 +332,7 @@ const make = Effect.gen(function* () {
               threadId: request.threadId,
               reason: error.message,
             });
+            yield* reportRefusal(request, requestMessageId(request), "wait");
             // A refusal closes this attempt, not the request. A failure can arrive later.
             yield* delivering.withPermits(1)(
               sql`UPDATE home_remote_requests SET answered=1, wait_refused=1
@@ -413,24 +448,21 @@ const make = Effect.gen(function* () {
     }),
 
     answers: Effect.fn("HomeRemoteRequests.answers")(
-      function* (environmentId, threadId, runId, failedHome) {
+      function* (home, environmentId, threadId, runId, failed = false) {
         const rows = yield* sql<{
-          readonly requester_thread_id: string;
           readonly run_id: string;
           readonly terminal_run_id: string | null;
-        }>`SELECT requester_thread_id, run_id, terminal_run_id FROM home_remote_requests
-          WHERE environment_id = ${environmentId} AND thread_id = ${threadId}
+        }>`SELECT run_id, terminal_run_id FROM home_remote_requests
+          WHERE requester_thread_id = ${home} AND environment_id = ${environmentId} AND thread_id = ${threadId}
             AND (run_id = ${runId} OR terminal_run_id = ${runId} OR answered = 0 OR wait_refused = 1)`;
         const known = rows.some((row) => row.run_id === runId || row.terminal_run_id === runId);
-        if (known && !failedHome) return true;
+        if (known && !failed) return true;
         // A restart there may have continued a run still owed an answer as this one before its
         // follower heard, as while the link was down. A wait there follows that chain.
-        const owed = new Map(
-          known ? [] : rows.map((row) => [row.run_id, row.requester_thread_id] as const),
-        );
-        const continued = yield* Effect.findFirst(owed, ([owedRunId, requesterThreadId]) =>
+        const owed = new Set(known ? [] : rows.map((row) => row.run_id));
+        const continued = yield* Effect.findFirst(owed, (owedRunId) =>
           Effect.gen(function* () {
-            const scope = yield* homeCallScope(threads, hereId, ThreadId.make(requesterThreadId));
+            const scope = yield* homeCallScope(threads, hereId, home);
             if (scope === undefined) return false;
             const waited = yield* forwarding.waitForThread(scope, environmentId, {
               threadId,
@@ -441,9 +473,9 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.orElseSucceed(() => false)),
         );
         if (!known && Option.isNone(continued)) return false;
-        if (!failedHome) return true;
+        if (!failed) return true;
         // Even a matching wait can finish with a refusal. Only a durable failure owns the notice.
-        const key = runEndKey(failedHome, { environmentId, threadId }, runId, true);
+        const key = runEndKey(home, { environmentId, threadId }, runId, true);
         const receipt = yield* sql`SELECT 1 FROM home_delivery_keys WHERE id=${key}`;
         return receipt.length > 0;
       },

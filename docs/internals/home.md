@@ -93,7 +93,7 @@ as an ordinary send is, unless it asks anything, its thread has an open question
 approval, the hub could not read it whole, or Home wants it: an explicit watch on
 the thread, or a `t3_thread_wait` or structured output for one of the requests it
 answers (`coordination_requests.awaited`). An answer the hub could not read at all
-is read again, never taken as routine. A watch added in the turn that sent the
+is read again, never taken as routine, and Home hears once that access was refused. A watch added in the turn that sent the
 request releases replies that were saved first, since a new watch ignores history.
 
 Both peers need the Home activity protocol introduced in the fork at

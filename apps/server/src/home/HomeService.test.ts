@@ -92,7 +92,7 @@ const makeHome = (
           ),
         ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
         Layer.mock(HomeRemoteRequests.HomeRemoteRequests)({
-          answers: (_environmentId, _threadId, runId) =>
+          answers: (_home, _environmentId, _threadId, runId) =>
             Effect.succeed(options.answering?.includes(runId) === true),
         }),
         Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {

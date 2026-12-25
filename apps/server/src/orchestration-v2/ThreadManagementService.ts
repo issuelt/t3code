@@ -639,7 +639,12 @@ export interface ThreadManagementServiceShape {
     actor: FleetActor,
   ) => Effect.Effect<
     | ThreadManagementSendResult
-    | { readonly delivery: "recorded"; readonly message: { readonly id: MessageId } },
+    | {
+        readonly delivery: "recorded";
+        readonly message: { readonly id: MessageId };
+        /** Set when another text is already saved under this reply's id. */
+        readonly requestText?: string;
+      },
     ThreadManagementFailure
   >;
   /** Whether every input of the run, across restart continuations, is coordination. */
@@ -1356,23 +1361,28 @@ const make = Effect.gen(function* () {
           const [receipt] = yield* sql<{
             command_id: string;
           }>`SELECT command_id FROM home_delivery_keys WHERE id=${receiptKey}`;
-          if (receipt) {
-            requestText = yield* storedRequestText;
-            return receipt.command_id === input.commandId ? "replay" : "recorded";
-          }
           const [existing] = yield* sql<{
             command_id: string | null;
           }>`SELECT command_id FROM home_activity WHERE id=${activityId} AND home_thread_id=${input.threadId}`;
-          if (existing !== undefined) requestText = yield* storedRequestText;
-          let command = existing?.command_id ?? null;
-          const replay = existing !== undefined;
-          // Every signal is news of its own. Only a retry of the same message adds nothing.
-          if (!existing && signal && source) command = input.commandId;
+          const seen = receipt !== undefined || existing !== undefined;
+          if (seen) requestText = yield* storedRequestText;
+          const stored = receipt?.command_id || existing?.command_id || null;
+          // Every signal is news of its own, also when its text was saved silently before. Only a
+          // retry of a delivered one adds nothing.
+          const news =
+            signal !== undefined &&
+            source !== undefined &&
+            stored === null &&
+            (requestText === null || requestText === input.text);
+          const command = news ? input.commandId : stored;
           // A cleared or expired item must never be rebuilt from a retry's body.
-          yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${receiptKey},${command ?? ""})`;
-          if (replay) return command === input.commandId ? "replay" : "recorded";
+          yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${receiptKey},${command ?? ""})
+            ON CONFLICT(id) DO UPDATE SET command_id=excluded.command_id`;
+          if (seen && !news) return command === input.commandId ? "replay" : "recorded";
           yield* sql`INSERT INTO home_activity (id,home_thread_id,kind,payload_json,command_id)
-        VALUES (${activityId},${input.threadId},${signal?.kind ?? "send"},${payload},${command})`;
+        VALUES (${activityId},${input.threadId},${signal?.kind ?? "send"},${payload},${command})
+        ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, payload_json=excluded.payload_json,
+          command_id=excluded.command_id`;
           if (!command) return "recorded";
           yield* sql`INSERT INTO home_pending(command_id,home_thread_id,text) VALUES (${command},${input.threadId},${text})`;
           return "new";
@@ -1592,6 +1602,19 @@ const make = Effect.gen(function* () {
         : runId === undefined
           ? commandFor("reply", input.requestMessageId, input.replyMessageId ?? "")
           : commandFor(failed ? "failure" : "end", runId);
+      if (forHome && runId === undefined) {
+        // A reused id with other words must not replace the reply saved under it.
+        const [saved] = yield* sql<{
+          text: string;
+        }>`SELECT json_extract(payload_json,'$.text') AS text
+          FROM home_activity WHERE id=${savedReplyId(id)}`.pipe(Effect.mapError(storageError));
+        if (saved !== undefined && saved.text !== input.text)
+          return {
+            delivery: "recorded" as const,
+            message: { id: MessageId.make(id) },
+            requestText: saved.text,
+          };
+      }
       if (forHome && input.routine && !failed) {
         const asks =
           input.asks === true ||

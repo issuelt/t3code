@@ -53,6 +53,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import { isHomeThreadId } from "@t3tools/contracts/home";
 import {
+  cutShort,
   homeFailure,
   coordinationToolItemTypes,
   requestResults,
@@ -824,7 +825,13 @@ const layerBase: Layer.Layer<
                           threadId: event.threadId,
                         }),
                       }
-                    : { text }),
+                    : {
+                        text:
+                          event.payload.status === "completed" ||
+                          !isHomeThreadId(result.requester.threadId)
+                            ? text
+                            : cutShort(event.payload.status, text),
+                      }),
                   ...(event.payload.status === "completed" &&
                   isHomeThreadId(result.requester.threadId)
                     ? { routine: true }

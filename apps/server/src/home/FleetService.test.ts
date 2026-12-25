@@ -206,6 +206,7 @@ const setup = (
               message: { id: MessageId.make("reply") },
               run: { id: RunId.make("reply-run"), status: "queued" },
               delivery: "queued",
+              requestText: input.text === "Which B?" ? "Which A?" : null,
             } as ThreadManagement.ThreadManagementSendResult);
           },
           getThreadShell: (id) => Effect.succeed(shell(id, "a", 1)),
@@ -888,6 +889,31 @@ it("keeps a genuine user turn reportable when coordination input is steered into
   ).toBe(true);
   expect(isCoordinationRun([request, { role: "user" }])).toBe(false);
   expect(isCoordinationRun([])).toBe(false);
+});
+
+it.effect("a direct reply that reuses an id for other words says it was not sent", () => {
+  const { layer } = setup();
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const refused = yield* fleet
+      .execute({
+        actor,
+        request: {
+          op: "threads.send",
+          input: {
+            threadId,
+            message: "Which B?",
+            clientRequestId: "same",
+            replyToMessageId: MessageId.make("incoming-request"),
+          },
+        },
+      })
+      .pipe(Effect.asVoid, Effect.flip);
+    expect(refused).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("was already used for a different message"),
+    });
+  }).pipe(Effect.provide(layer));
 });
 
 it.effect("a send from Home asks the thread for the output it names", () => {

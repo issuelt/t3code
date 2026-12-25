@@ -527,8 +527,8 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         effect.request.type === "coordination.result" ? [effect.request] : [],
       );
       assert.deepEqual(
-        cut.map((result) => [result.sourceRunId, result.routine]),
-        [[request.run.id, undefined]],
+        cut.map((result) => [result.sourceRunId, result.routine, result.text]),
+        [[request.run.id, undefined, "The run was cut short (interrupted)."]],
       );
     }),
   );
