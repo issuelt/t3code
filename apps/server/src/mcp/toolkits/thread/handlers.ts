@@ -137,7 +137,9 @@ const readQuestion = Effect.fn("mcp.readQuestion")(function* (input: {
   threadId?: ThreadId | undefined;
   requestId: RuntimeRequestId;
 }) {
-  const context = yield* readThread(input.threadId, ["runtimeRequests", "turnItems"]);
+  const context = yield* readThread(input.threadId, ["runtimeRequests", "turnItems"], {
+    turnItemRequestIds: [input.requestId],
+  });
   const request = context.projection.runtimeRequests.find(
     (request) => request.id === input.requestId && request.kind === "user_input",
   );
@@ -356,7 +358,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         if (input.action === "list") {
           const routed = yield* routeHome("requests.list", { threadId });
           if (Option.isSome(routed)) return routed.value;
-          const { projection } = yield* readThread(input.threadId, ["runtimeRequests"]);
+          const { projection } = yield* readThread(input.threadId, ["runtimeRequests"], {
+            runtimeRequestStatuses: ["pending"],
+          });
           return {
             requestIds: projection.runtimeRequests
               .filter((request) => request.kind === "user_input" && request.status === "pending")

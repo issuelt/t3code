@@ -36,7 +36,7 @@ import {
   OrchestratorMcpThreadListInput,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadInput,
-  OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadReadPage,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitInput,
@@ -297,7 +297,7 @@ const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
     "Read this or another thread, newest first. `messages` by default, `activity` for all items. Older: beforePosition=earlierPosition. Forward: afterPosition=-1 then nextPosition. Truncated: itemId and textOffset=nextTextOffset. Reading a child's final result marks it delivered. Cite its `link` verbatim.",
   parameters: OrchestratorMcpThreadReadInput,
-  success: OrchestratorMcpThreadReadResult,
+  success: OrchestratorMcpThreadReadPage,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies: [...dependencies, ...homeRoutedDependencies],

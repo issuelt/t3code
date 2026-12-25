@@ -20,10 +20,6 @@ import * as Option from "effect/Option";
 import * as HomeRemoteRequests from "../../../home/HomeRemoteRequests.ts";
 
 // A linked machine with Thread groups on answers with groups; this machine's setting still decides.
-const groupsHidden = Effect.map(
-  McpInvocationContext.McpInvocationContext,
-  (scope) => scope.threadGroups !== true,
-);
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
 
 const UNMATCHED_WAIT_CODES = {
@@ -233,15 +229,18 @@ const handlers = {
             ? { ...rawInput, threadId: scope.thread.threadId }
             : rawInput;
         const routed = yield* routeHome("threads.read", input);
-        if (Option.isSome(routed)) return routed.value;
+        if (Option.isSome(routed)) {
+          return OrchestratorMcpService.threadReadPageFor(scope, input, routed.value);
+        }
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         return yield* service.readThread(scope, input);
       }),
     ),
-    (_input, _environmentId, read) =>
-      Effect.map(groupsHidden, (hidden) =>
-        hidden ? { ...read, thread: withoutGroup(read.thread) } : read,
-      ),
+    (input, _environmentId, read) =>
+      Effect.map(McpInvocationContext.McpInvocationContext, (scope) => {
+        const page = OrchestratorMcpService.threadReadPageFor(scope, input, read);
+        return scope.threadGroups === true ? page : { ...page, thread: withoutGroup(page.thread) };
+      }),
   ),
   t3_thread_update: McpToolAccess.writesThreads(
     (input) => [input.threadId],
