@@ -568,6 +568,7 @@ const make = Effect.gen(function* () {
           text: input.message,
           attachments: [],
           mode: input.mode ?? (requester === undefined ? "auto" : "queue"),
+          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
           createdBy: "agent",
           creationSource: "mcp",
         })

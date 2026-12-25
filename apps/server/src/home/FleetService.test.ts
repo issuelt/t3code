@@ -113,6 +113,7 @@ const setup = (
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
   const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
   const sent: Array<ThreadManagement.ThreadManagementSendInput> = [];
+  const registered: Array<unknown> = [];
   const cloned: Array<FleetInput<"projects.clone">> = [];
   const updated: Array<Parameters<Project.ProjectService["Service"]["update"]>[0]> = [];
   const searched: Array<FleetInput<"threads.search">> = [];
@@ -193,7 +194,7 @@ const setup = (
         Layer.mock(ProviderRegistry.ProviderRegistry)({}),
         Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
         Layer.mock(ThreadManagement.ThreadManagementService)({
-          registerCoordinationRequest: () => Effect.void,
+          registerCoordinationRequest: (input) => Effect.sync(() => void registered.push(input)),
           deliverCoordinationResult: (input, actor) => {
             sent.push({
               threadId: input.threadId,
@@ -258,7 +259,7 @@ const setup = (
       ),
     ),
   );
-  return { layer, dispatched, launched, sent, cloned, searched, updated };
+  return { layer, dispatched, launched, sent, registered, cloned, searched, updated };
 };
 
 it.effect("lists threads from every project, newest first, with snooze state", () => {
@@ -887,6 +888,21 @@ it("keeps a genuine user turn reportable when coordination input is steered into
   ).toBe(true);
   expect(isCoordinationRun([request, { role: "user" }])).toBe(false);
   expect(isCoordinationRun([])).toBe(false);
+});
+
+it.effect("a send from Home asks the thread for the output it names", () => {
+  const { layer, sent, registered } = setup();
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const outputSchema = { type: "object", properties: { version: { type: "string" } } };
+    yield* fleet.execute({
+      actor: { ...actor, environmentId: EnvironmentId.make("studio") },
+      request: { op: "threads.send", input: { threadId, message: "Which pin?", outputSchema } },
+    });
+    expect(sent[0]).toMatchObject({ text: "Which pin?", outputSchema });
+    // Home waits for that output, so its answer wakes Home.
+    expect(registered).toMatchObject([{ awaited: true }]);
+  }).pipe(Effect.provide(layer));
 });
 
 it.effect("sends a correlated manual answer without creating another request", () => {
