@@ -33,34 +33,7 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
 
 jobs:
-  speech:
-    name: Check Apple Speech
-    # Only pull requests that run Fork Full Tests can become a nightly.
-    if: >-
-      github.repository == 'issuelt/t3code' && github.event_name == 'pull_request' &&
-      (github.event.action == 'labeled' && github.event.label.name == 'full-tests' || github.event.action != 'labeled' &&
-      (startsWith(github.head_ref, 'sync/') || contains(github.event.pull_request.labels.*.name, 'full-tests')))
-    runs-on: macos-15-intel
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            apps/desktop/scripts
-            native/apple-speech
-      - name: Compile required Apple Speech helper ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          xcodebuild -version
-          xcrun --sdk macosx --show-sdk-version
-          helper="$RUNNER_TEMP/t3-apple-speech"
-          node apps/desktop/scripts/build-apple-speech.mjs --arch arm64 --output "$helper"
-          test -x "$helper"
-          xcrun lipo "$helper" -verify_arch arm64
-
+  # Only pull requests that run Fork Full Tests can become a nightly.
   version:
     if: >-
       github.repository == 'issuelt/t3code' &&
@@ -163,6 +136,9 @@ jobs:
             --build-version "${{ needs.version.outputs.version }}" \
             --verbose
 
+      # The only Apple Speech check. Pull requests have none, because GitHub often has no free Mac:
+      # this build compiles the same helper and runs it, and tested-main.cjs refuses to publish a
+      # build without this step.
       - name: Verify macOS certificate pin and run packaged Apple Speech helpers
         if: matrix.platform == 'mac'
         run: |

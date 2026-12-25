@@ -159,7 +159,6 @@ async function tested({ github, context, sha }) {
     ["Agent context budget", [`Compare fork budget ${synthetic}`]],
   ]);
   requireJobs(await jobs(packaging), [
-    ["Check Apple Speech", [`Compile required Apple Speech helper ${synthetic}`], "macos-15-intel"],
     ["version / version", []],
     ["linux / Build linux-x64", ["Build desktop artifact", `Smoke-test CLI archive ${synthetic}`]],
   ]);
