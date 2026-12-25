@@ -609,10 +609,11 @@ it.effect.each([
   const calls: Array<unknown> = [];
   return Effect.gen(function* () {
     const target = encode({ providerInstanceId: "antigravity", modelName: "claude-opus-5-5" });
-    const error = yield* Effect.flip(callTool("delegate_task", { task: "Inspect", target }));
-    expect(error).toBeInstanceOf(McpSchema.InvalidParams);
-    expect(error.message).toContain('Unknown argument "target.modelName"');
-    expect(error.message).toContain("target.model,");
+    const result = yield* callTool("delegate_task", { task: "Inspect", target });
+    expect(result.isError).toBe(true);
+    const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+    expect(text).toContain('Unknown argument "target.modelName"');
+    expect(text).toContain("target.model,");
     expect(calls).toEqual([]);
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });

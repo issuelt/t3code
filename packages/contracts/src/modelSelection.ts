@@ -13,7 +13,8 @@ const ModelSelectionWire = Schema.Struct({
 });
 
 const ModelSelectionSource = Schema.Struct({
-  provider: Schema.optional(Schema.NullOr(Schema.String)).annotateKey({ advertiseNull: true }),
+  /** The legacy name for `instanceId`; ignored unless it is text. */
+  provider: Schema.optional(Schema.Unknown),
   instanceId: Schema.optional(Schema.NullOr(Schema.String)).annotateKey({ advertiseNull: true }),
   model: Schema.String,
   // Keep decoding array or object forms; advertised MCP JSON Schema uses the object map.
@@ -26,7 +27,8 @@ export const ModelSelection = ModelSelectionSource.pipe(
     SchemaTransformation.transformEffect({
       decode: (raw) => {
         const base: Record<string, unknown> = {
-          instanceId: raw.instanceId ?? raw.provider ?? undefined,
+          instanceId:
+            raw.instanceId ?? (typeof raw.provider === "string" ? raw.provider : undefined),
           model: raw.model,
         };
         if (raw.options !== undefined && raw.options !== null) base.options = raw.options;

@@ -15037,7 +15037,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const { messages } = yield* loadProjectionForCommand(command, ["messages"], {
       messageIds: runs.map((run) => run.userMessageId),
       messageRoles: ["user"],
-      recentCommandRuns: { keepRunIds: [] },
     });
     const projection = { runs, messages };
     const queuedRuns = queuedRunsInDeliveryOrder(projection);
@@ -15158,21 +15157,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const now = yield* DateTime.now;
     if (queuedMessage?.delegatedCompletion !== undefined) {
-      const parentRunId = queuedMessage.delegatedCompletion.parentRunId;
-      // Disposing reads only the parent run and the tasks it started.
-      const parent = yield* loadProjectionForCommand(command, ["runs", "subagents"], {
-        runIds: [parentRunId],
-        subagentRunIds: [parentRunId],
-      });
       yield* disposeDelegatedCompletionCohort({
         command,
         events,
-        projection: {
-          ...projection,
-          runs: [...projection.runs, ...parent.runs],
-          subagents: [...projection.subagents, ...parent.subagents],
-        },
-        parentRunId,
+        projection,
+        parentRunId: queuedMessage.delegatedCompletion.parentRunId,
         disposition: "disposed",
         now,
         cancelQueuedDelivery: false,

@@ -47,7 +47,8 @@
     {
       "number": 38948,
       "takenSha": "5cd2e6210eeebffbf1a80659920f6d8d2b0b8819",
-      "reason": "A pending send stays shown after leaving and returning to its thread"
+      "reason": "A pending send stays shown after leaving and returning to its thread",
+      "closedUpstream": true
     },
     {
       "number": 39220,
@@ -63,7 +64,9 @@
     {
       "number": 42601,
       "takenSha": "86ad93943fdf568554120d2ed08a4fcd8b89a9d6",
-      "reason": "A turn folding under the reader no longer re-arms live follow"
+      "reason": "A turn folding under the reader no longer re-arms live follow",
+      "closedUpstream": true,
+      "note": "Upstream #63910 moved turn folding into client-runtime's runFolds.ts; the change now sits in that shared helper."
     },
     {
       "number": 42658,
@@ -79,7 +82,8 @@
     {
       "number": 43811,
       "takenSha": "e38016703b988b1741332a2db3a263c0995275a9",
-      "reason": "Claude agent-file hooks and MCP servers run at Full access in folders opened only through T3"
+      "reason": "Claude agent-file hooks and MCP servers run at Full access in folders opened only through T3",
+      "closedUpstream": true
     },
     {
       "number": 43988,
@@ -104,24 +108,21 @@
       "number": 44850,
       "takenSha": "80094f2d715e73724a8aabaa476f1e9b3abac263",
       "reason": "Routes that keep dropping sessions cool down; DPoP ath hashes are cached",
-      "note": "The fork also fixes its two open review findings: silent sockets count as route losses, and removing an environment forgets cached ath hashes. Since sync 20261218 upstream orders cooled-down routes last in the driver and cools a route that drops before it stabilizes; the fork keeps only the cooldown after three losses within three minutes."
+      "note": "The fork also fixes its two open review findings: silent sockets count as route losses, and removing an environment forgets cached ath hashes. Since sync 20261218 upstream orders cooled-down routes last in the driver and cools a route that drops before it stabilizes; the fork keeps only the cooldown after three losses within three minutes.",
+      "closedUpstream": true
     },
     {
       "number": 46362,
       "takenSha": "46dda4786d18492bafc7d219f0f18f987d0a8eca",
-      "reason": "Long event replays stream page by page instead of holding every page in memory"
-    },
-    {
-      "number": 47616,
-      "takenSha": "cb588a26d5c5d8011ae3de2d462f629cfe6f1676",
-      "reason": "Queued-message commands read only the runs they act on",
-      "note": "cb588a26d5 only merges upstream main and keeps #47544's queue.resume and queued-run.start handler, as the fork already did."
+      "reason": "Long event replays stream page by page instead of holding every page in memory",
+      "closedUpstream": true
     },
     {
       "number": 51275,
       "takenSha": "86b7d15ecddff0e35b5f979cfcb325df325488a3",
       "reason": "MCP sign-in finishes when the browser already completed it",
-      "note": "Since sync 20261215 the change sits on upstream's refactored sign-in dialog, which keeps the active flow in state."
+      "note": "Since sync 20261215 the change sits on upstream's refactored sign-in dialog, which keeps the active flow in state.",
+      "closedUpstream": true
     },
     {
       "number": 51483,
@@ -169,7 +170,8 @@
     {
       "number": 53712,
       "takenSha": "a234b53e241633e7a402f1bd2ab762fe37c31a24",
-      "reason": "Bound the packed ref names cache to the 16 most recently used repositories"
+      "reason": "Bound the packed ref names cache to the 16 most recently used repositories",
+      "closedUpstream": true
     }
   ]
 }
