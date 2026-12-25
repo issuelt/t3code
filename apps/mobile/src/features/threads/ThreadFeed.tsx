@@ -458,7 +458,7 @@ import {
 } from "./threadFeedEndFollow";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { agentMessageSender } from "./agentMessageSender";
 import { isAgentDeliveredMessage } from "@t3tools/contracts/home";
 import { resolveRunInView } from "@t3tools/client-runtime/work-log/scroll-anchor";

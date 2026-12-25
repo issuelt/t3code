@@ -4,7 +4,7 @@ import {
   isFleetChief,
 } from "@t3tools/client-runtime/state/fleetBoard";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { liveShellEnvironmentIdsAtom } from "./shell";
 import { environmentThreadShells } from "./threads";

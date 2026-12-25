@@ -359,6 +359,7 @@ export function AttachmentFilePreview(props: {
         );
     });
     return () => controller.abort();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A reconnect must retry a load the lost connection failed.
   }, [props.htmlRender, url, revision, props.file, reconnects]);
   const unsupported = needsText && typeof contentError === "object" ? contentError : null;
   const failure =

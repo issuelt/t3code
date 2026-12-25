@@ -18,7 +18,8 @@ import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import { HomeToolkit } from "../mcp/toolkits/home/tools.ts";
 import * as HomeHandlers from "../mcp/toolkits/home/handlers.ts";

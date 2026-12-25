@@ -1,5 +1,5 @@
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import {
   CommandId,
   EventId,

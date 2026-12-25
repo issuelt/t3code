@@ -38,11 +38,8 @@ export function toggleRunFold(folds: RunFolds, runId: RunId): RunFolds {
 }
 
 /**
- * An interrupted run opens its fold, and the next run closes it again. So does a run that ends
- * while `reader.runId` names it, as folding it would pull away the rows a reader who stopped
- * following is reading; the next run closes it once the reader has left. Folds the reader opened
- * stay. Post-steer folds, which `reader.foldKeys` lists as `${runId}:steer:${steerId}`, open and
- * close with the reader's run.
+ * An interrupted run opens its fold, and the next run closes it again. A run that ends while
+ * `reader.runId` names it stays open too, so the rows being read are not pulled away.
  */
 export function runFoldsAfterLatestRunChange(
   folds: RunFolds,

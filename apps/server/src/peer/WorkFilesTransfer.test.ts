@@ -1,4 +1,4 @@
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 // oxlint-disable effecttsgo/node-builtin-import -- Fixtures drive git directly on real folders.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
