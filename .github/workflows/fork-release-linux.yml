@@ -48,12 +48,13 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
           sparse-checkout: |
-            /*
-            !/.repos/
+            /.github/fork/
+            /.github/scripts/
+            /apps/desktop/package.json
           sparse-checkout-cone-mode: false
       - name: Require the tested main revision before signing
         if: github.event_name != 'pull_request'
@@ -63,27 +64,28 @@ jobs:
         with:
           script: |
             await require('./.github/fork/tested-main.cjs')({ github, context, sha: process.env.REVISION });
-      - name: Setup Vite+ and dependencies
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          save-pnpm-store: "false"
       # Nightlies built while this workflow was disabled took numbers past its run counter. Read
       # releases, not tags: upstream's nightly tags arrive with every sync and number far higher.
-      - id: meta
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          run="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq 'map(.tag_name)' |
-            jq -ces 'if length > 0 and all(.[]; type == "array") then add else error("Missing releases") end' |
-            node -e 'const tags = JSON.parse(require("node:fs").readFileSync(0));
-              console.log(require("./.github/fork/tested-main.cjs").nextRun(tags));')"
-          if [ "$GITHUB_RUN_NUMBER" -gt "$run" ]; then run="$GITHUB_RUN_NUMBER"; fi
-          node scripts/resolve-nightly-release.ts \
-            --date "$(date -u +%Y%m%d)" \
-            --run-number "$run" \
-            --sha "${{ github.sha }}" \
-            --github-output
+      - name: Resolve nightly version
+        id: meta
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const { nextRun } = require('./.github/fork/tested-main.cjs');
+            const { prereleaseVersion } = require('./.github/scripts/release-version.cjs');
+            const tags = await github.paginate(
+              github.rest.repos.listReleases,
+              { ...context.repo, per_page: 100 },
+              ({ data }) => data.map(release => release.tag_name),
+            );
+            const { version } = prereleaseVersion({
+              channel: 'nightly',
+              desktopVersion: require('./apps/desktop/package.json').version,
+              date: new Date(),
+              runNumber: Math.max(context.runNumber, nextRun(tags)),
+              sha: context.sha,
+            });
+            core.setOutput('version', version);
 
   desktop-linux:
     if: inputs.stage == 'build' && (github.event_name == 'pull_request' || github.run_attempt == 1)
