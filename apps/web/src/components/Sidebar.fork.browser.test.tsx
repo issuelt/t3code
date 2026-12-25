@@ -215,6 +215,15 @@ describe("sidebar home rows and empty state", () => {
       environmentId: rosalineId,
       activeOrderKey: "a1",
     };
+    const olderHomeThread: EnvironmentThreadShell = {
+      ...makeThreadFixture({
+        id: ThreadId.make("home-older"),
+        projectId: homeProject.id,
+        title: "Older Home",
+      }),
+      environmentId: rosalineId,
+      activeOrderKey: "a2",
+    };
     const settledThread: EnvironmentThreadShell = {
       ...makeThreadFixture({
         id: ThreadId.make("flavibot-settled"),
@@ -246,7 +255,12 @@ describe("sidebar home rows and empty state", () => {
       ]),
     );
     vi.mocked(useProjects).mockReturnValue([homeProject, flavibot]);
-    vi.mocked(useQuietThreadShells).mockReturnValue([homeThread, homeChildThread, settledThread]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      homeThread,
+      homeChildThread,
+      olderHomeThread,
+      settledThread,
+    ]);
     vi.mocked(useThreadRouteTarget).mockReset();
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
@@ -332,5 +346,12 @@ describe("sidebar home rows and empty state", () => {
     await userEvent.click(page.getByRole("option", { name: "flavibot" }));
     await expect.element(screen.getByText("No active threads in flavibot")).toBeVisible();
     expect(screen.container.querySelectorAll('[data-testid="sidebar-home-row"]')).toHaveLength(0);
+
+    // A thread from an earlier Home shows everything too, as the filter menu has no Home to add.
+    await act(async () => {
+      await router.navigate({ to: `/${rosalineId}/${olderHomeThread.id}` });
+    });
+    await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
+    expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([]);
   });
 });

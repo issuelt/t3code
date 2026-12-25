@@ -168,7 +168,7 @@ import {
   useHomeServerConfigs,
   readEnvironmentHomeThreadId,
 } from "../state/entities";
-import { primaryServerKeybindingsAtom, primaryServerConfigAtom } from "../state/server";
+import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
@@ -1072,10 +1072,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const homeWorkspaceRoot = useAtomValue(
-    primaryServerConfigAtom,
-    (config) => config?.homeWorkspaceRoot ?? null,
-  );
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const toggleThreadSelection = useThreadSelectionStore((s) => s.toggleThread);
   const rangeSelectTo = useThreadSelectionStore((s) => s.rangeSelectTo);
@@ -1197,19 +1193,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // loaded. The stored keys are left alone, so the scope returns with its project.
   // An archived project's scope reads as all projects, matching the menu.
   const scopeGroups = pickableProjectGroups(projectGroups);
-  // Home's project is reached through its own row, never through the scope menu.
+  // Each Home's project is reached through its own row, never through the scope menu.
   const scopeMenuGroups = scopeGroups.filter(
     (group) =>
-      !group.memberProjects.some(
-        (project) =>
-          project.environmentId === primaryEnvironmentId &&
-          isHomeProject(project, homeWorkspaceRoot),
+      !group.memberProjects.some((project) =>
+        isHomeProject(project, homeServerConfigs.get(project.environmentId)?.homeWorkspaceRoot),
       ),
   );
+  const homeGroupKeys = scopeGroups
+    .filter((group) => !scopeMenuGroups.includes(group))
+    .map((group) => group.projectKey);
   const resolveProjectScope = (keys: readonly string[]) =>
     resolveSidebarProjectScope({
       groups: projectGroups,
-      keys,
+      // A filter saved before the menu left out a Home would hide that Home's row.
+      keys: keys.filter((key) => !homeGroupKeys.includes(key)),
       settings: projectGroupingSettings,
       canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
     });
@@ -1266,13 +1264,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ? threads.find((candidate) => threadShellKey(candidate) === key)
         : undefined,
   });
-  const revealsHome = homeThreadRefs.some(
-    (ref) =>
-      ref.environmentId === revealHiddenThread?.environmentId &&
-      ref.threadId === revealHiddenThread.id,
-  );
   const revealProjectGroup =
-    revealHiddenThread === null || revealsHome
+    revealHiddenThread === null
       ? undefined
       : scopeMenuGroups.find((group) =>
           group.memberProjectRefs.some(

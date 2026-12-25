@@ -144,26 +144,32 @@ const serverConfigEnvironmentIdsAtom = Atom.make((get) => {
 }).pipe(Atom.withLabel("web-server-config-environment-ids"));
 
 type HomeServerConfig = {
+  readonly homeWorkspaceRoot?: string | undefined;
   readonly settings: { readonly home: { readonly threadId: ThreadId | null } };
 };
 
-// Stable until an environment's Home thread changes, so the sidebar skips other config pushes.
+// Stable until an environment's Home thread or folder changes, so the sidebar skips other config pushes.
 const homeServerConfigsAtom = Atom.make((get) => {
   const next = new Map<EnvironmentId, HomeServerConfig>();
   for (const [environmentId, config] of get(environmentPresentations.serverConfigsAtom)) {
-    next.set(environmentId, { settings: { home: { threadId: config.settings.home.threadId } } });
+    next.set(environmentId, {
+      homeWorkspaceRoot: config.homeWorkspaceRoot,
+      settings: { home: { threadId: config.settings.home.threadId } },
+    });
   }
   const previous = Option.getOrNull(get.self<ReadonlyMap<EnvironmentId, HomeServerConfig>>());
   return previous !== null &&
     previous.size === next.size &&
     [...next].every(
-      ([id, config]) => previous.get(id)?.settings.home.threadId === config.settings.home.threadId,
+      ([id, config]) =>
+        previous.get(id)?.settings.home.threadId === config.settings.home.threadId &&
+        previous.get(id)?.homeWorkspaceRoot === config.homeWorkspaceRoot,
     )
     ? previous
     : next;
 }).pipe(Atom.withLabel("web-home-server-configs"));
 
-/** Each environment's active Home thread, as a config-shaped map. */
+/** Each environment's active Home thread and Home folder, as a config-shaped map. */
 export function useHomeServerConfigs(): ReadonlyMap<EnvironmentId, HomeServerConfig> {
   return useAtomValue(homeServerConfigsAtom);
 }

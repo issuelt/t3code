@@ -3,6 +3,7 @@ import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { ProviderContinuationRequests } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
@@ -449,6 +450,39 @@ describe("CopilotAdapter", () => {
           const { terminal } = yield* thread.turn("Delete it");
           assert.equal(terminal.status, "completed");
           assert.equal(action, "accept");
+        }),
+      ),
+    );
+
+    it.effect("asks for T3 Code's own requests even in Full access", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let action: string | undefined;
+          const message = "Push without the hooks?";
+          const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+          const { thread } = yield* open({
+            runtimeMode: "full-access",
+            onSend: (session, prompt) => {
+              session.readPrompt(prompt);
+              const answer = session.options.interaction?.onElicitationRequest?.({
+                sessionId: session.sessionId,
+                requestId: "elicitation-1",
+                mode: "form",
+                message,
+                requestedSchema: { type: "object", properties: {} },
+              } as never);
+              void Promise.resolve(answer).then((result) => {
+                action = result?.action;
+                session.idle();
+              });
+            },
+          });
+          yield* mcpSessions.recordApprovalRequest(thread.threadId, { message });
+          const turn = yield* thread.startTurn("Push it");
+          const pending = yield* turn.awaitRequest();
+          yield* turn.respond({ requestId: pending.id, decision: "decline" });
+          yield* turn.awaitTerminal();
+          assert.equal(action, "decline");
         }),
       ),
     );

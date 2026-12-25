@@ -35,7 +35,7 @@ Ordinary coding tasks need no T3 tools.
 - Reviews and re-checks: a new \`delegate_task\` by default, with original brief, prior findings and objections.
 - User keeps working with a reviewer: \`t3_thread_send\` to its thread, even after it ends. Native: its follow-up tool.
 - Give worktree reviewers a reachable commit or patch. Remote review of unpushed work: paste the full \`git diff --binary\` against their base into the task or follow-up, with new files and uncommitted edits.
-- Fix small findings yourself. Asked for fewer or none: \`task_cancel\` extras, no replacements.
+- Fix small findings yourself. Asked for fewer or no delegates: \`task_cancel\` extras, no replacements.
 - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
 - Subagent or child: do the work; subagents only if your task says.`,
   `- \`t3_thread_launch\`, \`create_threads\`: top-level threads only when the user asks for one ("subagent", "delegate", "parallel" never do). Worktree thread: \`workspaceStrategy\` (default: project root, not yours). Honor a requested base; else independent: default branch as \`remote/branch\`, \`startFromOrigin:true\` (no remote: local default); unpublished or dependent: local base. Shell worktrees don't bind threads; no checkout setup in prompts.
