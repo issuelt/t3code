@@ -578,16 +578,16 @@ describe("pull request detail decoding", () => {
       [finished, held],
       [held, finished],
     ]) {
-      expect(checksOf(rollup)).toEqual([[["check", "action-required"]], "pending"]);
+      expect(checksOf(rollup)).toEqual([[["check", "action-required", undefined]], "pending"]);
     }
     const timer = { ...held, pendingDeploymentRequest: { reviewers: { totalCount: 0 } } };
-    for (const rollup of [
-      [timer, held],
-      [held, timer],
-      [running, held],
-      [held, running],
-    ]) {
-      expect(checksOf(rollup)).toEqual([[["check", "pending"]], "pending"]);
+    for (const [rollup, phase] of [
+      [[timer, held], "queued"],
+      [[held, timer], "queued"],
+      [[running, held], "running"],
+      [[held, running], "running"],
+    ] as const) {
+      expect(checksOf(rollup)).toEqual([[["check", "pending", phase]], "pending"]);
     }
   });
 

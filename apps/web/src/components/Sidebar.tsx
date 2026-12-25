@@ -1266,17 +1266,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ? threads.find((candidate) => threadShellKey(candidate) === key)
         : undefined,
   });
+  const revealsHome = homeThreadRefs.some(
+    (ref) =>
+      ref.environmentId === revealHiddenThread?.environmentId &&
+      ref.threadId === revealHiddenThread.id,
+  );
   const revealProjectGroup =
-    revealHiddenThread === null
+    revealHiddenThread === null || revealsHome
       ? undefined
-      : scopeGroups.find((group) =>
+      : scopeMenuGroups.find((group) =>
           group.memberProjectRefs.some(
             (ref) =>
               ref.environmentId === revealHiddenThread.environmentId &&
               ref.projectId === revealHiddenThread.projectId,
           ),
         );
-  // A thread of an archived or missing project has no scope to add, so all projects show.
+  // Home and archived or missing projects have no scope to add, so all projects show.
   const widenedProjectScopeKeys =
     revealHiddenThread === null
       ? null
