@@ -21,6 +21,7 @@ permissions:
   pull-requests: read
 
 concurrency:
+  # A newer push to main cancels the older one, because its suite covers the whole tree again.
   # A label other than full-tests gets its own group, so it cannot cancel a running suite.
   group: >-
     fork-full-tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}${{
@@ -408,8 +409,8 @@ jobs:
 
   # One check to require, as upstream's Check: it fails when any suite job fails or is cancelled.
   check:
-    # A skipped check counts as passed, so a run for an unrelated label must not report under this name.
-    name: ${{ github.event.action == 'labeled' && github.event.label.name != 'full-tests' && 'Unrelated label' || 'Full tests' }}
+    # A skipped check counts as passed, so a run without the suite must not report under this name.
+    name: ${{ needs.select.outputs.run == 'false' && 'Suite not selected' || 'Full tests' }}
     if: always() && (needs.select.result != 'success' || needs.select.outputs.run != 'false')
     needs: [select, test, test_mobile, test_web, test_server, rust]
     runs-on: ubuntu-24.04

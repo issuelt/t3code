@@ -172,7 +172,7 @@ test("a run for an unrelated label is passed over for the real one", async () =>
       : {
           ...item,
           conclusion: "skipped",
-          name: item.name === "Full tests" ? "Unrelated label" : item.name,
+          name: item.name === "Full tests" ? "Suite not selected" : item.name,
         },
   );
   const runs = (jobs, conclusion = "success") => ({

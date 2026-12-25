@@ -34,7 +34,7 @@ env:
 
 jobs:
   # A nightly comes only from a pull request that also ran Fork Full Tests. Others build the
-  # package when they change what goes into it.
+  # package unless they change only files it never uses.
   select:
     name: Select
     if: >-
@@ -57,14 +57,15 @@ jobs:
         id: decide
         env:
           FULL_SUITE: ${{ startsWith(github.head_ref, 'sync/') || contains(github.event.pull_request.labels.*.name, 'full-tests') }}
-          INPUTS: >-
-            ^(apps/desktop|apps/server/scripts|native|packaging|patches|scripts/lib|\.github/actions/setup-ci-deps)/|^apps/[^/]+/(package\.json|vite\.config\.ts)$|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.env\.example)$|^scripts/(build|smoke|update-release|resolve-nightly|prepare)-|^\.github/workflows/fork-(nightly-package|release-linux)\.yml$
         run: |
           set -euo pipefail
           run="$FULL_SUITE"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then run=true; fi
-          files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
-          if grep -E "$INPUTS" <<< "$files"; then run=true; fi
+          # Everything except what the package cannot contain or be built by.
+          files="$(git diff --name-only --no-renames HEAD^1 HEAD -- . ':!docs' ':!evals' ':!.repos' \
+            ':!apps/marketing' ':!apps/mobile/src' ':!apps/mobile/modules' ':!apps/mobile/plugins' \
+            ':!apps/mobile-nitro/src' ':!apps/mobile-nitro/Modules' ':!apps/mobile-nitro/android' ':!apps/mobile-nitro/ios')"
+          if [[ -n "$files" ]]; then run=true; fi
           echo "Package build: $run"
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
