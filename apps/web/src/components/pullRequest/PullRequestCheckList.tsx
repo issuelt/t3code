@@ -1,4 +1,5 @@
-import type { PullRequestCheck, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PullRequestCheck } from "@t3tools/contracts/pullRequest";
 import { msg, T, useMessages } from "gt-react";
 
 import { useOpenLink } from "~/browser/useOpenLink";

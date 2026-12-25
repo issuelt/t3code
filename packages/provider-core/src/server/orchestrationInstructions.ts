@@ -1,4 +1,4 @@
-import type { ProviderInteractionMode } from "@t3tools/contracts";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import type { McpToolExposureMode } from "./mcpSession.ts";
 import { AGENT_FEEDBACK_INSTRUCTIONS } from "./runtimeInstructions.ts";
 
@@ -28,17 +28,18 @@ Ordinary coding tasks need no T3 tools.
 
 - ${
     nativeSubagents
-      ? `Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model (native types too), user-asked settings, children past native slots, a separate checkout (\`isolation:"worktree"\`), or \`delegate_task\` by name. Background agent: \`delegate_task\`, never a background \`Agent\`.`
+      ? `Subagents: use your native tool for a child on your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model (native types too), user-asked settings, children past native slots, a separate checkout (\`isolation:"worktree"\`), or when named. Background agent: \`delegate_task\`, never a background \`Agent\`. Send async \`delegate_task\`s before any blocking \`Agent\`.`
       : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Set \`isolation:"worktree"\` for a separate checkout.`
   } Workflow only when asked.
 - Call \`orchestrator_capabilities\` once per thread before the first \`delegate_task\`; again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so; never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in shell or \`task\`.
-- Reviews and re-checks: a new \`delegate_task\` by default (brief, prior findings, objections). Fix small findings yourself. Asked for fewer or no delegates: \`task_cancel\` extras, no replacement.
-- If the user wants to keep working with a reviewer, continue the delegate's thread with \`t3_thread_send\` even after the review ends. For native reviewers, use the provider's follow-up tool if available.
-- Give reviewers in separate worktrees a commit they can access or a patch. Before asking a remote reviewer to check unpushed work, run \`git diff --binary\` locally against their base. Include relevant new files and uncommitted edits, then paste the complete patch into the initial task or follow-up.
-- Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
+- Reviews and re-checks: a new \`delegate_task\` by default, with original brief, prior findings and objections.
+- User wants to keep working with a reviewer: \`t3_thread_send\` to the delegate's thread even after it ends. Native: the provider's follow-up tool, if any.
+- Give reviewers in separate worktrees a reachable commit or patch. Remote review of unpushed work: paste the complete local \`git diff --binary\` against their base into the task or follow-up, plus new files and uncommitted edits.
+- Fix small findings yourself. Asked for fewer delegates or none: \`task_cancel\` the extras, no replacements.
+- Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
 - As a subagent or child, do the work; start subagents only if your task says.`,
   `- \`t3_thread_launch\`, \`create_threads\`: top-level threads only when the user asks for one ("subagent", "delegate", "parallel" never do). Worktree thread: \`workspaceStrategy\` (default: project root, not yours). Honor a requested base; else independent: default branch as \`remote/branch\`, \`startFromOrigin:true\` (no remote: local default); unpublished or dependent: local base. Shell worktrees don't bind threads; no checkout setup in prompts.
-- Given a thread id, \`t3_thread_read\` first. Settle threads, this one too: \`t3_thread_organize\`.
+- Given a thread id, \`t3_thread_read\` first. To look back past a compaction, \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. Settle threads, this one too: \`t3_thread_organize\`.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 - Mention a thread in replies by its \`link\`, verbatim, never a title or bare id.
@@ -113,6 +114,25 @@ export interface T3AcpInstructionState {
   readonly toolExposure?: McpToolExposureMode | undefined;
 }
 
+export function t3AcpInstructions(state: T3AcpInstructionState): string {
+  return [
+    state.interactionMode === "plan"
+      ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
+      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
+    ...(state.hasT3Mcp
+      ? [
+          ...(state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
+          ...(state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
+          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+          ...(state.toolExposure === "deferred-proxy"
+            ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
+            : []),
+          T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+        ]
+      : []),
+  ].join("\n\n");
+}
+
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
 export function t3AcpPromptWithInstructions(input: {
   readonly prompt: string;
@@ -128,23 +148,7 @@ export function t3AcpPromptWithInstructions(input: {
   ) {
     return input.prompt;
   }
-  const instructions = [
-    input.state.interactionMode === "plan"
-      ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
-      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
-    ...(input.state.hasT3Mcp
-      ? [
-          ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
-          ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
-          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
-          ...(input.state.toolExposure === "deferred-proxy"
-            ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
-            : []),
-          T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
-        ]
-      : []),
-  ];
-  return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  return `<t3_code_instructions>\n${t3AcpInstructions(input.state)}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
 const T3_PROMPT_START = /^<t3_code(?:_orchestration)?_instructions>/;

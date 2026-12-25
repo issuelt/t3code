@@ -1,10 +1,11 @@
+import type { PullRequestCheck, PullRequestCheckStatus } from "@t3tools/contracts/pullRequest";
 import type {
-  PullRequestCheck,
-  PullRequestCheckStatus,
   ThreadLinkedPullRequest,
   ThreadPullRequestLink,
   ThreadPullRequestWatchCheckCounts,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadPullRequest";
+
+import { parseUrl } from "./url.ts";
 
 const COUNTED_AS = {
   failure: "failed",
@@ -26,8 +27,6 @@ export function countPullRequestChecks(
   }
   return counts;
 }
-
-import { parseUrl } from "./url.ts";
 
 /** Tombstones prevent sync from re-adding hidden members. */
 export function visibleThreadPullRequests(

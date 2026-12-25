@@ -5,18 +5,16 @@
  * it stays in an in-memory ring buffer, NEVER disk or the logger. PTY exit
  * re-runs the health check so clients see the new auth status.
  */
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  ClaudeSettings,
-  CodexSettings,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
   ProviderLoginInstanceNotFoundError,
   ProviderLoginNotRunningError,
   ProviderLoginSpawnError,
   type ProviderLoginStreamEvent,
   ProviderLoginUnsupportedDriverError,
   ProviderLoginWriteError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerLogin";
+import { ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

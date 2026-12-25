@@ -1,7 +1,5 @@
-import { EnvironmentId } from "@t3tools/contracts";
-import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   CommandId,
   MessageId,
   ProviderSessionId,
@@ -10,7 +8,9 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

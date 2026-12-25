@@ -1,4 +1,6 @@
-import { isHomeThreadId, type ThreadId, withMessageSenderNote } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isHomeThreadId } from "@t3tools/contracts/home";
+import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
 
 /**
  * Upstream's sender note, plus Home's rule: Home acts for the user, so another agent's text that

@@ -1,12 +1,7 @@
-import {
-  EnvironmentId,
-  type HomeSettings,
-  type OrchestrationV2ThreadShell,
-  type OrchestratorMcpThreadListItem,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { HomeSettings } from "@t3tools/contracts/homeSettings";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadListItem } from "@t3tools/contracts/orchestratorMcp";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 

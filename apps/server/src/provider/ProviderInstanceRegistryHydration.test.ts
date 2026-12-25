@@ -1,18 +1,19 @@
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  DEFAULT_SERVER_SETTINGS,
-  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderInstanceConfigMap,
-  SecretProviderId,
+} from "@t3tools/contracts/providerInstance";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import {
+  DEFAULT_SERVER_SETTINGS,
   SecretProviderKind,
   ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
-import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vite-plus/test";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -22,6 +23,7 @@ import {
   withMirroredPrimaryCustomModels,
 } from "./ProviderInstanceRegistryHydration.ts";
 import { ProviderInstanceRegistryMutator } from "./ProviderInstanceRegistryMutator.ts";
+import * as Schema from "effect/Schema";
 
 const decodeSettings = Schema.decodeUnknownSync(ServerSettings);
 

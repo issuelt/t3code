@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   HTML_RENDER_COLUMN_WIDTH,
   HTML_RENDER_LAYOUT_GUIDE,
@@ -10,7 +10,9 @@ import {
   HTML_RENDER_TOOL_NAME,
 } from "@t3tools/shared/htmlRender";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -26,7 +28,7 @@ const EMBED_RULE =
   "Sandbox: no cookies or storage. Never embed hosted widgets (they often render blank); fetch data and plot locally with a chart library.";
 
 export const HtmlPreviewTool = Tool.make("html_preview", {
-  description: `Check before html_render. Returns PNG, contentHeight and console output. Inline <style> and <script>. Absolute local images inline. Remote URLs load directly. Sandbox, embed, theme and layout rules: see html_render.`,
+  description: `Check before html_render. Returns PNG, contentHeight and console output. Inline <style> and <script>. Absolute local images inline in full-access threads; relative paths do not load, so embed fonts and other files as data: URIs. Remote URLs load directly. Let content set height: vh, vb, vmax and their s/d/l variants are rejected; height:100% on html/body loops. Sandbox, embed, theme and layout rules: see html_render.`,
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),

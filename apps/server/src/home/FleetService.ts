@@ -4,8 +4,8 @@
  * calling-project limit. Nothing here deletes data.
  */
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
+import { CommandId, MessageId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   type FleetActor,
   type FleetInput,
   type HomeFleetInvokeInput,
@@ -13,16 +13,17 @@ import {
   type FleetResult,
   isHomeLaunchedThreadId,
   isHomeThreadId,
-  ProviderRequestKind,
-  MessageId,
-  type ProjectId,
-  type OrchestrationV2Command,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2ThreadLaunchInput,
+} from "@t3tools/contracts/home";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2ThreadLaunchInput,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   OrchestratorMcpFailure,
   OrchestratorMcpCapabilitiesInput,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import { foldSearchText } from "@t3tools/shared/path";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Clock from "effect/Clock";

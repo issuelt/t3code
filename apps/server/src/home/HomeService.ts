@@ -16,24 +16,28 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import {
   CommandId,
-  DEFAULT_HOME_SETTINGS,
   type EnvironmentId,
+  RunId,
+  RuntimeRequestId,
+  MessageId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   HOME_REPORT_MESSAGE_ID_PREFIX,
   HOME_THREAD_ID_PREFIX,
   type HomeActivityInput,
   type HomeActivityResult,
   type HomeEnableInput,
-  type HomeSettings,
   type HomeStartFreshInput,
   type HomeThreadResult,
   HomeUnavailableError,
+} from "@t3tools/contracts/home";
+import {
+  DEFAULT_HOME_SETTINGS,
+  type HomeSettings,
   type HomeWatch,
-  RunId,
-  RuntimeRequestId,
-  MessageId,
-  type ModelSelection,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/homeSettings";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

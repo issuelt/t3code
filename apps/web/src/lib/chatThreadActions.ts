@@ -1,14 +1,11 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
-import {
-  type EnvironmentId,
-  type ModelSelection,
-  type ProjectId,
-  type ScopedProjectRef,
-  isHomeThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ComposerThreadDraftState, DraftThreadEnvMode } from "../composerDraftStore";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import { isHomeThreadId } from "@t3tools/contracts/home";
 
 type ComposerModelSelectionState = Pick<
   ComposerThreadDraftState,

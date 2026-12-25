@@ -1,6 +1,8 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentConnectionSummary } from "@t3tools/client-runtime/state/presentation";
-import type { EnvironmentId, ScopedThreadRef, ServerSettings } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { Atom } from "effect/reactivity";
 
 export type HomeShortcutEnvironment = Pick<

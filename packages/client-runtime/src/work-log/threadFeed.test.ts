@@ -5,22 +5,23 @@ import {
   MessageId,
   RuntimeRequestId,
   NodeId,
-  ProviderInstanceId,
-  ProviderDriverKind,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   RunAttemptId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2RunAttempt,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2RunAttempt,
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { v2Projection } from "../state/orchestrationV2TestFixtures.ts";
 import { mergeOlderHistoryIntoProjection } from "../state/threadHistoryMerge.ts";
 import { summarizeToolGroup } from "./presentation.ts";
-import { nextExpandedRuns, resolveRunInView } from "./scrollAnchor.ts";
+import { threadMessageJumpStep } from "../threadMessageJump.ts";
 import { getQuestionAnswerHistory } from "./userInput.ts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -33,6 +34,7 @@ import {
   workEntryRowLabel,
   threadFeedCompactionLabels,
   createThreadFeedCache,
+  feedReplyIsInProgress,
   deriveThreadFeedPresentation,
   messageFoldRunId,
   threadFeedEntryMatchesSource,
@@ -40,6 +42,8 @@ import {
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
 } from "./threadFeed.ts";
+import { INITIAL_RUN_FOLDS, runFoldsAfterLatestRunChange } from "./runFolds.ts";
+import { resolveRunInView } from "./scrollAnchor.ts";
 
 const threadId = ThreadId.make("thread-1");
 const sourceThreadId = ThreadId.make("thread-source");
@@ -178,6 +182,52 @@ it("finds text an agent sent with send_to_user by its item id", () => {
   const feed = buildThreadFeed([projected(item, 0)]);
   expect(feed).toMatchObject([{ type: "sent-message", itemId: item.id, text: "Draft plan" }]);
   expect(feed.some((entry) => threadFeedEntryMatchesSource(entry, item.id))).toBe(true);
+});
+
+it("finds a cited HTML preview by its tool item id", () => {
+  const item: OrchestrationV2TurnItem = {
+    ...base("chart", "2026-08-29T00:00:00.000Z", 1),
+    type: "dynamic_tool",
+    toolName: "mcp__t3-code__html_render",
+    input: {},
+    output: { htmlRender: { attachmentId: "report", title: "Chart", height: 240 } },
+  };
+  const feed = buildThreadFeed([
+    projected(userMessage(), 0),
+    projected(command(), 1),
+    projected(item, 2),
+    projected(assistantMessage(), 3),
+  ]);
+  expect(feed.some((entry) => threadFeedEntryMatchesSource(entry, item.id))).toBe(true);
+
+  const step = (sourceId: string) =>
+    threadMessageJumpStep({
+      sourceId,
+      feed,
+      presented: deriveThreadFeedPresentation(feed, null, new Set()),
+      latestRun: null,
+    });
+  expect(step(item.id)).toMatchObject({ _tag: "show", entry: { itemId: item.id } });
+  expect(step("not-loaded")).toEqual({ _tag: "load" });
+  const early = {
+    ...assistantMessage(),
+    id: TurnItemId.make("early"),
+    messageId: MessageId.make("early"),
+  };
+  const longFeed = buildThreadFeed([
+    projected(userMessage(), 0),
+    projected(early, 1),
+    projected(command(), 2),
+    projected(assistantMessage(), 3),
+  ]);
+  expect(
+    threadMessageJumpStep({
+      sourceId: "early",
+      feed: longFeed,
+      presented: deriveThreadFeedPresentation(longFeed, null, new Set()),
+      latestRun: null,
+    }),
+  ).toMatchObject({ _tag: "unfold", fold: { runId } });
 });
 
 it("shows a compact command as one mobile divider before, during, and after compaction", () => {
@@ -1398,19 +1448,20 @@ describe("buildThreadFeed", () => {
     );
     expect(readerRunId).toBe(runId);
 
-    const ended = nextExpandedRuns(new Set<RunId>(), running, completed, readerRunId);
+    const reader = { runId: readerRunId, foldKeys: () => [] };
+    const ended = runFoldsAfterLatestRunChange(INITIAL_RUN_FOLDS, running, completed, reader);
     const nextRun = { ...running, runId: RunId.make("run-2") };
-    const afterNextRun = nextExpandedRuns(ended, completed, nextRun, readerRunId);
-    for (const expanded of [ended, afterNextRun]) {
+    const afterNextRun = runFoldsAfterLatestRunChange(ended, completed, nextRun, reader);
+    for (const { expandedRunIds } of [ended, afterNextRun]) {
       expect(
-        deriveThreadFeedPresentation(feed, completed, expanded).map((entry) => entry.id),
+        deriveThreadFeedPresentation(feed, completed, expandedRunIds).map((entry) => entry.id),
       ).toContain("message-middle");
     }
     expect(
       deriveThreadFeedPresentation(
         feed,
         completed,
-        nextExpandedRuns(new Set<RunId>(), running, completed, null),
+        runFoldsAfterLatestRunChange(INITIAL_RUN_FOLDS, running, completed).expandedRunIds,
       ).map((entry) => entry.id),
     ).not.toContain("message-middle");
   });
@@ -1477,9 +1528,12 @@ describe("buildThreadFeed", () => {
       deriveThreadFeedPresentation(feed, completed, new Set()).flatMap((entry) =>
         entry.type === "run-fold" ? [entry.runId] : [],
       );
-    const expanded = nextExpandedRuns(new Set<RunId>(), running, completed, runId, foldKeys);
+    const { expandedRunIds } = runFoldsAfterLatestRunChange(INITIAL_RUN_FOLDS, running, completed, {
+      runId,
+      foldKeys,
+    });
     expect(
-      deriveThreadFeedPresentation(feed, completed, expanded).map((entry) => entry.id),
+      deriveThreadFeedPresentation(feed, completed, expandedRunIds).map((entry) => entry.id),
     ).toContain("message-progress");
   });
 
@@ -4162,3 +4216,48 @@ it.each(["hideAll", "hideSuccessful"] as const)(
     expect(legacyCollapsed.some((row) => row.type === "run-fold")).toBe(false);
   },
 );
+
+it("names the running command while a Read sent with it waits its turn", () => {
+  const at = "2026-06-20T00:00:02.000Z";
+  const running = { status: "running" as const, completedAt: null };
+  const runningCommand: OrchestrationV2TurnItem = {
+    ...base("item-command", at, 1),
+    ...running,
+    type: "command_execution",
+    input: "vp check",
+  };
+  const queuedRead: OrchestrationV2TurnItem = {
+    ...base("item-read", at, 2),
+    ...running,
+    type: "dynamic_tool",
+    toolName: "Read",
+    viewedImagePath: "/repo/shot.png",
+    input: { file_path: "/repo/shot.png" },
+  };
+  const feed = deriveThreadFeedPresentation(
+    buildThreadFeed(
+      [userMessage(), runningCommand, queuedRead].map((item, position) =>
+        projected(item, position),
+      ),
+    ),
+    { runId, status: "running", startedAt: at, completedAt: null },
+    new Set(),
+    new Set(),
+    at,
+  );
+
+  expect(feed.find((entry) => entry.type === "work-toggle")).toMatchObject({
+    live: true,
+    summary: "Running vp",
+  });
+});
+
+it("holds back a run-less reply's footer only while run-less work is active", () => {
+  const imported = { runId: null, streaming: false };
+  const idle = { unsettledRunId: null, runlessWorkActive: false };
+  expect(feedReplyIsInProgress(imported, idle)).toBe(false);
+  expect(feedReplyIsInProgress(imported, { ...idle, unsettledRunId: RunId.make("run") })).toBe(
+    false,
+  );
+  expect(feedReplyIsInProgress(imported, { ...idle, runlessWorkActive: true })).toBe(true);
+});

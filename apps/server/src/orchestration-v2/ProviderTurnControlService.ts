@@ -1,16 +1,15 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
-import { withSenderNoteFor } from "@t3tools/provider-core/server/agentMessageLabel";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
   MessageId,
-  type ModelSelection,
-  type NodeId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   ThreadId,
-} from "@t3tools/contracts";
+  type NodeId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -25,6 +24,7 @@ import * as EventSink from "./EventSink.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { withSenderNoteFor } from "@t3tools/provider-core/server/agentMessageLabel";
 
 const INTERRUPT_CONFIRMATION_TIMEOUT = "2 seconds";
 
@@ -460,6 +460,9 @@ export const layer: Layer.Layer<
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
+                ...(message.delegatedCompletion === undefined
+                  ? {}
+                  : { delegatedCompletion: message.delegatedCompletion }),
                 ...(message.scheduledTaskId === undefined
                   ? {}
                   : { scheduledTaskId: message.scheduledTaskId }),

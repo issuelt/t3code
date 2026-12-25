@@ -8,7 +8,8 @@ import {
 } from "../../../lib/androidNavigationStyle";
 
 import { useAtomValue } from "@effect/atom-react";
-import { Atom, AsyncResult } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { useMaterial3Theme, type Material3Theme } from "@pchmn/expo-material3-theme";
 import { ScopedTheme, ScopedVariables, Uniwind } from "uniwind";

@@ -2,15 +2,16 @@ import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 
 import {
   type CommandId,
-  type ProviderUserInputAnswers,
   type RuntimeRequestId,
-  ThreadId,
-  type OrchestrationV2ThreadProjection,
   type RunId,
-  OrchestratorMcpFailure,
-  type OrchestrationV2Command,
-  isHomeDeliveredMessage,
-} from "@t3tools/contracts";
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -22,14 +23,12 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   dispatchFailure,
-  settleFailure,
   newCommandId,
   readCaller,
   readThread,
   unavailable,
+  settleFailure,
 } from "../../threadAccess.ts";
-import { routeHome } from "../../homeRouting.ts";
-import { searchThreads } from "../../projectOperations.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -39,6 +38,9 @@ import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
+import { isHomeDeliveredMessage } from "@t3tools/contracts/home";
+import { routeHome } from "../../homeRouting.ts";
+import { searchThreads } from "../../projectOperations.ts";
 
 function cutQueuedText(text: string, limit: number) {
   const kept = graphemePrefixByCodePoints(text, limit);
@@ -531,9 +533,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       if (Option.isSome(routed)) return routed.value;
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
-      if (input.action === "settle") {
+      const byOwnAgent = caller?.id === projection.thread.id;
+      if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
         return yield* threads
-          .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
+          .closeThread({ ...common, action: input.action, byOwnAgent })
           .pipe(Effect.mapError(settleFailure));
       }
       let command: OrchestrationV2Command;

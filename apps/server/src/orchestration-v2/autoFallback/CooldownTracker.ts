@@ -3,7 +3,7 @@
  * ws snapshot path (`recentlyLimited` / `limitedUntil`). Never persisted: a
  * restart clears all cooldowns, which suits volatile provider-side limits.
  */
-import type { ServerProvider } from "@t3tools/contracts";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

@@ -1,14 +1,11 @@
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadShell,
-  type OrchestratorMcpThreadListItem,
-  ProviderInstanceId,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadListItem } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import createDelivery from "../persistence/ForkMigrations/007_HomeDelivery.ts";
 import createActivity from "../persistence/ForkMigrations/006_HomeActivity.ts";

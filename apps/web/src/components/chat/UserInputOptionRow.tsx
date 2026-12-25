@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { textDirection } from "~/textDirection";
 import { cn } from "~/lib/utils";
 import ChatMarkdown from "../ChatMarkdown";

@@ -2,16 +2,15 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
 import {
-  type AuthMcpClientAccess,
-  type EnvironmentId,
-  isRuntimeModeAbove,
-  OrchestratorMcpFailure,
-  type ProjectId,
   WorkFilesApplied,
   type WorkFilesReceiveInput,
   type WorkFilesReceiveResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workFiles";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

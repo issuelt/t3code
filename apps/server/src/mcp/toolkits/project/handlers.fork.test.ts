@@ -1,20 +1,14 @@
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  type FleetInput,
-  ThreadId,
-  type HomeSettings,
-  isHomeLaunchedThreadId,
-  ProjectId,
-  ProviderInstanceId,
-  type ServerProvider,
-  type Project as ProjectRecord,
-  type ModelSelection,
-  type ProjectScript,
-  type RuntimeMode,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { type FleetInput, isHomeLaunchedThreadId } from "@t3tools/contracts/home";
+import type { HomeSettings } from "@t3tools/contracts/homeSettings";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { Project as ProjectRecord, ProjectScript } from "@t3tools/contracts/project";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";

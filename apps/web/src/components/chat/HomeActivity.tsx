@@ -2,13 +2,10 @@ import { useAtomValue } from "@effect/atom-react";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import type {
-  EnvironmentId,
-  WorkflowRun,
-  HomeActivityInput,
-  HomeActivityResult,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { HomeActivityInput, HomeActivityResult } from "@t3tools/contracts/home";
+import type { WorkflowRun } from "@t3tools/contracts/workflow";
 import { useGT, T } from "gt-react";
 import { HistoryIcon } from "lucide-react";
 import { lazy, Suspense, useState, useRef } from "react";

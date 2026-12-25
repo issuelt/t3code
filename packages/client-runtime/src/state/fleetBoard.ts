@@ -1,4 +1,6 @@
-import { type EnvironmentId, type HomeJob, isHomeLaunchedThreadId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { isHomeLaunchedThreadId } from "@t3tools/contracts/home";
+import type { HomeJob } from "@t3tools/contracts/orchestrationV2";
 
 import type { EnvironmentThreadShell } from "./models.ts";
 

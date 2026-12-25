@@ -1,8 +1,5 @@
-import {
-  OrchestratorMcpFailure,
-  WorkFilesReceiveInput,
-  WorkFilesReceiveResult,
-} from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { WorkFilesReceiveInput, WorkFilesReceiveResult } from "@t3tools/contracts/workFiles";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as Digest from "effect/crypto/Digest";
 

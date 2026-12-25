@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { ProviderDriverKind, type ProviderLoginStreamEvent } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ProviderLoginStreamEvent } from "@t3tools/contracts/providerLogin";
 
 import {
   applyProviderLoginStreamEvent,

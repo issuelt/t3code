@@ -2,7 +2,7 @@ import type {
   ThreadPullRequestLink,
   ThreadPullRequestWatchCheckCounts,
   ThreadPullRequestWatchChecks,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadPullRequest";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import { mSource, msg, type M } from "gt-i18n";
 

@@ -2,17 +2,15 @@
  * Project and search operations that both the MCP tools and Home's fleet operations run, so a
  * call reaching another environment through Home behaves like the same tool called there.
  */
-import {
-  type EnvironmentId,
-  type FleetProjectCreateInput,
-  type FleetProjectUpdateInput,
-  type FleetThreadSearchInput,
-  OrchestratorMcpFailure,
-  type Project as ProjectRecord,
-  ProjectId,
-  type SourceControlCloneRepositoryInput,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { type EnvironmentId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  FleetProjectCreateInput,
+  FleetProjectUpdateInput,
+  FleetThreadSearchInput,
+} from "@t3tools/contracts/home";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { Project as ProjectRecord } from "@t3tools/contracts/project";
+import type { SourceControlCloneRepositoryInput } from "@t3tools/contracts/sourceControl";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";

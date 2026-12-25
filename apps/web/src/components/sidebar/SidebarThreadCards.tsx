@@ -1,11 +1,11 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import type {
-  ProjectId,
-  PullRequestRef,
-  ScopedThreadRef,
   ThreadPullRequestLink,
   ThreadPullRequestWatchCheck,
   ThreadPullRequestWatchChecks,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadPullRequest";
 import { summarizeWatchChecks, type ThreadCard } from "@t3tools/client-runtime/thread-cards";
 import { threadPullRequestKeyOf } from "@t3tools/client-runtime/thread-pull-requests";
 import { countPullRequestChecks } from "@t3tools/shared/threadPullRequests";
