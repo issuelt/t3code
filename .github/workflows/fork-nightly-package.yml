@@ -3,6 +3,7 @@ name: Issuelt Nightly Package
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
       revision:
@@ -17,7 +18,10 @@ on:
         options: [macos-26, t3-fork-mac]
 
 concurrency:
-  group: issuelt-nightly-package-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  # A label other than full-tests gets its own group, so it cannot cancel a running check.
+  group: >-
+    issuelt-nightly-package-${{ github.event_name == 'pull_request' && github.ref || 'main' }}${{
+    github.event.action == 'labeled' && github.event.label.name != 'full-tests' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -31,7 +35,11 @@ env:
 jobs:
   speech:
     name: Check Apple Speech
-    if: github.repository == 'issuelt/t3code' && github.event_name == 'pull_request'
+    # Only pull requests that run Fork Full Tests can become a nightly.
+    if: >-
+      github.repository == 'issuelt/t3code' && github.event_name == 'pull_request' &&
+      (github.event.action == 'labeled' && github.event.label.name == 'full-tests' || github.event.action != 'labeled' &&
+      (startsWith(github.head_ref, 'sync/') || contains(github.event.pull_request.labels.*.name, 'full-tests')))
     runs-on: macos-15-intel
     timeout-minutes: 10
     permissions:
@@ -54,7 +62,12 @@ jobs:
           xcrun lipo "$helper" -verify_arch arm64
 
   version:
-    if: github.repository == 'issuelt/t3code' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1))
+    if: >-
+      github.repository == 'issuelt/t3code' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 ||
+      github.event_name == 'pull_request' &&
+      (github.event.action == 'labeled' && github.event.label.name == 'full-tests' || github.event.action != 'labeled' &&
+      (startsWith(github.head_ref, 'sync/') || contains(github.event.pull_request.labels.*.name, 'full-tests'))))
     uses: ./.github/workflows/fork-release-linux.yml
     with:
       stage: version
@@ -92,8 +105,8 @@ jobs:
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
-          # Uploading the package store over a home connection takes longer than the build.
-          cache: ${{ runner.environment == 'github-hosted' }}
+          # Uploading the package store takes longer than the downloads it saves.
+          cache: false
           run-install: false
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -243,11 +256,31 @@ jobs:
       version: ${{ needs.version.outputs.version }}
 
   signed-linux:
-    needs: [version, desktop]
+    needs: version
     if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
     uses: ./.github/workflows/fork-release-linux.yml
     with:
       stage: build
+      version: ${{ needs.version.outputs.version }}
+
+  # Apart from signed-linux, so Windows doesn't wait for the APK.
+  android:
+    needs: version
+    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    uses: ./.github/workflows/fork-release-linux.yml
+    with:
+      stage: android
+      revision: ${{ inputs.revision }}
+      version: ${{ needs.version.outputs.version }}
+    secrets:
+      FORK_ANDROID_KEYSTORE: ${{ secrets.FORK_ANDROID_KEYSTORE }}
+      FORK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FORK_ANDROID_KEYSTORE_PASSWORD }}
+
+  nitro:
+    needs: version
+    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    uses: ./.github/workflows/fork-nitro-android.yml
+    with:
       revision: ${{ inputs.revision }}
       version: ${{ needs.version.outputs.version }}
     secrets:

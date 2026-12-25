@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       stage:
-        description: version or build
+        description: version, build (Linux desktop and CLI) or android
         required: true
         type: string
       version:
@@ -28,14 +28,14 @@ permissions:
 
 jobs:
   stage:
-    if: ${{ !contains(fromJSON('["version","build"]'), inputs.stage) }}
+    if: ${{ !contains(fromJSON('["version","build","android"]'), inputs.stage) }}
     runs-on: ubuntu-24.04
     steps:
       - name: Reject an unknown stage
         env:
           STAGE: ${{ inputs.stage }}
         run: |
-          echo "Unknown stage: $STAGE. Use version or build." >&2
+          echo "Unknown stage: $STAGE. Use version, build or android." >&2
           exit 1
 
   version:
@@ -63,11 +63,10 @@ jobs:
         with:
           script: |
             await require('./.github/fork/tested-main.cjs')({ github, context, sha: process.env.REVISION });
-      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+      - name: Setup Vite+ and dependencies
+        uses: ./.github/actions/setup-ci-deps
         with:
-          node-version-file: package.json
-          cache: ${{ github.event_name == 'workflow_dispatch' }}
-          run-install: true
+          save-pnpm-store: "false"
       # Nightlies built while this workflow was disabled took numbers past its run counter. Read
       # releases, not tags: upstream's nightly tags arrive with every sync and number far higher.
       - id: meta
@@ -104,11 +103,10 @@ jobs:
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git -c checkout.workers=0 checkout --detach FETCH_HEAD
 
-      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+      - name: Setup Vite+ and dependencies
+        uses: ./.github/actions/setup-ci-deps
         with:
-          node-version-file: package.json
-          cache: ${{ github.event_name == 'workflow_dispatch' }}
-          run-install: false
+          save-pnpm-store: "false"
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
@@ -118,9 +116,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libsecret-1-dev pkg-config imagemagick
-
-      - name: Install dependencies
-        run: vp install
 
       # Official builds bake T3 Connect's public Clerk and relay ids into the bundle;
       # without them, desktop and CLI builds ship with T3 Connect disabled.
@@ -185,7 +180,7 @@ jobs:
           retention-days: 5
 
   android:
-    if: inputs.stage == 'build' && github.repository == 'issuelt/t3code' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    if: inputs.stage == 'android' && github.repository == 'issuelt/t3code' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     permissions:
       contents: read
       actions: read
@@ -211,12 +206,6 @@ jobs:
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git -c checkout.workers=0 checkout --detach FETCH_HEAD
 
-      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
-        with:
-          node-version-file: package.json
-          cache: true
-          run-install: false
-
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
@@ -224,8 +213,30 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
 
-      - name: Install dependencies
-        run: vp install
+      # Most of the APK build compiles C++ that a nightly rarely changes.
+      - name: Prepare the C++ compiler cache
+        run: |
+          {
+            echo "CCACHE_DIR=$HOME/.cache/ccache"
+            echo "CCACHE_MAXSIZE=2G"
+            echo "CCACHE_COMPILERCHECK=%compiler% -v"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=true"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+          sudo apt-get update -qq && sudo apt-get install -y -qq ccache
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: fork-android-ccache-v1-${{ github.run_id }}
+          restore-keys: fork-android-ccache-v1-
+
+      # The longest job, so saving the store here delays nothing.
+      - name: Setup Vite+ and dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "true"
 
       # The runtime version `eas update` gives the over-the-air update. Like EAS Build, compute it
       # before prebuild and hand it to Gradle: files the build writes would change a later fingerprint.
@@ -244,8 +255,9 @@ jobs:
         run: |
           node_modules/.bin/expo prebuild --clean --platform android
           cd android
-          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64 \
+          ./gradlew assembleRelease --build-cache -PreactNativeArchitectures=arm64-v8a,x86_64 \
             "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m"
+          ccache --show-stats
 
       # Android installs an update only when it is signed with the installed
       # app's key, so every release APK is re-signed with the fork release key.

@@ -2,8 +2,7 @@ name: Fork Nitro Android
 
 # Builds upstream's Nitro UI phone app (apps/mobile-nitro, com.t3tools.nitrotrial) on a
 # GitHub-hosted runner, signs it with the fork release key, and tests it on an emulator
-# against a T3 server from the same commit. A dispatch with a release tag builds that tag's
-# commit and adds the APK and its .sha256 to the release; existing assets stay untouched.
+# against a T3 server from the same commit. The nightly package calls it for every release.
 # Upstream's mobile-nitro-cd.yml needs Blacksmith runners and their sticky disk, so this
 # repeats its build steps with actions/cache instead.
 on:
@@ -11,18 +10,28 @@ on:
     paths:
       - .github/workflows/fork-nitro-android.yml
       - .github/fork-nitro/**
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      tag:
-        description: Release tag to build and attach the APK to (for example v0.1.17-nightly.20261222.237)
+      revision:
+        description: Full tested main SHA
         required: true
         type: string
+      version:
+        required: true
+        type: string
+    secrets:
+      FORK_ANDROID_KEYSTORE:
+        required: true
+      FORK_ANDROID_KEYSTORE_PASSWORD:
+        required: true
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 concurrency:
-  group: fork-nitro-android-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  group: fork-nitro-android-${{ inputs.revision || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -33,43 +42,34 @@ jobs:
     timeout-minutes: 120
     outputs:
       version: ${{ steps.version.outputs.version }}
-      sha: ${{ steps.version.outputs.sha }}
     env:
       NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - name: Resolve the version
         id: version
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
+          REVISION: ${{ inputs.revision }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            case "$TAG" in v[0-9]*) ;; *) echo "::error::Tag must look like v1.2.3: $TAG"; exit 1 ;; esac
-            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null
-            sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
-            version="${TAG#v}"
-            # The release counter (last number of the tag) only grows, so updates install over older ones.
-            code="${version##*.}"
-            case "$code" in ''|*[!0-9]*) code="$GITHUB_RUN_NUMBER" ;; esac
+          if [ -n "$REVISION" ]; then
+            [[ "$REVISION" == "$GITHUB_SHA" ]]
+            # The release counter (last number of the version) only grows, so updates install over older ones.
+            code="${VERSION##*.}"
+            [[ "$code" =~ ^[1-9][0-9]*$ ]]
           else
-            # This PR only changes the workflow and its scripts, so build the base commit: like a
-            # release run, the app then comes from a commit that has none of the scripts.
-            sha="${{ github.event.pull_request.base.sha }}"
-            version="0.0.0-pr.${{ github.event.pull_request.number }}.$GITHUB_RUN_NUMBER"
+            VERSION="0.0.0-pr.${{ github.event.pull_request.number }}.$GITHUB_RUN_NUMBER"
             code="$GITHUB_RUN_NUMBER"
           fi
           {
-            echo "sha=$sha"
-            echo "version=$version"
+            echo "version=$VERSION"
             echo "code=$code"
           } >> "$GITHUB_OUTPUT"
-          echo "- Commit \`$sha\`, versionName \`$version\`, versionCode \`$code\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Commit \`$GITHUB_SHA\`, versionName \`$VERSION\`, versionCode \`$code\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ steps.version.outputs.sha }}
           sparse-checkout: |
             /*
             !/.repos/
@@ -145,6 +145,15 @@ jobs:
           ls -la app/build/outputs/apk/release/
           ccache --show-stats || true
 
+      - name: Recheck tested main before signing
+        if: inputs.revision != ''
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          REVISION: ${{ inputs.revision }}
+        with:
+          script: |
+            await require('./.github/fork/tested-main.cjs')({ github, context, sha: process.env.REVISION });
+
       - name: Sign APK with the fork release key
         env:
           KEYSTORE: ${{ secrets.FORK_ANDROID_KEYSTORE }}
@@ -204,7 +213,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ needs.build.outputs.sha }}
           sparse-checkout: |
             /*
             !/.repos/
@@ -212,22 +220,6 @@ jobs:
 
       - name: Drop checkout credentials
         uses: ./.github/actions/drop-checkout-credentials
-
-      # The app and server come from the commit under test; the test scripts come from this
-      # workflow's commit, since a release tag can predate them.
-      - name: Checkout the test scripts
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ github.sha }}
-          path: fork-nitro-scripts
-          persist-credentials: false
-          sparse-checkout: .github/fork-nitro
-          sparse-checkout-cone-mode: false
-
-      - name: Use the test scripts from the workflow's commit
-        run: |
-          echo "NITRO_SCRIPTS=$GITHUB_WORKSPACE/fork-nitro-scripts/.github/fork-nitro" >> "$GITHUB_ENV"
-          echo "- App and server from \`$(git rev-parse HEAD)\`, test scripts from \`$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
@@ -252,7 +244,7 @@ jobs:
       - name: Start the T3 server with fixture data
         run: |
           set -euo pipefail
-          url="$(bash "$NITRO_SCRIPTS/server.sh" start "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT" | tail -n 1)"
+          url="$(bash .github/fork-nitro/server.sh start "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT" | tail -n 1)"
           echo "::add-mask::${url#*#token=}"
           echo "PAIRING_URL=$url" >> "$GITHUB_ENV"
 
@@ -275,13 +267,13 @@ jobs:
           disable-animations: true
           script: |
             mkdir -p nitro-results && adb logcat -c || true
-            python3 -I "$NITRO_SCRIPTS/emulator_test.py" "$(ls nitro-apk/*.apk)" "$(ls fork-apk/*.apk | head -n 1)" nitro-results "$PAIRING_URL" || touch nitro-results/failed
+            python3 -I .github/fork-nitro/emulator_test.py "$(ls nitro-apk/*.apk)" "$(ls fork-apk/*.apk | head -n 1)" nitro-results "$PAIRING_URL" || touch nitro-results/failed
             adb logcat -d > nitro-results/logcat.txt || true
 
       - name: Stop the T3 server
         if: always()
         run: |
-          bash "$NITRO_SCRIPTS/server.sh" stop "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT"
+          bash .github/fork-nitro/server.sh stop "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT"
           cp "$RUNNER_TEMP/t3-nitro/server.log" nitro-results/ 2>/dev/null || true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -295,51 +287,3 @@ jobs:
         run: |
           cat nitro-results/results.json
           test ! -e nitro-results/failed
-
-  attach:
-    name: Attach to the release
-    needs: [build, emulator-test]
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nitro-android-apk
-          path: nitro-apk
-
-      # Adds two files and changes nothing else: SHA256SUMS, the feeds and every other asset stay as they are.
-      - name: Upload the APK and its checksum
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-          VERSION: ${{ needs.build.outputs.version }}
-        run: |
-          set -euo pipefail
-          apk="T3-Code-Nitro-$VERSION-android.apk"
-          cd nitro-apk
-          sha256sum --check "$apk.sha256"
-          snapshot() {
-            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
-              --jq '.assets[] | "\(.name) \(.size) \(.digest // "")"' | sort
-          }
-          snapshot > "$RUNNER_TEMP/before"
-          if grep -q -E "^($apk|$apk\.sha256) " "$RUNNER_TEMP/before"; then
-            echo "::error::$TAG already has $apk; delete it first to replace it."
-            exit 1
-          fi
-          gh release upload "$TAG" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY"
-          snapshot > "$RUNNER_TEMP/after"
-          # Every earlier asset must be unchanged, and exactly the two new names added.
-          comm -23 "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" > "$RUNNER_TEMP/changed"
-          test ! -s "$RUNNER_TEMP/changed" || { cat "$RUNNER_TEMP/changed"; echo "::error::Existing assets changed."; exit 1; }
-          test "$(comm -13 "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" | awk '{print $1}' | sort | tr '\n' ' ')" = "$apk $apk.sha256 "
-          {
-            echo "### Attached to $TAG"
-            echo "- \`$apk\` and \`$apk.sha256\`"
-            echo '```'
-            cat "$apk.sha256"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"

@@ -70,7 +70,7 @@ jobs:
             .event == "workflow_dispatch" and .head_repository.full_name == "issuelt/t3code" and
             .head_sha == $sha and .head_branch == "main" and .run_attempt == 1 and
             .status == "completed" and .conclusion == "success"' >/dev/null
-          for artifact in desktop-linux-x64 desktop-mac-arm64 desktop-win-x64 android-apk; do
+          for artifact in desktop-linux-x64 desktop-mac-arm64 desktop-win-x64 android-apk nitro-android-apk; do
             gh run download "$BUILD_RUN" -R "$GITHUB_REPOSITORY" -n "$artifact" -D "incoming/$artifact"
           done
       - name: Match every file to the reviewed manifest

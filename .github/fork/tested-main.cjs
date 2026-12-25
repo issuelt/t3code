@@ -56,7 +56,7 @@ async function evidence(github, repo, run, file, sha, event) {
 }
 
 function requireSuite(jobs, revision) {
-  assert.equal(jobs.length, 16, "Unexpected suite inventory");
+  assert.equal(jobs.length, 17, "Unexpected suite inventory");
   requireJob(jobs, "Select", [`Select suite ${revision}`]);
   requireJob(jobs, "Test", [
     "Test preview artifact validation",
@@ -64,6 +64,7 @@ function requireSuite(jobs, revision) {
     "Test",
     "Upload client wire benchmark result",
   ]);
+  requireJob(jobs, "Test Mobile", ["Test"]);
   for (let shard = 1; shard <= 4; shard++) {
     requireJob(jobs, `Test Web ${shard}`, ["Test", "Require a passing Web report"]);
   }
@@ -86,14 +87,18 @@ function requireSuite(jobs, revision) {
   ]);
 }
 
-async function tested({ github, context, sha }) {
+const checks = [
+  "Verify checkout and parents",
+  "Check Home delivery and workflow retry",
+  "Check changed files",
+];
+
+// The runs of the pull request that `sha` merged. They count only while the merged files equal the
+// files the pull request tested, so a second run on main would repeat them.
+async function pullEvidence({ github, context, sha }) {
   const { repo } = context;
   assert.equal(`${repo.owner}/${repo.repo}`, repository);
-  assert.equal(context.eventName, "workflow_dispatch");
-  assert.equal(context.ref, "refs/heads/main");
-  assert.equal(context.sha, sha);
   assert.match(sha, /^[0-9a-f]{40}$/);
-  assert.equal(process.env.GITHUB_RUN_ATTEMPT, "1");
   const { data: merge } = await github.rest.repos.getCommit({ ...repo, ref: sha });
   assert.equal(merge.sha, sha);
   assert.equal(merge.parents.length, 2, "Expected a merge preserving both parents");
@@ -101,20 +106,19 @@ async function tested({ github, context, sha }) {
   const tree = merge.commit.tree.sha;
   for (const hash of [base, head, tree]) assert.match(hash, /^[0-9a-f]{40}$/);
 
-  async function jobs(file, event) {
-    const revision = event === "push" ? sha : head;
+  async function jobs(file) {
     const { data } = await github.rest.actions.listWorkflowRuns({
       ...repo,
       workflow_id: `${file}.yml`,
-      ...(event === "push" ? { branch: "main" } : {}),
-      head_sha: revision,
-      event,
+      head_sha: head,
+      event: "pull_request",
       per_page: 30,
     });
     for (const run of data.workflow_runs) {
-      const entries = await evidence(github, repo, run, file, revision, event);
+      // An unrelated label starts a run whose jobs are all skipped.
+      if (run.conclusion === "skipped") continue;
+      const entries = await evidence(github, repo, run, file, head, "pull_request");
       if (
-        event === "pull_request" &&
         file === "fork-full-tests" &&
         entries.some((job) => job.name === "Full tests" && job.conclusion === "skipped") &&
         entries.every((job) => job.name === "Select" || job.conclusion === "skipped")
@@ -123,19 +127,10 @@ async function tested({ github, context, sha }) {
       }
       return entries;
     }
-    throw new Error(`No qualifying ${file} ${event}`);
+    throw new Error(`No qualifying ${file} pull_request`);
   }
 
-  const checks = [
-    "Verify checkout and parents",
-    "Check Home delivery and workflow retry",
-    "Install test browsers",
-    "Check changed files",
-  ];
-  const pushJobs = await jobs("fork-ci", "push");
-  requireJobs(pushJobs, [["check / Fork changed-file checks", checks]]);
-  requireSuite(await jobs("fork-full-tests", "push"), sha);
-  const pullJobs = await jobs("fork-ci", "pull_request");
+  const pullJobs = await jobs("fork-ci");
   const proofs = pullJobs.filter((job) => job.name.startsWith("check / PR "));
   assert.equal(proofs.length, 1);
   const proof = proofs[0].name;
@@ -149,11 +144,21 @@ async function tested({ github, context, sha }) {
   const { data: pull } = await github.rest.pulls.get({ ...repo, pull_number: Number(number) });
   assert(pull.merged && pull.merge_commit_sha === sha && pull.base.ref === "main");
   assert(pull.head.sha === head && pull.head.repo.full_name === repository);
-  requireSuite(await jobs("fork-full-tests", "pull_request"), synthetic);
-  requireJobs(await jobs("agent-context-budget", "pull_request"), [
+  return { jobs, synthetic };
+}
+
+async function tested({ github, context, sha }) {
+  const { repo } = context;
+  assert.equal(context.eventName, "workflow_dispatch");
+  assert.equal(context.ref, "refs/heads/main");
+  assert.equal(context.sha, sha);
+  assert.equal(process.env.GITHUB_RUN_ATTEMPT, "1");
+  const { jobs, synthetic } = await pullEvidence({ github, context, sha });
+  requireSuite(await jobs("fork-full-tests"), synthetic);
+  requireJobs(await jobs("agent-context-budget"), [
     ["Agent context budget", [`Compare fork budget ${synthetic}`]],
   ]);
-  requireJobs(await jobs(packaging, "pull_request"), [
+  requireJobs(await jobs(packaging), [
     ["Check Apple Speech", [`Compile required Apple Speech helper ${synthetic}`], "macos-15-intel"],
     ["version / version", []],
     ["linux / Build linux-x64", ["Build desktop artifact", `Smoke-test CLI archive ${synthetic}`]],
@@ -161,6 +166,24 @@ async function tested({ github, context, sha }) {
   const { data: main } = await github.rest.git.getRef({ ...repo, ref: "heads/main" });
   assert.equal(main.object.sha, sha, "Main moved");
 }
+
+// Tells a push to main whether its pull request already ran the same suite on the same files.
+// Anything unproven runs again.
+tested.reuse = async ({ github, context, core, suite }) => {
+  let reused = false;
+  try {
+    assert.equal(context.eventName, "push");
+    assert.equal(context.ref, "refs/heads/main");
+    const { jobs, synthetic } = await pullEvidence({ github, context, sha: context.sha });
+    if (suite === "full") requireSuite(await jobs("fork-full-tests"), synthetic);
+    else assert.equal(suite, "changes");
+    reused = true;
+  } catch (error) {
+    console.log(`Running the ${suite} suite: ${error.message}`);
+  }
+  core.setOutput("tested", String(reused));
+  return reused;
+};
 
 function requireJobs(jobs, expected) {
   const required = new Set(expected.map((args) => requireJob(jobs, ...args)));
@@ -196,7 +219,7 @@ tested.build = async ({ github, context, sha, run_id }) => {
       ...(ownMac ? ["t3-fork-mac", "Default"] : ["macos-26"]),
     ],
     [
-      "signed-linux / Build Android APK",
+      "android / Build Android APK",
       [
         "Resolve the runtime version",
         "Build APK",
@@ -205,6 +228,16 @@ tested.build = async ({ github, context, sha, run_id }) => {
         "Require phone and emulator libraries",
       ],
     ],
+    [
+      "nitro / Build and sign",
+      [
+        "Build release APK",
+        "Recheck tested main before signing",
+        "Sign APK with the fork release key",
+        "Verify the APK",
+      ],
+    ],
+    ["nitro / Emulator test", ["Run the seven checks", "Require every check to pass"]],
     [
       "desktop-win / Build Windows x64 on Linux",
       ["Download WSL runtime from the build's Linux job", "Build"],
