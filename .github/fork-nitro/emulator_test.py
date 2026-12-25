@@ -105,9 +105,23 @@ def all_texts():
     return [labels(node) for node in dump().iter("node") if labels(node)]
 
 
+def clear_system_dialogs():
+    """Dismisses "Pixel Launcher isn't responding", which a slow emulator shows over the app."""
+    # Android then stops a frozen app instead of asking, so a frozen T3 app still fails alive().
+    adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
+    for _ in range(5):
+        root = dump()
+        if find(r"isn't responding$", root) is None:
+            return
+        tap(find("Wait", root, exact=True))
+        time.sleep(3)
+
+
 # 1. Installs and starts.
+clear_system_dialogs()
 adb("install", "-r", nitro_apk)
 launch()
+clear_system_dialogs()
 time.sleep(10)
 record(1, "01-launch", alive(NITRO), f"process alive={alive(NITRO)}; texts={all_texts()[:15]}")
 
