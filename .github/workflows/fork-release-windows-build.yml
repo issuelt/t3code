@@ -37,7 +37,7 @@ jobs:
     if: github.run_attempt == 1
     name: Build Windows x64 on Linux
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
       actions: read
@@ -80,7 +80,7 @@ jobs:
       # The first attempt is the only one that can produce or use this run's archive.
       - name: Wait for the Linux CLI archive
         if: inputs.wsl_runtime_artifact != ''
-        timeout-minutes: 40
+        timeout-minutes: 60
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
         env:
           ARTIFACT: ${{ inputs.wsl_runtime_artifact }}
