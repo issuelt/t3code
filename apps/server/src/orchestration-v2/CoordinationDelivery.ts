@@ -86,7 +86,7 @@ function finalSendTarget(toolItems: ReadonlyArray<ToolItem>) {
  * then has its answer. A send that names no environment acts in the run's own; its thread id
  * stands for the requester there.
  */
-export function answeredBySend(
+function answeredBySend(
   toolItems: ReadonlyArray<ToolItem>,
   requester: { readonly environmentId: string; readonly threadId: string },
   requestMessageId: MessageId,
