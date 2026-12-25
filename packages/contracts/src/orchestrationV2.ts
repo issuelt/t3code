@@ -2864,7 +2864,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunStopRequested: Schema.optional(Schema.Boolean),
   /** The latest run answers a background-work progress wake, like a Monitor line, not a terminal one. Absent from older servers. */
   latestRunBackgroundWake: Schema.optional(Schema.Boolean),
-  /** The latest run is a completed scheduled task run with no reply. Absent from older servers. */
+  /** The latest run completed with nothing to say: a scheduled run without a reply, or a last answer of only HTML comments. Absent from older servers. */
   latestRunQuiet: Schema.optional(Schema.Boolean),
   /** The user typed the message that started the latest run; a later steer does not count. Absent from older servers. */
   latestRunStartedByUser: Schema.optional(Schema.Boolean),

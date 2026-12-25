@@ -600,6 +600,78 @@ it.effect(
   },
 );
 
+it.effect("a wake that ends silently names the run that reported before it", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const thread = makeThread(ThreadId.make("thread:silent-wake"), now);
+    const reported = makeRun(thread.id, RunId.make("reported"), now, {
+      status: "completed",
+      completedAt: now,
+    });
+    const wake = makeRun(thread.id, RunId.make("wake"), DateTime.add(now, { seconds: 1 }), {
+      ordinal: 2,
+      status: "completed",
+      completedAt: DateTime.add(now, { seconds: 2 }),
+    });
+    const said = (id: string, runId: RunId, ordinal: number, text: string) =>
+      ({
+        id: TurnItemId.make(id),
+        type: "assistant_message",
+        threadId: thread.id,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed",
+        title: null,
+        messageId: MessageId.make(id),
+        text,
+        streaming: false,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      }) satisfies OrchestrationV2TurnItem;
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("silent-wake", thread),
+        runEvent("reported", "run.created", reported),
+        runEvent("wake", "run.created", wake),
+        messageUpdatedEvent(
+          "asked",
+          makeMessage(thread.id, reported.userMessageId, now, { role: "user", runId: reported.id }),
+        ),
+        messageUpdatedEvent(
+          "woken",
+          makeMessage(thread.id, wake.userMessageId, now, {
+            role: "user",
+            runId: wake.id,
+            notification: {
+              source: { kind: "command" },
+              outcome: "completed",
+              summary: "1 command finished",
+            },
+          }),
+        ),
+        turnItemUpdatedEvent("report", said("report", reported.id, 1, "The report")),
+        turnItemUpdatedEvent("narration", said("narration", wake.id, 2, "Checking.")),
+        turnItemUpdatedEvent("quiet", said("quiet", wake.id, 3, "<!-- quiet -->")),
+      ],
+    });
+    const waited = yield* threads.waitForThread({
+      threadId: thread.id,
+      projectId: thread.projectId,
+      untilDelegatedWorkSettled: true,
+      timeoutMs: 15_000,
+    });
+    expect(waited.resultRun?.id).toBe(reported.id);
+  }).pipe(Effect.provide(makeLayer())),
+);
+
 /** A queued message that Send now moved into the running turn, and named waits on it. */
 const promotedMessage = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;

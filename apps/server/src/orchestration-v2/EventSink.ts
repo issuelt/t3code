@@ -27,6 +27,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
+import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type * as Statement from "effect/sql/Statement";
 import * as Layer from "effect/Layer";
@@ -52,6 +53,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import { isHomeThreadId } from "@t3tools/contracts/home";
 import {
+  cutShort,
   homeFailure,
   coordinationToolItemTypes,
   requestResults,
@@ -801,7 +803,11 @@ const layerBase: Layer.Layer<
             { messageRunIds: [event.payload.id], messageRoles: ["assistant"] },
           );
           const text =
-            output.filter((message) => !message.streaming).at(-1)?.text ?? event.payload.status;
+            output
+              .filter(
+                ({ streaming, text }) => !streaming && text.trim() !== "" && !isSilentAnswer(text),
+              )
+              .at(-1)?.text ?? event.payload.status;
           const effects = results.map(
             (result) =>
               ({
@@ -819,7 +825,17 @@ const layerBase: Layer.Layer<
                           threadId: event.threadId,
                         }),
                       }
-                    : { text }),
+                    : {
+                        text:
+                          event.payload.status === "completed" ||
+                          !isHomeThreadId(result.requester.threadId)
+                            ? text
+                            : cutShort(event.payload.status, text),
+                      }),
+                  ...(event.payload.status === "completed" &&
+                  isHomeThreadId(result.requester.threadId)
+                    ? { routine: true }
+                    : {}),
                 },
               }) satisfies EffectOutbox.PendingOrchestrationEffectV2,
           );

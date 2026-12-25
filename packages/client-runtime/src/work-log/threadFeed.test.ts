@@ -1413,6 +1413,39 @@ describe("buildThreadFeed", () => {
     ]);
   });
 
+  it.each([
+    ["<!-- quiet -->", false],
+    ["<!-- qui", true],
+  ])("shows no row for the silent answer %j, only its turn's work", (text, streaming) => {
+    const progress = {
+      ...assistantMessage("2026-06-20T00:00:02.500Z"),
+      id: TurnItemId.make("item-progress"),
+      messageId: MessageId.make("message-progress"),
+      text: `Reading the report. ${"The build is green. ".repeat(20)}`,
+    };
+    const feed = buildThreadFeed([
+      projected(userMessage(), 0),
+      projected(command(), 1),
+      projected(progress, 2),
+      projected({ ...assistantMessage(), text, streaming }, 3),
+    ]);
+    const rows = deriveThreadFeedPresentation(
+      feed,
+      {
+        runId,
+        status: streaming ? "running" : "completed",
+        startedAt: "2026-06-20T00:00:01.000Z",
+        completedAt: streaming ? null : "2026-06-20T00:00:03.000Z",
+      },
+      new Set(),
+    );
+    expect(rows.map((entry) => entry.id)).not.toContain("message-assistant");
+    if (!streaming) {
+      expect(rows.map((entry) => entry.id)).toEqual(["message-user", "run-fold:run-1"]);
+      expect(rows[1]).toMatchObject({ label: "Worked for 2s" });
+    }
+  });
+
   // regression: #42590 a turn ending under a released reader keeps the note being read
   it("keeps the note a released reader is reading through the run's end and the next run", () => {
     const middle = {

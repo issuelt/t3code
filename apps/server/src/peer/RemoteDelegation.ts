@@ -1,3 +1,4 @@
+import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
 import {
   CommandId,
   MessageId,
@@ -797,6 +798,25 @@ const make = Effect.gen(function* () {
     failed = false,
     probeSuccess = true,
   ) {
+    // The last words of the run that spoke last. A silent answer there leaves its earlier words,
+    // or nothing, but never an older run's.
+    const lastReply = (
+      items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>,
+      before?: OrchestratorMcpThreadTimelineItem,
+    ) =>
+      items
+        .filter(
+          (item) => item.type === "assistant_message" && (runId === null || item.runId === runId),
+        )
+        .reduce(
+          (reply, item) =>
+            isSilentAnswer(item.text ?? "")
+              ? reply?.runId === item.runId
+                ? reply
+                : undefined
+              : item,
+          before,
+        );
     let reply: OrchestratorMcpThreadTimelineItem | undefined;
     let error: OrchestratorMcpThreadTimelineItem | undefined;
     // Linked peers read newest first without a cursor, so this scan runs forward. It starts
@@ -818,10 +838,7 @@ const make = Effect.gen(function* () {
         afterPosition,
       });
       run ??= read.recentRuns.find((candidate) => candidate.runId === runId);
-      reply =
-        read.items.findLast(
-          (item) => item.type === "assistant_message" && (runId === null || item.runId === runId),
-        ) ?? reply;
+      reply = lastReply(read.items, reply);
       if (failed) {
         error =
           read.items.findLast(
@@ -840,9 +857,7 @@ const make = Effect.gen(function* () {
             maxCharsPerItem: 20_000,
             afterPosition: tailPosition,
           });
-          const tailReply = tail.items.findLast(
-            (item) => item.type === "assistant_message" && (runId === null || item.runId === runId),
-          );
+          const tailReply = lastReply(tail.items);
           if (!tail.hasMore && tailReply !== undefined) {
             reply = tailReply;
             break;

@@ -281,6 +281,7 @@ import {
   endRunlessRootTurns,
   makeSubagentChildThread,
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
+  endsSilently,
   subagentResultForRun,
   delegatedTaskProgress,
   delegatedTaskReportRuns,
@@ -21970,6 +21971,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
           .pipe(
             Effect.map((records) => {
+              if (run.status === "completed" && endsSilently(records.turnItems, run.id)) return [];
               const line = lastReportLine(
                 subagentResultForRun({ ...records, providerTurns: [] }, run).text,
               );

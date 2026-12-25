@@ -217,6 +217,7 @@
     "./threadFindBlockTags": "./src/threadFindBlockTags.ts",
     "./assistantInsights": "./src/assistantInsights.ts",
     "./hostRequest": "./src/hostRequest.ts",
+    "./silentAnswer": "./src/silentAnswer.ts",
     "./turnFoldReplies": "./src/turnFoldReplies.ts"
   },
   "dependencies": {

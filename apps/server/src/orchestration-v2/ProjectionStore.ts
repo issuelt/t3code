@@ -1,3 +1,4 @@
+import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
   type PlanId,
@@ -2826,9 +2827,24 @@ function isBackgroundWakeRunForShell(
   );
 }
 
+/** Whether the run's last assistant message holds only HTML comments. */
+function endedSilently(
+  run: OrchestrationV2ThreadProjection["runs"][number],
+  projection: Pick<OrchestrationV2ThreadProjection, "messages">,
+) {
+  const last = projection.messages
+    .filter((message) => message.role === "assistant" && message.runId === run.id)
+    .toSorted(
+      (left, right) =>
+        DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt) ||
+        (left.id < right.id ? 1 : left.id > right.id ? -1 : 0),
+    )[0];
+  return last !== undefined && last.attachments.length === 0 && isSilentAnswer(last.text);
+}
+
 /**
- * A scheduled task run that completed and said nothing: no text, attachment, steer, output,
- * sent message or rendered page.
+ * A run that completed with nothing to say: its last answer was silent, or it is a scheduled task
+ * run without text, attachment or steer. Output, a sent message or a rendered page is a reply.
  */
 function isQuietRunForShell(
   run: OrchestrationV2ThreadProjection["runs"][number],
@@ -2837,15 +2853,16 @@ function isQuietRunForShell(
   return (
     run.status === "completed" &&
     run.output === undefined &&
-    projection.messages.some(
-      (message) => message.id === run.userMessageId && message.scheduledTaskId !== undefined,
-    ) &&
-    !projection.messages.some(
-      (message) =>
-        message.runId === run.id &&
-        message.id !== run.userMessageId &&
-        (message.text.trim() !== "" || message.attachments.length > 0),
-    ) &&
+    (endedSilently(run, projection) ||
+      (projection.messages.some(
+        (message) => message.id === run.userMessageId && message.scheduledTaskId !== undefined,
+      ) &&
+        !projection.messages.some(
+          (message) =>
+            message.runId === run.id &&
+            message.id !== run.userMessageId &&
+            (message.text.trim() !== "" || message.attachments.length > 0),
+        ))) &&
     !projection.turnItems.some(
       (item) =>
         item.runId === run.id &&
@@ -2863,7 +2880,14 @@ function isToolReply(item: { readonly toolName: string | null; readonly output?:
 
 const decodeQuietRunTools = Schema.decodeEffect(
   Schema.fromJsonString(
-    Schema.Array(Schema.Struct({ toolName: Schema.NullOr(Schema.String), output: Schema.Unknown })),
+    Schema.Array(
+      Schema.Struct({
+        toolName: Schema.NullOr(Schema.String),
+        output: Schema.Unknown,
+        /** The run's last answer, when it starts like a comment. */
+        answer: Schema.optional(Schema.String),
+      }),
+    ),
   ),
 );
 
@@ -2874,7 +2898,13 @@ const quietRunFromToolsJson = (json: string | null) =>
     : json === "[]"
       ? Effect.succeed(true)
       : decodeQuietRunTools(json).pipe(
-          Effect.map((tools) => !tools.some(isToolReply)),
+          Effect.map(
+            (tools) =>
+              !tools.some(
+                (tool) =>
+                  isToolReply(tool) || (tool.answer !== undefined && !isSilentAnswer(tool.answer)),
+              ),
+          ),
           Effect.orElseSucceed(() => false),
         );
 
@@ -13114,32 +13144,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       )`;
     };
 
-    // Mirrors isQuietRunForShell up to the tool check, which quietRunFromToolsJson finishes.
-    // NULL when the run is not a quiet candidate, else a JSON array of its possible tool replies.
-    // A sent message or rendered page always sets inline_work_output, and the markers keep
-    // ordinary tool bodies off this path.
-    const quietShellRunTools = (alias: string) => {
+    // Mirrors isQuietRunForShell; quietRunFromToolsJson finishes the tool and answer checks. NULL
+    // when the run is not a candidate. The markers keep ordinary tool bodies off this path. Settling
+    // passes `scheduledOnly`: a quiet check settles its thread at once, and a thread someone works
+    // in must not settle because its last answer was silent.
+    const quietShellRunTools = (alias: string, scheduledOnly = false) => {
       const run = sql.literal(alias);
-      return sql`CASE
-        WHEN NOT (
-          ${run}.status = 'completed'
-          AND json_extract(${run}.payload_json, '$.output') IS NULL
-          AND EXISTS (
-            SELECT 1 FROM orchestration_v2_projection_messages prompt
-            WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
-              AND json_extract(prompt.payload_json, '$.scheduledTaskId') IS NOT NULL
+      const scheduled = sql`EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_messages prompt
+        WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
+          AND json_extract(prompt.payload_json, '$.scheduledTaskId') IS NOT NULL
+      )`;
+      // Picks the message by its columns first, so only one payload is parsed. Timestamps have one
+      // width, so max() finds the newest without a sort.
+      const silentCandidate = sql`(
+        SELECT ${trimmedMessageText("answer")}
+        FROM orchestration_v2_projection_messages answer
+        WHERE answer.run_id = ${run}.run_id AND answer.role = 'assistant'
+          AND answer.created_at || answer.message_id = (
+            SELECT max(last.created_at || last.message_id)
+            FROM orchestration_v2_projection_messages last
+            WHERE last.run_id = ${run}.run_id AND last.role = 'assistant'
           )
-        ) THEN NULL
-        WHEN EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_messages said
-          WHERE said.run_id = ${run}.run_id
-            AND said.message_id <> json_extract(${run}.payload_json, '$.userMessageId')
-            AND (
-              ${trimmedMessageText("said")} <> ''
-              OR coalesce(json_array_length(said.payload_json, '$.attachments'), 0) > 0
-            )
-        ) THEN NULL
-        ELSE (
+          AND coalesce(json_array_length(answer.payload_json, '$.attachments'), 0) = 0
+          AND ${trimmedMessageText("answer")} LIKE '<!--%'
+      )`;
+      const tools = sql`(
           SELECT json_group_array(json_object(
             'toolName', json_extract(shown.payload_json, '$.toolName'),
             'output', json(shown.payload_json -> '$.output')
@@ -13150,7 +13180,29 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND shown.type = 'dynamic_tool'
             AND shown.status = 'completed'
             AND (shown.payload_json LIKE '%sentMessage%' OR shown.payload_json LIKE '%htmlRender%')
+        )`;
+      return sql`CASE
+        WHEN NOT (
+          ${run}.status = 'completed'
+          AND json_extract(${run}.payload_json, '$.output') IS NULL
+          ${scheduledOnly ? sql`AND ${scheduled}` : sql``}
+        ) THEN NULL
+        WHEN ${silentCandidate} IS NOT NULL THEN json_insert(
+          ${tools},
+          '$[#]',
+          json_object('toolName', NULL, 'output', NULL, 'answer', ${silentCandidate})
         )
+        ${scheduledOnly ? sql`` : sql`WHEN NOT ${scheduled} THEN NULL`}
+        WHEN EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_messages said
+          WHERE said.run_id = ${run}.run_id
+            AND said.message_id <> json_extract(${run}.payload_json, '$.userMessageId')
+            AND (
+              ${trimmedMessageText("said")} <> ''
+              OR coalesce(json_array_length(said.payload_json, '$.attachments'), 0) > 0
+            )
+        ) THEN NULL
+        ELSE ${tools}
       END`;
     };
 
@@ -13717,7 +13769,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               r.requested_at AS latest_run_requested_at,
               json_extract(r.payload_json, '$.startedAt') AS latest_run_started_at,
               r.completed_at AS latest_run_completed_at,
-              ${quietShellRunTools("r")} AS latest_run_quiet_tools_json,
+              ${quietShellRunTools("r", true)} AS latest_run_quiet_tools_json,
               (
                 SELECT message.updated_at
                 FROM orchestration_v2_projection_messages message

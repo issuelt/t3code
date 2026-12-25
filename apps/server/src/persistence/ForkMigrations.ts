@@ -14,6 +14,7 @@ import ForkMigration0007 from "./ForkMigrations/007_HomeDelivery.ts";
 import ForkMigration0009 from "./ForkMigrations/009_HomeRemoteAncestry.ts";
 import ForkMigration0010 from "./ForkMigrations/010_HomeRefusedWaits.ts";
 import ForkMigration0011 from "./ForkMigrations/011_HomeResultReservations.ts";
+import ForkMigration0012 from "./ForkMigrations/012_CoordinationAwaited.ts";
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import AutoSettleDisabledAt from "./Migrations/054_ProjectionThreadsAutoSettleDisabledAt.ts";
 
@@ -34,6 +35,7 @@ const forkMigrationEntries = [
   [9, "HomeRemoteAncestry", ForkMigration0009],
   [10, "HomeRefusedWaits", ForkMigration0010],
   [11, "HomeResultReservations", ForkMigration0011],
+  [12, "CoordinationAwaited", ForkMigration0012],
 ] as const;
 
 const FORK_MIGRATIONS_TABLE = "fork_sql_migrations";

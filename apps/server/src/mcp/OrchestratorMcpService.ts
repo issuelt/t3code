@@ -346,6 +346,7 @@ export function threadManagementFailure(error: unknown): OrchestratorMcpFailure 
       return failure("invalid_request", error.message);
     case "ThreadManagementThreadNotInterruptibleError":
       return failure("thread_not_interruptible", error.message);
+    case "ThreadManagementHomeReplyError":
     case "ThreadManagementProjectionLoadError":
     case "ThreadManagementProjectThreadsListError":
     case "ThreadManagementDurableRunProjectionError":
@@ -1350,6 +1351,9 @@ function detailActiveRunId(
       .toSorted((left, right) => right.ordinal - left.ordinal)[0]?.id ?? null
   );
 }
+
+export const reusedRequestIdMessage = (clientRequestId: string | undefined) =>
+  `clientRequestId ${clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`;
 
 /**
  * Whether a send under a reused request ID names a different message than the first one did. The
@@ -4758,11 +4762,15 @@ const make = Effect.gen(function* () {
             {
               threadId: input.threadId,
               requestMessageId: input.replyToMessageId,
+              replyMessageId: messageId,
               text: input.message,
+              ...(input.homeSignal === undefined ? { routine: true } : {}),
             },
             { environmentId: scope.environmentId, threadId: parent.thread.id },
           )
           .pipe(Effect.mapError(threadManagementFailure));
+        if (reusedRequestIdConflicts(result, result.message.id, input.message))
+          return yield* failure("invalid_request", reusedRequestIdMessage(input.clientRequestId));
         if (result.delivery === "recorded")
           return {
             threadId: input.threadId,
@@ -4835,10 +4843,7 @@ const make = Effect.gen(function* () {
           ),
         );
       if (reusedRequestIdConflicts(result, messageId, input.message)) {
-        return yield* failure(
-          "invalid_request",
-          `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
-        );
+        return yield* failure("invalid_request", reusedRequestIdMessage(input.clientRequestId));
       }
       if (result.delivery === "recorded")
         return { threadId: result.message.threadId, messageId, delivery: result.delivery };

@@ -1,4 +1,6 @@
 import createActivity from "./ForkMigrations/006_HomeActivity.ts";
+import addAwaited from "./ForkMigrations/012_CoordinationAwaited.ts";
+import createRequests from "./ForkMigrations/003_CoordinationRequests.ts";
 import createDelivery from "./ForkMigrations/007_HomeDelivery.ts";
 import upgradeActivity from "./ForkMigrations/008_HomeActivityIdentity.ts";
 import { assert, describe, it } from "@effect/vitest";
@@ -51,6 +53,7 @@ const expectUpstreamHistoryAndTaskGraphs = Effect.gen(function* () {
       "HomeRemoteAncestry",
       "HomeRefusedWaits",
       "HomeResultReservations",
+      "CoordinationAwaited",
     ],
   );
   const tables = yield* sql`SELECT name FROM sqlite_master WHERE name = 'task_graphs'`;
@@ -198,4 +201,25 @@ it.effect(
         { sequence: 3, command_id: "home-report:one", item: "approval:b" },
       ]);
     }).pipe(Effect.provide(memory)),
+);
+
+it.effect("requests sent before the upgrade count as awaited, later ones do not", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const insert = (id: string) =>
+      sql`INSERT INTO coordination_requests(request_message_id,requester_thread_id,responder_environment_id,responder_thread_id,owner)
+        VALUES (${id},'home:h','hub','chief','job')`;
+    yield* createRequests;
+    yield* insert("before");
+    yield* addAwaited;
+    yield* insert("after");
+    yield* addAwaited;
+    assert.deepStrictEqual(
+      yield* sql`SELECT request_message_id AS id, awaited FROM coordination_requests ORDER BY rowid`,
+      [
+        { id: "before", awaited: 1 },
+        { id: "after", awaited: 0 },
+      ],
+    );
+  }).pipe(Effect.provide(memory)),
 );

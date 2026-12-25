@@ -41,6 +41,7 @@ import {
   providerCapabilities,
   readThreadPage,
   reusedRequestIdConflicts,
+  reusedRequestIdMessage,
   threadListRowsWithinBudget,
   threadManagementFailure,
   threadSettlement,
@@ -504,11 +505,15 @@ const make = Effect.gen(function* () {
             {
               threadId: input.threadId,
               requestMessageId: input.replyToMessageId,
+              replyMessageId: MessageId.make(yield* commandId(actor, "send", input)),
               text: input.message,
+              ...(input.homeSignal === undefined ? { routine: true } : {}),
             },
             actor,
           )
           .pipe(Effect.mapError(commandFailure));
+        if (reusedRequestIdConflicts(result, result.message.id, input.message))
+          return yield* failure("invalid_request", reusedRequestIdMessage(input.clientRequestId));
         if (result.delivery === "recorded")
           return {
             threadId: input.threadId,
@@ -541,6 +546,7 @@ const make = Effect.gen(function* () {
             requesterThreadId: requester.threadId,
             responder: { environmentId, threadId: input.threadId },
             requestMessageId: messageId,
+            ...(input.outputSchema === undefined ? {} : { awaited: true }),
           })
           .pipe(Effect.mapError(commandFailure));
       }
@@ -565,15 +571,13 @@ const make = Effect.gen(function* () {
           text: input.message,
           attachments: [],
           mode: input.mode ?? (requester === undefined ? "auto" : "queue"),
+          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
           createdBy: "agent",
           creationSource: "mcp",
         })
         .pipe(Effect.mapError(commandFailure));
       if (reusedRequestIdConflicts(result, messageId, input.message)) {
-        return yield* failure(
-          "invalid_request",
-          `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
-        );
+        return yield* failure("invalid_request", reusedRequestIdMessage(input.clientRequestId));
       }
       if (result.delivery === "recorded")
         return { threadId: result.message.threadId, messageId, delivery: result.delivery };

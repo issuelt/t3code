@@ -8,7 +8,6 @@ import {
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
   type OrchestratorMcpEnvironmentLinksResult,
-  HomeSignal,
 } from "@t3tools/contracts/orchestratorMcp";
 import type { PeerLinkError } from "@t3tools/contracts/peerLink";
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -36,7 +35,6 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { isHomeThreadId } from "@t3tools/contracts/home";
-import { userParticipated } from "../home/homeWatch.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 type Scope = McpInvocationContext.McpInvocationScope;
@@ -93,7 +91,6 @@ export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
     "Linked environments is turned off on this machine by its organization's policy, so no tool can act on another machine. Leave out environmentId to work here.",
 });
 
-const isSignal = Schema.is(HomeSignal);
 const isRuntimeMode = Schema.is(RuntimeMode);
 
 const linkStorageFailure = (error: PeerLinkError) =>
@@ -201,16 +198,6 @@ const make = Effect.gen(function* () {
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
     const { environmentId: _target, ...args } = encoded;
     yield* assertWithinLinkAccess(environmentId, args.runtimeMode);
-    if (
-      toolName === "t3_thread_send" &&
-      caller &&
-      isSignal(args.homeSignal) &&
-      args.homeSignal.kind === "result"
-    ) {
-      const shell = yield* threads.getThreadShell(caller.id).pipe(Effect.mapError(unavailable));
-      if (!shell || shell.latestRunId !== args.homeSignal.runId || userParticipated(shell))
-        delete args.homeSignal;
-    }
     // A pending upload lives here, so it cannot go with the call.
     if (Array.isArray(args.attachments) && args.attachments.length > 0) {
       return yield* new OrchestratorMcpFailure({

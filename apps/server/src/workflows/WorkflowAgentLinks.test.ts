@@ -331,6 +331,7 @@ it.effect("waits in pieces, rides out a dropped route, and returns the output an
               textTruncated: true,
               nextTextOffset: 6,
             }),
+            assistant(2, "turn-1", "<!-- quiet -->"),
           ],
           nextPosition: null,
         }),

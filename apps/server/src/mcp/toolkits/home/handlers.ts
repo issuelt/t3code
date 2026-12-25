@@ -4,6 +4,7 @@ import * as Option from "effect/Option";
 
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as HomeService from "../../../home/HomeService.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { callerIsHome, readHomeChangeCaller } from "../../homeRouting.ts";
@@ -87,6 +88,12 @@ export const layer = McpToolAccess.toLayer(HomeToolkit, {
           }
         })
         .pipe(Effect.mapError(unavailable));
+      if (input.action === "watch") {
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        yield* threads
+          .releaseSavedReplies(homeThreadId, { environmentId, threadId: threadId! })
+          .pipe(Effect.mapError(unavailable));
+      }
       return { watchAll: next.watchAll, watches: next.watches };
     }),
   ),

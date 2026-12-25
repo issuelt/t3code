@@ -25,6 +25,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -313,6 +314,24 @@ export function delegatedTaskReportRuns(
 }
 
 /**
+ * Whether the last thing the run said is silent, as `<!-- quiet -->` is. What it said on the way
+ * is then narration, which must not stand in for an earlier run's report.
+ */
+export function endsSilently(
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+  runId: OrchestrationV2Run["id"],
+): boolean {
+  const last = turnItems
+    .flatMap((item) =>
+      item.runId === runId && item.type === "assistant_message" && item.text.trim() !== ""
+        ? [item]
+        : [],
+    )
+    .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+  return last !== undefined && isSilentAnswer(last.text);
+}
+
+/**
  * `runs` scopes where a run that completed without saying anything finds its report, see
  * `delegatedTaskReportRuns`. The projection must hold the assistant records of every run given.
  */
@@ -325,19 +344,23 @@ export function subagentResultForRun(
   const result = resultOfRun(projection, run);
   if (
     run.status !== "completed" ||
-    result.messageId !== null ||
-    result.turnItemId !== null ||
+    ((result.messageId !== null || result.turnItemId !== null) &&
+      !endsSilently(projection.turnItems, run.id)) ||
     subagentStopNotice(projection, run) !== undefined
   )
     return result;
+  let narrated: typeof result | undefined;
   for (const earlier of delegatedTaskReportRuns(
     { runs: projection.runs ?? [], messages: projection.messages },
     run,
   )) {
     const report = resultOfRun(projection, earlier);
-    if (report.messageId !== null || report.turnItemId !== null) return report;
+    if (report.messageId === null && report.turnItemId === null) continue;
+    if (!endsSilently(projection.turnItems, earlier.id)) return report;
+    // It may have written its report before it ended silently.
+    narrated ??= report;
   }
-  return result;
+  return narrated ?? result;
 }
 
 function resultOfRun(
@@ -356,14 +379,16 @@ function resultOfRun(
         ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
           candidate.runId === run.id &&
           candidate.type === "assistant_message" &&
-          candidate.text.trim().length > 0,
+          candidate.text.trim().length > 0 &&
+          !isSilentAnswer(candidate.text),
       )
       .toSorted((left, right) => right.ordinal - left.ordinal)[0] ?? null;
   const messages = projection.messages.filter(
     (candidate) =>
       candidate.runId === run.id &&
       candidate.role === "assistant" &&
-      candidate.text.trim().length > 0,
+      candidate.text.trim().length > 0 &&
+      !isSilentAnswer(candidate.text),
   );
   // Prefer turn item order; providers can finalize messages with identical timestamps.
   const message =

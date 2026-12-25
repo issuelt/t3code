@@ -113,6 +113,7 @@ const setup = (
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
   const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
   const sent: Array<ThreadManagement.ThreadManagementSendInput> = [];
+  const registered: Array<unknown> = [];
   const cloned: Array<FleetInput<"projects.clone">> = [];
   const updated: Array<Parameters<Project.ProjectService["Service"]["update"]>[0]> = [];
   const searched: Array<FleetInput<"threads.search">> = [];
@@ -193,7 +194,7 @@ const setup = (
         Layer.mock(ProviderRegistry.ProviderRegistry)({}),
         Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
         Layer.mock(ThreadManagement.ThreadManagementService)({
-          registerCoordinationRequest: () => Effect.void,
+          registerCoordinationRequest: (input) => Effect.sync(() => void registered.push(input)),
           deliverCoordinationResult: (input, actor) => {
             sent.push({
               threadId: input.threadId,
@@ -205,6 +206,7 @@ const setup = (
               message: { id: MessageId.make("reply") },
               run: { id: RunId.make("reply-run"), status: "queued" },
               delivery: "queued",
+              requestText: input.text === "Which B?" ? "Which A?" : null,
             } as ThreadManagement.ThreadManagementSendResult);
           },
           getThreadShell: (id) => Effect.succeed(shell(id, "a", 1)),
@@ -258,7 +260,7 @@ const setup = (
       ),
     ),
   );
-  return { layer, dispatched, launched, sent, cloned, searched, updated };
+  return { layer, dispatched, launched, sent, registered, cloned, searched, updated };
 };
 
 it.effect("lists threads from every project, newest first, with snooze state", () => {
@@ -887,6 +889,46 @@ it("keeps a genuine user turn reportable when coordination input is steered into
   ).toBe(true);
   expect(isCoordinationRun([request, { role: "user" }])).toBe(false);
   expect(isCoordinationRun([])).toBe(false);
+});
+
+it.effect("a direct reply that reuses an id for other words says it was not sent", () => {
+  const { layer } = setup();
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const refused = yield* fleet
+      .execute({
+        actor,
+        request: {
+          op: "threads.send",
+          input: {
+            threadId,
+            message: "Which B?",
+            clientRequestId: "same",
+            replyToMessageId: MessageId.make("incoming-request"),
+          },
+        },
+      })
+      .pipe(Effect.asVoid, Effect.flip);
+    expect(refused).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("was already used for a different message"),
+    });
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("a send from Home asks the thread for the output it names", () => {
+  const { layer, sent, registered } = setup();
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const outputSchema = { type: "object", properties: { version: { type: "string" } } };
+    yield* fleet.execute({
+      actor: { ...actor, environmentId: EnvironmentId.make("studio") },
+      request: { op: "threads.send", input: { threadId, message: "Which pin?", outputSchema } },
+    });
+    expect(sent[0]).toMatchObject({ text: "Which pin?", outputSchema });
+    // Home waits for that output, so its answer wakes Home.
+    expect(registered).toMatchObject([{ awaited: true }]);
+  }).pipe(Effect.provide(layer));
 });
 
 it.effect("sends a correlated manual answer without creating another request", () => {

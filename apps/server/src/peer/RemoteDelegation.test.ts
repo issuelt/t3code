@@ -1666,6 +1666,40 @@ it.effect("a task whose thread there waits on its own task ends with the answer 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect.each([
+  { runless: false, older: "Report", result: "Report" },
+  { runless: true, older: "Report", result: "Report" },
+  // Without a run id, an older run's words are not this task's answer.
+  {
+    runless: true,
+    older: null,
+    result: "The thread in the linked environment has no run to follow.",
+  },
+])("a silent last answer there leaves its own run's words, runless $runless: $older", (test) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      const said = (id: string, runId: RunId, text: string): TimelineEntry => ({
+        id: TurnItemId.make(id),
+        runId,
+        text,
+        type: "assistant_message",
+      });
+      yield* Ref.set(thread.timeline, [
+        said("prompt", boxLaterRunId, "The launch message's place"),
+        said("other", boxLaterRunId, "Another run's words"),
+        ...(test.older === null ? [] : [said("report", boxRunId, test.older)]),
+        said("quiet", boxRunId, "<!-- quiet -->"),
+      ]);
+      yield* Ref.set(thread.runless, test.runless);
+      const { taskId } = yield* delegateToBox(a);
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      expect((yield* taskResult(a, taskId))?.result).toBe(test.result);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("the same key from another provider session is another task", () =>
   Effect.scoped(
     Effect.gen(function* () {

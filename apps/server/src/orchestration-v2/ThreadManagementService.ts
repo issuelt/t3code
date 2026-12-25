@@ -56,6 +56,7 @@ import type {
 import {
   delegatedTaskProgress,
   delegatedTaskReportRuns,
+  endsSilently,
 } from "@t3tools/provider-core/server/subagentProjection";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -101,21 +102,11 @@ import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 import { routineSpan } from "@t3tools/shared/observability";
-import {
-  claimFailure,
-  claimDelivery,
-  claimResult,
-  encodeActivity,
-  holdRemoteReply,
-  outcomeKey,
-  resultCommandId,
-} from "../home/homeDelivery.ts";
-import { userParticipated } from "../home/homeWatch.ts";
+import { claimDelivery, encodeActivity, runEndKey, resultCommandId } from "../home/homeDelivery.ts";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { isHomeThreadId, type FleetActor } from "@t3tools/contracts/home";
 import type { HomeSignal } from "@t3tools/contracts/orchestratorMcp";
-import { isCoordinationRun, restartChain } from "./CoordinationDelivery.ts";
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { asksQuestion, isCoordinationRun, restartChain } from "./CoordinationDelivery.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 
 export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
@@ -222,12 +213,22 @@ export interface ThreadManagementSendInput {
 /** A responder's answer to a coordination request, delivered into the requester's thread. */
 export interface CoordinationResultInput {
   readonly ancestorRunIds?: ReadonlyArray<RunId>;
-  /** All requests from this Home answered together by the failed run chain. */
+  /** Every request from this Home that the run chain took in. */
   readonly requestMessageIds?: ReadonlyArray<MessageId>;
   readonly threadId: ThreadId;
   readonly requestMessageId: MessageId;
   readonly sourceRunId?: RunId | undefined;
   readonly failed?: boolean;
+  /**
+   * The run completed, or the responder answered without a `homeSignal`. Home saves such a reply
+   * in Activity instead of waking, unless it asks something, or Home waits for this answer or
+   * explicitly watches the thread.
+   */
+  readonly routine?: boolean;
+  /** The responder waits on a question or approval, or its answer could not be read whole. */
+  readonly asks?: boolean;
+  /** Names a direct reply, so each one is delivered once. */
+  readonly replyMessageId?: MessageId;
   readonly text: string;
 }
 
@@ -491,7 +492,17 @@ export class ThreadManagementCoordinationError extends Schema.TaggedError<Thread
   },
 ) {}
 
+export class ThreadManagementHomeReplyError extends Schema.TaggedError<ThreadManagementHomeReplyError>()(
+  "ThreadManagementHomeReplyError",
+  { threadId: ThreadId, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Home's saved replies for thread ${this.threadId} could not be read or updated.`;
+  }
+}
+
 export const ThreadManagementError = Schema.Union([
+  ThreadManagementHomeReplyError,
   ThreadManagementCoordinationError,
   ThreadManagementThreadNotFoundError,
   ThreadManagementRunNotFoundError,
@@ -607,13 +618,33 @@ export interface ThreadManagementServiceShape {
     readonly requesterThreadId: ThreadId;
     readonly responder: FleetActor;
     readonly requestMessageId: MessageId;
+    /** The requester needs the answer, so even a routine one wakes Home. */
+    readonly awaited?: boolean;
   }) => Effect.Effect<void, ThreadManagementFailure>;
+  /** Home waits for this thread's answers: its unanswered requests there now wake Home. */
+  readonly awaitCoordinationResults: (
+    homeThreadId: ThreadId,
+    responder: FleetActor,
+  ) => Effect.Effect<void, ThreadManagementFailure>;
+  /**
+   * Wakes Home with routine replies already saved for requests its current run sent. A watch
+   * added right after a send can otherwise miss a thread that answered first.
+   */
+  readonly releaseSavedReplies: (
+    homeThreadId: ThreadId,
+    responder: FleetActor,
+  ) => Effect.Effect<void, ThreadManagementFailure>;
   readonly deliverCoordinationResult: (
     input: CoordinationResultInput,
     actor: FleetActor,
   ) => Effect.Effect<
     | ThreadManagementSendResult
-    | { readonly delivery: "recorded"; readonly message: { readonly id: MessageId } },
+    | {
+        readonly delivery: "recorded";
+        readonly message: { readonly id: MessageId };
+        /** Set when another text is already saved under this reply's id. */
+        readonly requestText?: string;
+      },
     ThreadManagementFailure
   >;
   /** Whether every input of the run, across restart continuations, is coordination. */
@@ -1269,19 +1300,7 @@ const make = Effect.gen(function* () {
     };
   });
 
-  // Before a linked wait returns, two different request IDs can still belong to one run.
-  const homeReplies = yield* KeyedLock.make<string>();
-  const replyKey = (home: ThreadId, source: { environmentId: string; threadId: string }) =>
-    encodeActivity([home, source.environmentId, source.threadId]);
-  const sendToThread: ThreadManagementServiceShape["sendToThread"] = (input) => {
-    const send = sendMessage(input);
-    return isHomeThreadId(input.threadId) &&
-      input.homeSignal?.kind === "result" &&
-      input.linkedSender
-      ? homeReplies.withLock(replyKey(input.threadId, input.linkedSender), send)
-      : send;
-  };
-  const sendMessage: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
+  const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
     "ThreadManagementService.sendToThread",
   )(function* (input) {
     if (
@@ -1310,25 +1329,6 @@ const make = Effect.gen(function* () {
         : null;
     const source =
       signal && sender ? { threadId: sender, environmentId: signal.environmentId } : undefined;
-    const deliver =
-      signal &&
-      source &&
-      (signal.kind !== "result" ||
-        input.linkedSender !== undefined ||
-        (shell?.latestRunId === signal.runId && !userParticipated(shell)));
-    const key =
-      signal && source
-        ? signal.kind === "result"
-          ? outcomeKey(input.threadId, source, signal.runId)
-          : encodeActivity([
-              input.threadId,
-              source.environmentId,
-              source.threadId,
-              signal.kind,
-              signal.runId,
-              input.messageId,
-            ])
-        : undefined;
     if (input.outputSchema !== undefined)
       return yield* new ThreadManagementRunOutputRejectedError({
         threadId: input.threadId,
@@ -1361,43 +1361,28 @@ const make = Effect.gen(function* () {
           const [receipt] = yield* sql<{
             command_id: string;
           }>`SELECT command_id FROM home_delivery_keys WHERE id=${receiptKey}`;
-          if (receipt) {
-            requestText = yield* storedRequestText;
-            return receipt.command_id === input.commandId ? "replay" : "recorded";
-          }
           const [existing] = yield* sql<{
             command_id: string | null;
           }>`SELECT command_id FROM home_activity WHERE id=${activityId} AND home_thread_id=${input.threadId}`;
-          if (existing !== undefined) requestText = yield* storedRequestText;
-          let command = existing?.command_id ?? null;
-          let replay = existing !== undefined;
-          const held =
-            !existing &&
-            signal?.kind === "result" &&
-            input.linkedSender &&
-            source &&
-            (yield* holdRemoteReply(
-              sql,
-              input.threadId,
-              source,
-              { runId: signal.runId },
-              input.text,
-            ));
-          if (!existing && deliver && key && !held) {
-            const receipt =
-              signal?.kind === "result" && source && input.linkedSender
-                ? yield* claimResult(sql, input.threadId, source, signal.runId, input.commandId)
-                : yield* claimDelivery(sql, key, input.commandId);
-            if (receipt.command === input.commandId) {
-              command = input.commandId;
-              replay = !receipt.claimed;
-            }
-          }
+          const seen = receipt !== undefined || existing !== undefined;
+          if (seen) requestText = yield* storedRequestText;
+          const stored = receipt?.command_id || existing?.command_id || null;
+          // Every signal is news of its own, also when its text was saved silently before. Only a
+          // retry of a delivered one adds nothing.
+          const news =
+            signal !== undefined &&
+            source !== undefined &&
+            stored === null &&
+            (requestText === null || requestText === input.text);
+          const command = news ? input.commandId : stored;
           // A cleared or expired item must never be rebuilt from a retry's body.
-          yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${receiptKey},${command ?? ""})`;
-          if (replay) return command === input.commandId ? "replay" : "recorded";
+          yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${receiptKey},${command ?? ""})
+            ON CONFLICT(id) DO UPDATE SET command_id=excluded.command_id`;
+          if (seen && !news) return command === input.commandId ? "replay" : "recorded";
           yield* sql`INSERT INTO home_activity (id,home_thread_id,kind,payload_json,command_id)
-        VALUES (${activityId},${input.threadId},${signal?.kind ?? "send"},${payload},${command})`;
+        VALUES (${activityId},${input.threadId},${signal?.kind ?? "send"},${payload},${command})
+        ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, payload_json=excluded.payload_json,
+          command_id=excluded.command_id`;
           if (!command) return "recorded";
           yield* sql`INSERT INTO home_pending(command_id,home_thread_id,text) VALUES (${command},${input.threadId},${text})`;
           return "new";
@@ -1462,9 +1447,10 @@ const make = Effect.gen(function* () {
         });
       }
       yield* sql`INSERT INTO coordination_requests
-      (request_message_id, requester_thread_id, responder_environment_id, responder_thread_id, origin_run_id, owner)
+      (request_message_id, requester_thread_id, responder_environment_id, responder_thread_id, origin_run_id, owner, awaited)
       VALUES (${input.requestMessageId}, ${input.requesterThreadId}, ${input.responder.environmentId},
-        ${input.responder.threadId}, ${runId}, ${isCoordinationRun(messages) ? "coordination" : "job"})
+        ${input.responder.threadId}, ${runId}, ${isCoordinationRun(messages) ? "coordination" : "job"},
+        ${input.awaited ? 1 : 0})
       ON CONFLICT(request_message_id) DO NOTHING`.pipe(
         Effect.mapError(
           (cause) =>
@@ -1477,6 +1463,84 @@ const make = Effect.gen(function* () {
         ),
       );
     });
+
+  const awaitCoordinationResults: ThreadManagementServiceShape["awaitCoordinationResults"] =
+    Effect.fn("ThreadManagementService.awaitCoordinationResults")(function* (home, responder) {
+      if (sql === undefined) return;
+      yield* sql`UPDATE coordination_requests SET awaited=1
+        WHERE requester_thread_id=${home} AND responder_environment_id=${responder.environmentId}
+          AND responder_thread_id=${responder.threadId}`.pipe(
+        Effect.mapError((cause) => new ThreadManagementHomeReplyError({ threadId: home, cause })),
+      );
+    });
+
+  const explicitlyWatched = (responder: FleetActor) =>
+    serverSettings.getSettings.pipe(
+      Effect.map(({ home }) =>
+        home.watches.some(
+          (watch) =>
+            watch.reason === "requested" &&
+            watch.environmentId === responder.environmentId &&
+            watch.threadId === responder.threadId,
+        ),
+      ),
+      // Unreadable settings must not hide a reply Home may be waiting for.
+      Effect.orElseSucceed(() => true),
+    );
+
+  /** A turn can end with a question or approval still open. A linked thread has no shell here. */
+  const hasOpenRequest = Effect.fn("ThreadManagementService.hasOpenRequest")(function* (
+    threadId: ThreadId,
+  ) {
+    const shell = yield* orchestrator.getThreadShell(threadId);
+    return (
+      shell !== null &&
+      ((shell.pendingRuntimeRequest !== null &&
+        shell.pendingRuntimeRequest.kind !== "auth_refresh") ||
+        (shell.pendingBackgroundTasks ?? []).some((task) => task.needsUserAction === true))
+    );
+  });
+
+  const savedReplyId = (command: CommandId) => `reply:${command}`;
+
+  /**
+   * Saves a routine reply where Home's ordinary sends go. False when Home must hear it instead.
+   */
+  const saveRoutineReply = Effect.fn("ThreadManagementService.saveRoutineReply")(function* (
+    store: SqlClient.SqlClient,
+    input: CoordinationResultInput,
+    actor: FleetActor,
+    command: CommandId,
+  ) {
+    const id = savedReplyId(command);
+    const requests = [input.requestMessageId, ...(input.requestMessageIds ?? [])];
+    const saved = yield* store.withTransaction(
+      Effect.gen(function* () {
+        const delivered = yield* store`SELECT 1 FROM home_delivery_keys
+          WHERE id=${"activity:" + command}`;
+        if (delivered.length > 0) return false;
+        const awaited = yield* store`SELECT 1 FROM coordination_requests
+          WHERE awaited=1 AND ${store.in("request_message_id", requests)}`;
+        if (awaited.length > 0) return false;
+        // The receipt outlives cleared activity, so a retry cannot restore the item.
+        const receipt = yield* store`INSERT INTO home_delivery_keys(id,command_id)
+          VALUES (${encodeActivity(["activity", input.threadId, id])},'')
+          ON CONFLICT DO NOTHING RETURNING id`;
+        if (receipt.length > 0)
+          yield* store`INSERT INTO home_activity(id,home_thread_id,kind,payload_json)
+            VALUES (${id},${input.threadId},'send',${encodeActivity({
+              ...actor,
+              runId: input.sourceRunId,
+              requestMessageId: input.requestMessageId,
+              replyMessageId: input.replyMessageId,
+              text: input.text,
+            })})`;
+        return true;
+      }),
+    );
+    // Read after the save: a watch added meanwhile either shows here or releases the saved reply.
+    return saved && !(yield* explicitlyWatched(actor));
+  });
 
   const isCoordinationRunInChain = Effect.fn("ThreadManagementService.isCoordinationRun")(
     function* (threadId: ThreadId, runId: RunId) {
@@ -1522,175 +1586,155 @@ const make = Effect.gen(function* () {
       if (original === undefined)
         return yield* new ThreadManagementCoordinationError({ ...input, reason: "unmatched" });
       const { thread } = yield* orchestrator.getThreadRecords(input.threadId, []);
-      const failed =
-        isHomeThreadId(input.threadId) && input.failed === true && input.sourceRunId !== undefined;
-      const ids =
-        failed && input.requestMessageIds
-          ? [...new Set([input.requestMessageId, ...input.requestMessageIds])]
-          : [input.requestMessageId];
-      const terminalKey = (id: MessageId) => encodeActivity(["failed-request", input.threadId, id]);
-      const deliver = Effect.gen(function* () {
-        const id = failed
-          ? CommandId.make(
-              `coordination-failure:${[input.threadId, actor.environmentId, actor.threadId, input.sourceRunId!].map(encodeURIComponent).join(":")}`,
-            )
-          : resultCommandId(actor, input.requestMessageId);
-        let body = input.text;
-        let responseRunId = input.sourceRunId;
-        let sourceRunId: string | undefined = input.sourceRunId;
-        if (isHomeThreadId(input.threadId) && sourceRunId === undefined) {
-          // Direct replies carry a request ID but no run ID.
-          const [failure] = yield* sql<{
-            command_id: string;
-          }>`SELECT command_id FROM home_delivery_keys WHERE id=${terminalKey(input.requestMessageId)}`.pipe(
-            Effect.mapError(
-              (cause) =>
-                new ThreadManagementCoordinationError({ ...input, reason: "storage", cause }),
-            ),
-          );
-          if (
-            !failure &&
-            (yield* holdRemoteReply(
-              sql,
-              input.threadId,
-              actor,
-              { requestMessageId: input.requestMessageId },
-              input.text,
-            ).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ThreadManagementCoordinationError({ ...input, reason: "storage", cause }),
-              ),
-            ))
-          )
-            return { delivery: "recorded" as const, message: { id: MessageId.make(id) } };
-          if (failure)
-            return {
-              delivery: "recorded" as const,
-              message: { id: MessageId.make(failure.command_id) },
-            };
-          const [tracked] = yield* sql<{ run_id: string }>`SELECT run_id FROM home_remote_requests
-            WHERE request_message_id=${input.requestMessageId} AND requester_thread_id=${input.threadId}
-              AND environment_id=${actor.environmentId} AND thread_id=${actor.threadId}`.pipe(
-            Effect.mapError(
-              (cause) =>
-                new ThreadManagementCoordinationError({ ...input, reason: "storage", cause }),
-            ),
-          );
-          sourceRunId = tracked?.run_id;
-        }
-        if (isHomeThreadId(input.threadId) && sourceRunId !== undefined) {
-          const runId = sourceRunId;
-          const claimed = yield* sql
-            .withTransaction(
-              Effect.gen(function* () {
-                // A failure supersedes an early answer, and closes the run to late success.
-                if (!failed) {
-                  const result = yield* claimResult(sql, input.threadId, actor, runId, id);
-                  if (result.command !== id) return result.command;
-                  if (
-                    !result.claimed &&
-                    (yield* sql`SELECT 1 FROM home_delivery_keys WHERE id=${"activity:" + id}`)
-                      .length
-                  )
-                    return id;
-                  // The key chooses the command. Keep its original input until indexing commits.
-                  yield* sql`INSERT OR IGNORE INTO home_result_reservations
-                    (command_id,request_message_id,source_run_id,text)
-                    VALUES (${id},${input.requestMessageId},${input.sourceRunId ?? null},${input.text})`;
-                  const [saved] = yield* sql<{ text: string; source_run_id: string | null }>`
-                    SELECT text,source_run_id FROM home_result_reservations WHERE command_id=${id}`;
-                  body = saved!.text;
-                  responseRunId =
-                    saved!.source_run_id === null ? undefined : RunId.make(saved!.source_run_id);
-                  return id;
-                }
-                const { command: failure } = yield* claimFailure(
+      const forHome = isHomeThreadId(input.threadId);
+      const runId = input.sourceRunId;
+      const failed = forHome && input.failed === true && runId !== undefined;
+      const storageError = (cause: unknown) =>
+        new ThreadManagementCoordinationError({ ...input, reason: "storage", cause });
+      // Home hears a signal, a direct reply and a run's end as separate messages, so each has its
+      // own id and none of them looks at the others.
+      const commandFor = (kind: string, ...parts: ReadonlyArray<string>) =>
+        CommandId.make(
+          `coordination-${kind}:${[input.threadId, actor.environmentId, actor.threadId, ...parts].map(encodeURIComponent).join(":")}`,
+        );
+      const id = !forHome
+        ? resultCommandId(actor, input.requestMessageId)
+        : runId === undefined
+          ? commandFor("reply", input.requestMessageId, input.replyMessageId ?? "")
+          : commandFor(failed ? "failure" : "end", runId);
+      if (forHome && runId === undefined) {
+        // A reused id with other words must not replace the reply saved under it.
+        const [saved] = yield* sql<{
+          text: string;
+        }>`SELECT json_extract(payload_json,'$.text') AS text
+          FROM home_activity WHERE id=${savedReplyId(id)}`.pipe(Effect.mapError(storageError));
+        if (saved !== undefined && saved.text !== input.text)
+          return {
+            delivery: "recorded" as const,
+            message: { id: MessageId.make(id) },
+            requestText: saved.text,
+          };
+      }
+      if (forHome && input.routine && !failed) {
+        const asks =
+          input.asks === true ||
+          asksQuestion(input.text) ||
+          (yield* hasOpenRequest(actor.threadId));
+        if (
+          !asks &&
+          (yield* saveRoutineReply(sql, input, actor, id).pipe(Effect.mapError(storageError)))
+        )
+          return { delivery: "recorded" as const, message: { id: MessageId.make(id) } };
+      }
+      if (failed) {
+        // The thread watch can report the same failure first.
+        const told = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const { command } = yield* claimDelivery(
+                sql,
+                runEndKey(input.threadId, actor, runId, true),
+                id,
+              );
+              for (const ancestor of input.ancestorRunIds ?? [])
+                yield* claimDelivery(
                   sql,
-                  input.threadId,
-                  actor,
-                  runId,
-                  id,
+                  runEndKey(input.threadId, actor, ancestor, true),
+                  command,
                 );
-                yield* sql`INSERT OR IGNORE INTO home_delivery_keys(id,command_id)
-                  SELECT value, ${failure} FROM json_each(${encodeActivity(ids.map(terminalKey))})`;
-                yield* sql`DELETE FROM home_result_reservations WHERE command_id IN
-                  (SELECT value FROM json_each(${encodeActivity(ids.map((requestId) => resultCommandId(actor, requestId)))}))`;
-                for (const ancestor of input.ancestorRunIds ?? []) {
-                  yield* claimDelivery(sql, outcomeKey(input.threadId, actor, ancestor), failure);
-                }
-                return failure;
-              }),
-            )
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ThreadManagementCoordinationError({ ...input, reason: "storage", cause }),
-              ),
-            );
-          if (claimed !== id)
-            return { delivery: "recorded" as const, message: { id: MessageId.make(claimed) } };
-        }
-        const result = yield* dispatchMessage({
-          projectId: thread.projectId,
-          commandId: id,
-          threadId: input.threadId,
-          messageId: MessageId.make(id),
-          senderThreadId: actor.threadId,
-          coordination: {
-            kind: "response",
-            requestMessageId: input.requestMessageId,
-            ...(responseRunId === undefined ? {} : { sourceRunId: responseRunId }),
-            ...(original.origin_run_id === null
-              ? {}
-              : { originRunId: RunId.make(original.origin_run_id) }),
-            owner: original.owner,
-          },
-          text: body,
-          attachments: [],
-          // Home answers the user's turn as results arrive; elsewhere a result waits its turn.
-          mode: isHomeThreadId(input.threadId) ? "auto" : "queue",
-          createdBy: "system",
-          creationSource: "server",
-        });
-        if (isHomeThreadId(input.threadId)) {
-          const payload = encodeActivity({
-            ...actor,
-            runId:
-              result.message.coordination?.kind === "response"
-                ? result.message.coordination.sourceRunId
-                : responseRunId,
-            text: result.message.text,
-            requestMessageId: input.requestMessageId,
-          });
-          // Keep a receipt after activity expires or is cleared, so redelivery cannot restore it.
-          yield* sql
-            .withTransaction(
-              Effect.gen(function* () {
-                const indexed =
-                  yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${"activity:" + id},${id}) ON CONFLICT DO NOTHING RETURNING id`;
-                if (indexed.length)
-                  yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json,command_id)
-            VALUES (${id},${input.threadId},${input.failed ? "failed" : "result"},${payload},${id})
-            ON CONFLICT(id) DO NOTHING`;
-                if (!failed && sourceRunId !== undefined)
-                  yield* sql`DELETE FROM home_result_reservations WHERE command_id=${id}`;
-              }),
-            )
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ThreadManagementCoordinationError({ ...input, reason: "storage", cause }),
-              ),
-            );
-        }
-        return result;
+              return command;
+            }),
+          )
+          .pipe(Effect.mapError(storageError));
+        if (told !== id)
+          return { delivery: "recorded" as const, message: { id: MessageId.make(told) } };
+      }
+      const result = yield* dispatchMessage({
+        projectId: thread.projectId,
+        commandId: id,
+        threadId: input.threadId,
+        messageId: MessageId.make(id),
+        senderThreadId: actor.threadId,
+        coordination: {
+          kind: "response",
+          requestMessageId: input.requestMessageId,
+          ...(runId === undefined ? {} : { sourceRunId: runId }),
+          ...(original.origin_run_id === null
+            ? {}
+            : { originRunId: RunId.make(original.origin_run_id) }),
+          owner: original.owner,
+        },
+        text: input.text,
+        attachments: [],
+        // Home answers the user's turn as results arrive; elsewhere a result waits its turn.
+        mode: forHome ? "auto" : "queue",
+        createdBy: "system",
+        creationSource: "server",
       });
-      return yield* isHomeThreadId(input.threadId)
-        ? homeReplies.withLock(replyKey(input.threadId, actor), deliver)
-        : deliver;
+      if (forHome) {
+        const payload = encodeActivity({
+          ...actor,
+          runId,
+          text: result.message.text,
+          requestMessageId: input.requestMessageId,
+        });
+        // Keep a receipt after activity expires or is cleared, so redelivery cannot restore it.
+        yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const indexed =
+                yield* sql`INSERT INTO home_delivery_keys(id,command_id) VALUES (${"activity:" + id},${id}) ON CONFLICT DO NOTHING RETURNING id`;
+              if (indexed.length)
+                yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json,command_id)
+            VALUES (${id},${input.threadId},${failed ? "failed" : "result"},${payload},${id})
+            ON CONFLICT(id) DO NOTHING`;
+              yield* sql`DELETE FROM home_activity WHERE id=${savedReplyId(id)}`;
+            }),
+          )
+          .pipe(Effect.mapError(storageError));
+      }
+      return result;
     },
   );
+
+  const releaseSavedReplies: ThreadManagementServiceShape["releaseSavedReplies"] = Effect.fn(
+    "ThreadManagementService.releaseSavedReplies",
+  )(function* (home, responder) {
+    if (sql === undefined) return;
+    const runId = (yield* orchestrator.getThreadShell(home))?.activeRunId;
+    if (runId == null) return;
+    const saved = yield* sql<{
+      request_message_id: string;
+      source_run_id: string | null;
+      reply_message_id: string | null;
+      text: string;
+    }>`SELECT r.request_message_id, json_extract(a.payload_json,'$.runId') AS source_run_id,
+        json_extract(a.payload_json,'$.replyMessageId') AS reply_message_id,
+        json_extract(a.payload_json,'$.text') AS text
+      FROM coordination_requests r JOIN home_activity a
+        ON json_extract(a.payload_json,'$.requestMessageId')=r.request_message_id
+      WHERE r.requester_thread_id=${home} AND r.origin_run_id=${runId}
+        AND r.responder_environment_id=${responder.environmentId}
+        AND r.responder_thread_id=${responder.threadId}
+        AND a.home_thread_id=${home} AND a.kind='send' AND a.command_id IS NULL
+      ORDER BY a.sequence`.pipe(
+      Effect.mapError((cause) => new ThreadManagementHomeReplyError({ threadId: home, cause })),
+    );
+    for (const reply of saved) {
+      yield* deliverCoordinationResult(
+        {
+          threadId: home,
+          requestMessageId: MessageId.make(reply.request_message_id),
+          ...(reply.source_run_id === null ? {} : { sourceRunId: RunId.make(reply.source_run_id) }),
+          ...(reply.reply_message_id === null
+            ? {}
+            : { replyMessageId: MessageId.make(reply.reply_message_id) }),
+          text: reply.text,
+        },
+        responder,
+      );
+    }
+  });
 
   const steerQueuedRun: ThreadManagementServiceShape["steerQueuedRun"] = Effect.fn(
     "ThreadManagementService.steerQueuedRun",
@@ -2056,8 +2100,9 @@ const make = Effect.gen(function* () {
           turnItemTypes: ["assistant_message"],
           turnItemRunIds: [run.id],
         });
-        return turnItems.some(
-          (item) => item.type === "assistant_message" && item.text.trim().length > 0,
+        return (
+          !endsSilently(turnItems, run.id) &&
+          turnItems.some((item) => item.type === "assistant_message" && item.text.trim().length > 0)
         );
       });
       // Callers read only the named run, so a wake that ended without a reply names the run that
@@ -3175,6 +3220,8 @@ const make = Effect.gen(function* () {
     isCoordinationRun: isCoordinationRunInChain,
     restartContinuationState,
     registerCoordinationRequest,
+    awaitCoordinationResults,
+    releaseSavedReplies,
     steerQueuedRun,
     submitRunOutput,
     assertProviderInstanceEnabled,

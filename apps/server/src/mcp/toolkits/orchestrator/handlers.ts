@@ -7,7 +7,8 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { readCaller } from "../../threadAccess.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { readCaller, unavailable } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -288,6 +289,7 @@ const handlers = {
               threadId: sent.threadId,
               messageId: sent.messageId,
               runId: sent.runId,
+              ...(input.outputSchema === undefined ? {} : { awaited: true }),
             });
           }
           return sent;
@@ -303,12 +305,24 @@ const handlers = {
         }),
       ),
   ),
-  t3_thread_wait: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.waitForThread(scope, input);
-    }),
+  // Marked before the wait: one that times out or is cut short still leaves Home owed the answer.
+  t3_thread_wait: McpToolAccess.beforeCall(
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.waitForThread(scope, input);
+      }),
+    ),
+    (input, environmentId) =>
+      Effect.gen(function* () {
+        const { thread } = yield* McpInvocationContext.McpInvocationContext;
+        if (thread === undefined || !isHomeThreadId(thread.threadId)) return;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        yield* threads
+          .awaitCoordinationResults(thread.threadId, { environmentId, threadId: input.threadId })
+          .pipe(Effect.mapError(unavailable));
+      }),
   ),
   t3_thread_handoff: McpToolAccess.writesThreads(
     () => [],

@@ -5,10 +5,9 @@
  */
 import {
   claimDelivery,
-  claimFailure,
   expireActivity,
   encodeActivity as encodeJson,
-  claimResult,
+  runEndKey,
 } from "./homeDelivery.ts";
 import { restartChain } from "../orchestration-v2/CoordinationDelivery.ts";
 
@@ -467,10 +466,11 @@ const make = Effect.gen(function* () {
             if (event.runId === undefined) return Effect.succeed(false);
             if (event.environmentId !== environmentId)
               return remoteRequests.answers(
+                homeThreadId,
                 event.environmentId,
                 event.threadId,
                 event.runId,
-                event.kind === "failed" ? homeThreadId : undefined,
+                event.kind === "failed",
               );
             const runId = event.runId;
             return threads.getThreadRecords(event.threadId, ["runs"]).pipe(
@@ -618,20 +618,14 @@ const make = Effect.gen(function* () {
                     if (!receipt.length) continue;
                     let included = false;
                     if (eligible.has(event)) {
-                      if (event.kind === "failed" && event.runId !== undefined) {
-                        included = (yield* claimFailure(
+                      if (
+                        (event.kind === "failed" || event.kind === "completed") &&
+                        event.runId !== undefined
+                      ) {
+                        const failed = event.kind === "failed";
+                        included = (yield* claimDelivery(
                           sql,
-                          destination,
-                          event,
-                          event.runId,
-                          command,
-                        )).claimed;
-                      } else if (event.kind === "completed" && event.runId !== undefined) {
-                        included = (yield* claimResult(
-                          sql,
-                          destination,
-                          event,
-                          event.runId,
+                          runEndKey(destination, event, event.runId, failed),
                           command,
                         )).claimed;
                       } else {

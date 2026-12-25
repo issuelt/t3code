@@ -92,7 +92,7 @@ const makeHome = (
           ),
         ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
         Layer.mock(HomeRemoteRequests.HomeRemoteRequests)({
-          answers: (_environmentId, _threadId, runId) =>
+          answers: (_home, _environmentId, _threadId, runId) =>
             Effect.succeed(options.answering?.includes(runId) === true),
         }),
         Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
@@ -628,7 +628,7 @@ it.effect(
   },
 );
 
-it.effect("returns the latest answer when a send references an older request", () =>
+it.effect("returns the run's own answer to Home whatever it sent on the way", () =>
   Effect.sync(() => {
     const requester = { environmentId, threadId: ThreadId.make("home:current") };
     const send = (replyToMessageId?: string, failed = false) =>
@@ -649,7 +649,7 @@ it.effect("returns the latest answer when a send references an older request", (
       });
 
     expect(send()).toHaveLength(1);
-    expect(send("B")).toHaveLength(0);
+    expect(send("B")).toHaveLength(1);
     expect(send("B", true)).toHaveLength(1);
     expect(send("A")).toHaveLength(1);
   }),

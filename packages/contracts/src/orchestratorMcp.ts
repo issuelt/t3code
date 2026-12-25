@@ -725,7 +725,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   homeSignal: Schema.optional(
     HomeSignal.annotate({
       description:
-        "Home only. Give your runId for a requested final result, blocker or user decision. Omit for progress, routine completion or replies.",
+        "Home only. Give your runId for a requested result, blocker or decision (any question or request). Omit for progress or routine replies.",
     }),
   ),
   environmentId: OrchestratorMcpEnvironmentTarget,

@@ -84,6 +84,18 @@ identifies the failed worker even if it already wrote progress. A run that
 answers several requests from one thread returns one result for the latest
 request (`orchestration-v2/CoordinationDelivery.ts`).
 
+Three kinds of message reach Home from a chief, each with its own id, and none of
+them ever suppresses another: a signal, a direct reply (`replyToMessageId`) and a
+run's end. Letting one stand in for another lost questions, so an extra wake is the
+accepted price. Every distinct signal wakes Home. A run's end wakes Home when the
+run failed or was cut short. Otherwise it, like a direct reply, is saved in Activity
+as an ordinary send is, unless it asks anything, its thread has an open question or
+approval, the hub could not read it whole, or Home wants it: an explicit watch on
+the thread, or a `t3_thread_wait` or structured output for one of the requests it
+answers (`coordination_requests.awaited`). An answer the hub could not read at all
+is read again, never taken as routine, and Home hears once that access was refused. A watch added in the turn that sent the
+request releases replies that were saved first, since a new watch ignores history.
+
 Both peers need the Home activity protocol introduced in the fork at
 `aa4d72cef0` for quiet sends and structured signals. Older senders cannot
 decode a `recorded` receipt and older receivers discard the signal field.
@@ -114,6 +126,13 @@ started or a restart there continued it as. A restart gives the run a new id, so
 until the follower hears of it the hub asks there. It ends watches on settle or
 archive and sends one message into Home's thread with `mode: "auto"`, which
 steers an active turn or queues behind it.
+
+When Home has nothing to say it answers `<!-- quiet -->`, because Claude Code
+refuses an empty final message. Such an answer is stored as sent and counts as no
+answer wherever it would show (`@t3tools/shared/silentAnswer`). The server marks
+the run `latestRunQuiet`, which unread marks and every notification already obey.
+Settlement reads a narrower value: a silent scheduled check settles its thread at
+once, and a thread someone works in must not.
 
 Two traps in the watch diff. A settled or archived thread leaves the list the
 hub reads, so a watched thread missing from it counts as ended; a list that

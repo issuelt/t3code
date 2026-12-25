@@ -234,6 +234,35 @@ describe("quietThreadAtom", () => {
 describe("timelineVisibleTurnItemsAtom", () => {
   const ref = { environmentId: EnvironmentId.make("environment-1"), threadId: v2ThreadId };
 
+  it("releases the held rows when a streamed silent answer turns into words", () => {
+    const state = Atom.make(
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some<OrchestrationV2ThreadProjection>(withItem({ ...assistant, text: "<" })),
+      }),
+    );
+    const details = createEnvironmentThreadDetailAtoms(() => state);
+    const registry = AtomRegistry.make();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    const timeline = details.timelineVisibleTurnItemsAtom(ref);
+    registry.mount(timeline);
+    const rowsAfter = (text: string) => {
+      registry.set(
+        state,
+        AsyncResult.success({
+          ...EMPTY_ENVIRONMENT_THREAD_STATE,
+          data: Option.some(withItem({ ...assistant, text, updatedAt: later }, later)),
+        }),
+      );
+      return registry.get(timeline);
+    };
+    const silent = registry.get(timeline);
+    expect(rowsAfter("<!-- note -->")).toBe(silent);
+    const shown = rowsAfter("<!-- note --> Done");
+    expect(shown).not.toBe(silent);
+    expect(rowsAfter("<!-- note --> Done.")).toBe(shown);
+  });
+
   it("shows historical queued agent messages until a persisted item replaces them", () => {
     const message = {
       id: MessageId.make("queued-agent"),
