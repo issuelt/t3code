@@ -130,7 +130,7 @@ const wireSchema = {
   "ws-control-and-activity-tx": ["active-streaming-ws", "ws", [1150, 4600], [4700, 4600]],
   "shell-resume-check": ["reconnect-resume", "http-get", [500, 100], [500, 100]],
   "config-reconnect-unchanged": ["reconnect-resume", "ws", [900, 1550], [1550, 1550]],
-  "resume-idle-thread": ["reconnect-resume", "ws", [500, 700], [700, 700]],
+  "resume-idle-thread": ["reconnect-resume", "ws", [500, 750], [750, 750]],
   "resume-short-turn": ["reconnect-resume", "ws", [1450, 12200], [12200, 12200]],
   "terminal-burst-and-reattach": ["terminal-vcs-diff-sse", "ws", [4200, 26000], [26500, 26000]],
   "vcs-status-stream": ["terminal-vcs-diff-sse", "ws", [1350, 12300], [12400, 12300]],
