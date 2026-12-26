@@ -289,7 +289,7 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
-  it.effect.each(["pause", "stop", "send now"] as const)(
+  it.effect.each(["pause", "stop", "mobile stop", "send now"] as const)(
     "an earlier drop still respects the hold after a replacement turn ends (%s)",
     (action) => {
       const thread = Thread.ref("held-after-recovery");
@@ -314,9 +314,13 @@ describe("Spec: Provider turn startup", () => {
         Story.when(Thread.stop(thread)),
         Story.when(selected ? Thread.startQueued(thread) : Thread.send(thread, "next")),
         Story.turnStarts(thread, /next$/),
-        ...(action === "stop"
+        ...(action === "stop" || action === "mobile stop"
           ? [
-              Story.when(Thread.stop(thread)),
+              Story.when(
+                action === "mobile stop"
+                  ? Thread.interrupt(thread, { holdQueue: true })
+                  : Thread.stop(thread),
+              ),
               ...interrupt,
               Story.emit(Provider.turnInterrupted(thread)),
             ]

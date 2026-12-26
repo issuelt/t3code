@@ -20930,7 +20930,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // The provider can still be deciding which messages to return when the user changes the queue.
     for (const stopping of stoppingPrompts.get(commandThreadId(command))?.values() ?? []) {
-      if (command.type === "queue.hold" || command.type === "thread.stop") stopping.held = true;
+      if (
+        command.type === "queue.hold" ||
+        command.type === "thread.stop" ||
+        (command.type === "run.interrupt" && command.holdQueue === true) ||
+        (command.type === "thread.background-work.settle" &&
+          command.holdQueue === true &&
+          committed.storedEvents.some(
+            ({ event }) => event.type === "run.updated" && event.payload.status === "interrupted",
+          ))
+      ) {
+        stopping.held = true;
+      }
       if (command.type === "queue.resume" || command.type === "queued-run.start")
         stopping.held = false;
       if (command.type === "queued-run.start") stopping.overrideRunId = command.runId;
