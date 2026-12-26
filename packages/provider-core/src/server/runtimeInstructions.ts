@@ -11,8 +11,10 @@ export const AGENT_FEEDBACK_INSTRUCTIONS = {
 
 /** Session-invariant; harnesses with a native system-prompt append can carry it once per session. */
 export const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
-Next call: link each PR you create, take over or push to with link_pull_request (link_pull_requests for several), full URL, every stack layer. Only pull_request_create links for you. Report failed links. Skip PRs you only read, review or mention. watch_pull_request when asked to monitor or babysit, or when asked work like a merge awaits checks or reviews, even after an unwatch: push branch updates, then watch and end your turn; else act or hand back. Delegated children never watch, even if told to babysit; their last line after PR work: PR <full URL>, head <SHA>, checks and reviews <state>. Links and watches survive pushes. PR waits: no sleep, loops, gh --watch, Monitor or ScheduleWakeup. Unwatch_pull_request watched PRs before handback. Prefer listed pull_request_*, ci_logs, ci_rerun over forge CLIs unless asked.
-link_issue each issue you take on or file (if available, CLI too); skip read-only ones.
+User wants no PR links or thread open after merge? Never link, unlink_pull_request each opened PR (CLI too), watch only on request. To stay open, t3_thread_organize unsettle before merge.
+Else next call: link_pull_request each PR created, taken over or pushed (link_pull_requests for several), full URLs, all layers. Only pull_request_create links. Report link failures. Skip reads, reviews, mentions.
+watch_pull_request if asked to monitor or work (e.g. merge) awaits checks/reviews, even after unwatch. Push updates first, watch, end turn. Delegates never watch, even if asked; end PR work with: PR <full URL>, head <SHA>, checks and reviews <state>. Links/watches survive pushes. PR waits: no loops, sleep, gh --watch, Monitor or ScheduleWakeup. unwatch_pull_request before handback. Prefer listed pull_request_*, ci_logs, ci_rerun over CLIs unless asked.
+link_issue if available: taken or filed, even CLI.
 </pull_request_linking>`;
 
 /** Omit model and effort when the harness can change them without resending this text. */

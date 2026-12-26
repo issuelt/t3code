@@ -271,6 +271,20 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
+  it.effect("replaces a stale prompt without failing the same attempt", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const { harness, thread } = yield* openMuse(fake);
+      yield* AdapterHarness.refuseStalePrompt(harness, thread);
+      const turn = yield* thread.startTurn("first", { runOrdinal: 1 });
+      const call = yield* fake.takeCall("turn/start");
+      assert.equal(call.params.displayText, "first");
+      yield* fake.emit("turn/completed", { turnId: call.commandId, terminal: "completed" });
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.lengthOf(harness.terminals(), 1);
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
   it.effect("pins Windows turns to Muse's verbatim root and starts Muse in the plain path", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();
@@ -954,31 +968,53 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
-  it.effect("serializes interruption behind pending turn admission without losing the target", () =>
+  it.effect("reports Stop before the prompt leaves T3 as an interruption", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();
       const { harness, thread } = yield* openMuse(fake);
-      const admission = pendingPromise<Record<string, unknown>>();
-      fake.queueResponse("turn/start", admission.promise);
-      const starting = yield* thread.startTurn("Hello Muse").pipe(Effect.forkScoped);
-      const call = yield* fake.takeCall("turn/start");
-      const running = yield* harness.awaitEventOf(
-        "provider_turn.updated",
-        (event) => event.providerTurn.status === "running",
+      yield* AdapterHarness.interruptBeforeOffer(thread);
+      const terminal = yield* harness.awaitEventOf("turn.terminal");
+      assert.strictEqual(terminal.status, "interrupted");
+      assert.isNull(terminal.failure);
+      assert.isFalse(fake.calls.some((call) => call.method === "turn/start"));
+      assert.isFalse(
+        harness.eventsOf("turn_item.updated").some(({ turnItem }) => turnItem.type === "error"),
       );
-      const stopping = yield* harness.session
-        .interruptTurn({
-          providerThread: thread.currentProviderThread(),
-          providerTurnId: running.providerTurn.id,
-        })
-        .pipe(Effect.forkScoped);
-      admission.resolve({ turnId: call.commandId });
-      const turn = yield* Fiber.join(starting);
-      assert.strictEqual((yield* fake.takeCall("turn/interrupt")).params.turnId, call.commandId);
-      yield* fake.emit("turn/completed", { turnId: call.commandId, terminal: "cancelled" });
-      yield* Fiber.join(stopping);
-      assert.strictEqual((yield* turn.awaitTerminal()).status, "interrupted");
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
+  it.effect.each([false, true])(
+    "interrupts a submitted turn even if T3 stopped waiting for its reply (cancelled: %s)",
+    (cancelStart) =>
+      Effect.gen(function* () {
+        const fake = yield* makeMuse();
+        const { harness, thread } = yield* openMuse(fake);
+        const admission = pendingPromise<Record<string, unknown>>();
+        fake.queueResponse("turn/start", admission.promise);
+        const starting = yield* thread.startTurn("Hello Muse").pipe(Effect.forkScoped);
+        const call = yield* fake.takeCall("turn/start");
+        const running = yield* harness.awaitEventOf(
+          "provider_turn.updated",
+          (event) => event.providerTurn.status === "running",
+        );
+        if (cancelStart) yield* Fiber.interrupt(starting);
+        const stopping = yield* harness.session
+          .interruptTurn({
+            providerThread: thread.currentProviderThread(),
+            providerTurnId: running.providerTurn.id,
+          })
+          .pipe(Effect.forkScoped);
+        admission.resolve({ turnId: call.commandId });
+        if (!cancelStart) yield* Fiber.join(starting);
+        const interrupt = yield* Effect.raceFirst(
+          fake.takeCall("turn/interrupt"),
+          Fiber.join(stopping),
+        );
+        assert.strictEqual(interrupt?.params.turnId, call.commandId);
+        yield* fake.emit("turn/completed", { turnId: call.commandId, terminal: "cancelled" });
+        yield* Fiber.join(stopping);
+        assert.strictEqual((yield* harness.awaitEventOf("turn.terminal")).status, "interrupted");
+      }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
   it.effect.each([
@@ -1008,7 +1044,7 @@ describe("MuseAdapter", () => {
       }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
-  it.effect("keeps the command and description when Muse only sends the result", () =>
+  it.effect("keeps the command and description as Muse revises streamed output", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();
       const { harness, thread } = yield* openMuse(fake);
@@ -1024,9 +1060,19 @@ describe("MuseAdapter", () => {
           args: JSON.stringify({ command: "pwd", description: "Show working directory" }),
         },
       });
+      const append = (delta: string) =>
+        fake.emit("item/delta", { turnId, itemId: "shell", field: "output", delta });
+      yield* append("/old");
+      yield* fake.emit("item/updated", {
+        turnId,
+        item: { ...item, revision: 2, status: "inProgress", visibleOutput: "/work" },
+      });
+      yield* append("space");
+      // Cross the periodic flush before completion can remove a dirty item.
+      yield* TestClock.adjust("1 second");
       yield* fake.emit("item/completed", {
         turnId,
-        item: { ...item, revision: 2, status: "completed", visibleOutput: "/workspace" },
+        item: { ...item, revision: 3, status: "completed", visibleOutput: "/workspace" },
       });
       const { turnItem } = yield* harness.awaitEventOf(
         "turn_item.updated",
@@ -1038,6 +1084,21 @@ describe("MuseAdapter", () => {
         description: "Show working directory",
         output: "/workspace",
       });
+      const frames = harness.eventsOf("command_output.delta");
+      assert.deepEqual(
+        frames.map(({ chunk, replace }) => [chunk, replace]),
+        [
+          ["/old", true],
+          ["/work", true],
+          ["space", undefined],
+        ],
+      );
+      assert.equal(frames.at(-1)?.snapshot?.(), "/workspace");
+      // Only the three provider revisions are stored, never the chunks between them.
+      assert.lengthOf(
+        harness.eventsOf("turn_item.updated").filter((event) => event.turnItem.id === turnItem.id),
+        3,
+      );
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 

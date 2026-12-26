@@ -50,11 +50,7 @@ export function UserInputOptionRow({
       >
         {/* The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line. */}
         <span className="pointer-events-none flex h-5 shrink-0 items-center">
-          {multiSelect ? (
-            <CheckboxMark checked={selected} variant="contrast" />
-          ) : (
-            <OptionRadio checked={selected} />
-          )}
+          {multiSelect ? <CheckboxMark checked={selected} /> : <OptionRadio checked={selected} />}
         </span>
         <div className="min-w-0 flex-1 flex flex-col gap-0.5">
           <span className="text-sm font-medium" dir={textDirection(option.label)}>

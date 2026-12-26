@@ -391,6 +391,18 @@ export const Thread = {
     }),
   }),
 
+  holdQueue: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "queue.hold",
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "queue.hold",
+        commandId: ctx.nextCommandId("hold-queue"),
+        threadId: tid,
+      }),
+  }),
+
   resumeQueue: (threadId: ThreadId): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "queue.resume",

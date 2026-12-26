@@ -20,6 +20,7 @@ import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import type { MuseSettings } from "../settings.ts";
+import { TERMINAL_OUTPUT_TAIL_CHARS } from "@t3tools/shared/terminalOutput";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { trackAgentProcess, AgentScope, createScopeStopper } from "@t3tools/shared/AgentScope";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
@@ -122,6 +123,9 @@ export interface MuseAdapterOptions {
   };
 }
 
+const liveCommandTail = (output: string | undefined) =>
+  (output ?? "").slice(-4 * TERMINAL_OUTPUT_TAIL_CHARS);
+
 interface ActiveTurn {
   readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   providerTurn: OrchestrationV2ProviderTurn;
@@ -131,6 +135,8 @@ interface ActiveTurn {
   readonly ordinals: Map<string, number>;
   readonly started: Map<string, DateTime.Utc>;
   readonly dirty: Set<string>;
+  /** Commands whose viewers hold the output so far. */
+  readonly streamedCommands: Set<string>;
   readonly settledRequests: Set<string>;
   readonly retries: Array<MuseRetryRow>;
   readonly done: Deferred.Deferred<void>;
@@ -798,6 +804,20 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           },
         });
         yield* emit({ type: "turn_item.updated", driver: MUSE_PROVIDER, turnItem });
+        if (
+          streaming &&
+          turnItem.type === "command_execution" &&
+          turn.streamedCommands.has(item.itemId)
+        ) {
+          yield* emit({
+            type: "command_output.delta",
+            driver: MUSE_PROVIDER,
+            threadId: turnItem.threadId,
+            itemId: turnItem.id,
+            chunk: liveCommandTail(turnItem.output),
+            replace: true,
+          });
+        }
         if (item.kind === "workflow") yield* publishWorkflowAgents(turn, item, base, status);
       });
       const publishWorkflowAgents = Effect.fnUntraced(function* (
@@ -1467,6 +1487,21 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             }
             if (item === previous) return;
             turn.items.set(item.itemId, item);
+            if (item.visibleOutput !== previous.visibleOutput && isMuseCommand(item)) {
+              // A stored update repeats the whole output; viewers of the row get only the chunk.
+              const streamed = turn.streamedCommands.has(item.itemId);
+              turn.streamedCommands.add(item.itemId);
+              yield* emit({
+                type: "command_output.delta",
+                driver: MUSE_PROVIDER,
+                threadId: turn.input.threadId,
+                itemId: baseItem(turn, item.itemId, yield* DateTime.now).id,
+                ...(streamed
+                  ? { chunk: delta.delta, snapshot: () => liveCommandTail(item.visibleOutput) }
+                  : { chunk: liveCommandTail(item.visibleOutput), replace: true }),
+              });
+              return;
+            }
             turn.dirty.add(item.itemId);
             if (!turn.flushScheduled) {
               turn.flushScheduled = true;
@@ -2095,6 +2130,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           ordinals: new Map(),
           started: new Map(),
           dirty: new Set(),
+          streamedCommands: new Set(),
           settledRequests: new Set(),
           retries: [],
           done: yield* Deferred.make<void>(),
@@ -2103,6 +2139,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           interruptRequested: false,
           compact,
         };
+        yield* turnInput.reservePrompt ?? Effect.void;
         yield* Effect.gen(function* () {
           thread = turnInput.providerThread;
           active = turn;
@@ -2127,6 +2164,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             yield* handleNotification(method, data).pipe(Effect.catch(failHost));
         }).pipe(eventPermit.withPermits(1));
         if (continuation) return;
+        let promptOffered = false;
         yield* Effect.gen(function* () {
           if (compact) {
             // The turn's terminal reports a declined compaction; only a broken host fails the command.
@@ -2149,6 +2187,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               (root) => museCanonicalPath(root).pipe(Effect.flatMap(museWorkspaceRoot)),
             );
             yield* turnInput.onPromptOffer ?? Effect.void;
+            promptOffered = true;
             const result = yield* request(
               "turn/start",
               {
@@ -2186,6 +2225,12 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           }
         }).pipe(
           Effect.onError((cause) => {
+            if (!compact && Cause.hasInterruptsOnly(cause)) {
+              // Once submitted, keep the native ID until Stop can send turn/interrupt.
+              return promptOffered
+                ? Effect.void
+                : eventPermit.withPermits(1)(finish(turn, "interrupted"));
+            }
             const error = Cause.squash(cause);
             const detail = isProtocolError(error)
               ? error.detail

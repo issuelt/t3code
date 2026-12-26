@@ -50,6 +50,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { OrchestratorV2 } from "./Orchestrator.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -1079,6 +1080,7 @@ function makeLocalCommandHarness(input: {
     Layer.provide(
       Layer.mergeAll(
         BackgroundCompactionService.layer,
+        Layer.mock(OrchestratorV2)({ requeueAfterStop: () => Effect.void }),
         DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
         input.home?.history !== undefined
           ? ContextHandoffService.layer.pipe(

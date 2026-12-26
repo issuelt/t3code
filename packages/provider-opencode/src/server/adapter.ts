@@ -1754,6 +1754,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           if (part.text.length === 0) return;
           // Completion replays parts that may predate the retry.
           if (!forceCompleted && turn.retry !== null) yield* settleRetry(state, turn);
+          // Some models send a "\n\n" text part before tool calls; publishing it leaves an empty message.
+          if (
+            part.type === "text" &&
+            !turn.itemOrdinals.has(part.id) &&
+            part.text.trim().length === 0
+          )
+            return;
           const emittedAt = yield* DateTime.now;
           const isCompleted = forceCompleted || part.time?.end !== undefined;
           const startedAt = dateTimeFromEpoch(part.time?.start, emittedAt);
@@ -5103,6 +5110,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                     );
                     if (Option.isNone(admission) && state.wake === candidate) state.wake = null;
                   }
+                  yield* turnInput.reservePrompt ?? Effect.void;
                   yield* eventPermit.withPermit(
                     Effect.gen(function* () {
                       // Do not yield before turn installation; EOF may otherwise finish scanning before registration.
@@ -5263,12 +5271,31 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             (effect, turnInput) =>
               Effect.suspend(() => {
                 const state = threads.get(nativeThreadId(turnInput.providerThread));
+                const previousTurn = state?.activeTurn;
                 const wake =
                   turnInput.message.createdBy === "agent" &&
                   turnInput.message.creationSource === "provider"
                     ? state?.wake
                     : null;
                 return effect.pipe(
+                  // Stop can cancel startup before T3 knows the turn ID to interrupt.
+                  Effect.onInterrupt(() =>
+                    eventPermit.withPermit(
+                      Effect.gen(function* () {
+                        const turn = state?.activeTurn;
+                        if (
+                          !state ||
+                          !turn ||
+                          turn === previousTurn ||
+                          turn.providerTurn.runAttemptId !== turnInput.attemptId ||
+                          turn.unsentRootPromptId === null
+                        )
+                          return;
+                        yield* Deferred.succeed(turn.admissionSettled, undefined);
+                        yield* finalizeTurn(state, turn, "interrupted");
+                      }),
+                    ),
+                  ),
                   Effect.onError(() =>
                     state !== undefined && wake != null ? stopWake(state, wake) : Effect.void,
                   ),

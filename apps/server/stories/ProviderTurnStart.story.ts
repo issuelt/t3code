@@ -1,3 +1,6 @@
+import * as NodeV8 from "node:v8";
+import * as NodeVM from "node:vm";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -6,6 +9,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Provider turn startup", () => {
@@ -189,6 +193,569 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
+  it.effect.each([
+    { late: false, dropped: true, remote: false, pause: false },
+    { late: false, dropped: false, remote: false, pause: false },
+    { late: true, dropped: true, remote: false, pause: false },
+    { late: true, dropped: false, remote: false, pause: false },
+    { late: true, dropped: true, remote: true, pause: false },
+    { late: true, dropped: true, remote: false, pause: true },
+  ])(
+    "a steer joined during setup resumes in order only if dropped ($dropped), late: $late, remote Stop: $remote, pause: $pause",
+    ({ dropped, late, remote, pause }) => {
+      const thread = Thread.ref("joined-steer-stop");
+      const startup = Story.make({
+        name: "joined-steer-stop",
+        providers: {
+          codex: { driver: "codex", reportsSteerAcceptance: true, scriptOpenSession: true },
+        },
+      });
+      return startup(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "important")),
+        Story.succeed(Provider.openSession),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\nimportant" }),
+        ...(late ? [Story.when(Thread.queue(thread, "later", { explicitQueue: true }))] : []),
+        Story.succeed(Provider.startTurn),
+        ...(late
+          ? [
+              Story.when(Thread.stop(thread, remote ? Thread.ref("other") : undefined)),
+              Story.whenBeforeEffects(Thread.resumeQueue(thread), Provider.turnRunning(thread)),
+            ]
+          : [Story.emit(Provider.turnRunning(thread)), Story.when(Thread.stop(thread))]),
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+        ...(pause ? [Story.when(Thread.holdQueue(thread))] : []),
+        ...(late ? [Story.advance("3 seconds")] : []),
+        Story.emit(Provider.turnInterrupted(thread, dropped ? { promptDropped: true } : {})),
+        Story.resumeQueuedRuns(),
+        ...(pause
+          ? [
+              Story.runs(thread, ["interrupted", "cancelled", "queued:held", "queued:held"]),
+              Story.when(Thread.resumeQueue(thread)),
+            ]
+          : []),
+        ...(dropped
+          ? [...Story.turnStarts(thread, /important$/), Story.emit(Provider.turnCompleted(thread))]
+          : []),
+        ...(!late ? [Story.when(Thread.send(thread, "next"))] : []),
+        Story.turnStarts(thread, late ? /later$/ : /next$/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, [
+          "interrupted",
+          "cancelled",
+          ...(dropped ? ["completed" as const] : []),
+          "completed",
+        ]),
+      );
+    },
+  );
+
+  it.effect.each([
+    { pinned: false, restart: false },
+    { pinned: true, restart: false },
+    { pinned: false, restart: true },
+    { pinned: true, restart: true },
+  ])(
+    "a dropped startup steer follows a provider switch unless pinned (pinned: $pinned, restart: $restart)",
+    ({ pinned, restart }) => {
+      const thread = Thread.ref("joined-steer-selection");
+      const original = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+      const picked = { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" };
+      const expected = pinned ? original : picked;
+      const interrupt = [
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+      ];
+      const startup = Story.make({
+        name: "joined-steer-selection",
+        defaultModel: original,
+        providers: {
+          codex: { scriptOpenSession: true, reportsSteerAcceptance: true },
+          claude: { driver: "claudeAgent" },
+        },
+      });
+      return startup(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "detail", pinned ? { modelSelection: original } : {})),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(thread, "first\n\ndetail"),
+        ...(restart
+          ? [
+              Story.when(Thread.restart(thread, "replacement", { modelSelection: picked })),
+              ...interrupt,
+            ]
+          : []),
+        Story.when(Thread.stop(thread, Thread.ref("other"))),
+        interrupt,
+        Story.emit(Provider.turnInterrupted(thread, { promptDropped: true })),
+        ...(restart ? [] : [Story.when(Thread.setModel(thread, picked))]),
+        Story.when(Thread.resumeQueue(thread)),
+        ...(restart
+          ? []
+          : [
+              Story.call(Provider.unloadThread, { threadId: thread }),
+              Story.succeed(Provider.unloadThread),
+            ]),
+        Story.turnStarts(thread, /detail$/, { model: expected.model }),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.projection(thread, (projection) => {
+          assert.deepEqual(projection.thread.modelSelection, expected);
+        }),
+      );
+    },
+  );
+
+  it.effect.each(["stream closes", "send now"] as const)(
+    "a stopped prompt with no receipt releases the queue on %s",
+    (release) => {
+      const thread = Thread.ref("missing-receipt");
+      return Story.make({
+        name: "missing-receipt",
+        providers: { codex: { scriptOpenSession: true } },
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "detail")),
+        Story.succeed(Provider.openSession),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\ndetail" }),
+        Story.when(Thread.queue(thread, "later", { explicitQueue: true })),
+        Story.succeed(Provider.startTurn),
+        Story.when(Thread.stop(thread)),
+        Story.when(Thread.resumeQueue(thread)),
+        Story.advance("15 seconds"),
+        Story.runs(thread, ["interrupted", "cancelled", "queued"]),
+        ...(release === "stream closes"
+          ? [
+              Story.emit(Provider.streamEnded(thread)),
+              Story.call(Provider.openSession, { threadId: thread }),
+              Story.succeed(Provider.openSession),
+            ]
+          : [Story.when(Thread.startQueued(thread))]),
+        Story.turnStarts(thread, /later$/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "next")),
+        Story.turnStarts(thread, /next$/),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
+
+  it.effect(
+    "a running turn's interrupt timeout does not let later work pass a dropped steer",
+    () => {
+      const thread = Thread.ref("slow-interrupt");
+      return Story.make({
+        name: "slow-interrupt",
+        providers: { codex: { scriptOpenSession: true } },
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "detail")),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(thread, "first\n\ndetail"),
+        Story.when(Thread.queue(thread, "later", { explicitQueue: true })),
+        Story.when(Thread.interrupt(thread)),
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+        Story.advance("3 seconds"),
+        Story.runs(thread, ["interrupted", "cancelled", "queued"]),
+        Story.emit(Provider.turnInterrupted(thread, { promptDropped: true })),
+        Story.turnStarts(thread, /detail$/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.turnStarts(thread, /later$/),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
+
+  it.effect.each([
+    { action: "pause", running: false },
+    { action: "stop", running: false },
+    { action: "mobile stop", running: false },
+    { action: "send now", running: false },
+    { action: "mobile stop", running: true },
+  ])(
+    "an earlier drop still respects the hold after a replacement turn ends ($action, running: $running)",
+    ({ action, running }) => {
+      const thread = Thread.ref("held-after-recovery");
+      const selected = action === "send now";
+      const interrupt = [
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+      ];
+      return Story.make({
+        name: "held-after-recovery",
+        providers: { codex: { scriptOpenSession: true } },
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "detail")),
+        Story.succeed(Provider.openSession),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\ndetail" }),
+        ...(selected ? [Story.when(Thread.queue(thread, "next", { explicitQueue: true }))] : []),
+        Story.when(Thread.queue(thread, "later", { explicitQueue: true })),
+        Story.succeed(Provider.startTurn),
+        ...(running ? [Story.emit(Provider.turnRunning(thread))] : []),
+        Story.when(Thread.stop(thread)),
+        ...(running ? [...interrupt, Story.advance("3 seconds")] : []),
+        Story.when(selected ? Thread.startQueued(thread) : Thread.send(thread, "next")),
+        Story.turnStarts(thread, /next$/),
+        ...(action === "stop" || action === "mobile stop"
+          ? [
+              Story.when(
+                action === "mobile stop"
+                  ? Thread.interrupt(thread, { holdQueue: true })
+                  : Thread.stop(thread),
+              ),
+              ...interrupt,
+              Story.emit(Provider.turnInterrupted(thread)),
+            ]
+          : [Story.when(Thread.holdQueue(thread)), Story.emit(Provider.turnCompleted(thread))]),
+        ...(running
+          ? []
+          : [Story.emit(Provider.fromPreviousTurn(Provider.turnRunning(thread))), ...interrupt]),
+        Story.emit(
+          Provider.fromPreviousTurn(Provider.turnInterrupted(thread, { promptDropped: true })),
+        ),
+        Story.resumeQueuedRuns(),
+        Story.projection(thread, ({ runs }) => {
+          assert.equal(runs.filter((run) => run.status === "queued" && run.queueHeld).length, 2);
+        }),
+        Story.when(Thread.resumeQueue(thread)),
+        Story.turnStarts(thread, /detail$/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.turnStarts(thread, /later$/),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
+
+  it.effect.each([
+    { action: "cancel", offered: false },
+    { action: "edit", offered: false },
+    { action: "cancel", offered: true },
+    { action: "edit", offered: true },
+  ])(
+    "a startup steer can change only until the provider offer ($action, offered: $offered)",
+    ({ action, offered }) => {
+      const thread = Thread.ref("change-before-offer");
+      const parent = Thread.ref("parent");
+      return Story.make({
+        name: "change-before-offer",
+        providers: {
+          codex: {
+            offerBeforeStartReply: offered,
+            reportsSteerAcceptance: true,
+          },
+        },
+      })(
+        Story.runningTurn(parent, "Investigate"),
+        Story.emit(Provider.assistantMessage(parent, "PARENT_FINDING")),
+        Story.when(Thread.fork(parent, thread, { sideChat: true })),
+        Story.when(Thread.send(thread, "first"), Thread.steer(thread, "original")),
+        Story.call(Provider.startTurn, {
+          threadId: thread,
+          text: /PARENT_FINDING[\s\S]*first\n\noriginal$/,
+        }),
+        Story.when(
+          action === "cancel"
+            ? Thread.cancelQueued(thread)
+            : Thread.editQueued(thread, 0, { text: "edited" }),
+        ),
+        ...(offered ? [Story.rejected("OrchestratorDispatchError", /already being sent/)] : []),
+        Story.succeed(Provider.startTurn),
+        offered
+          ? Story.emit(Provider.turnRunning(thread))
+          : Story.turnStarts(thread, /PARENT_FINDING[\s\S]*first$/),
+        ...(!offered && action === "edit"
+          ? [
+              Story.call(Provider.steerTurn, { threadId: thread, text: "edited" }),
+              Story.succeed(Provider.steerTurn),
+              Story.emit(Provider.steerUpdated(thread, { status: "completed" })),
+            ]
+          : []),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.resumeQueuedRuns(),
+        Story.runs(thread, ["completed", "cancelled"]),
+        Story.when(Thread.send(thread, "follow up")),
+        Story.turnStarts(thread, "follow up"),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
+
+  it.effect.each([true, false])(
+    "Stop before the start reply keeps only unsent messages queued (offered: %s)",
+    (offered) => {
+      const thread = Thread.ref("joined-before-reply");
+      return Story.make({
+        name: "joined-before-reply",
+        providers: {
+          codex: { scriptOpenSession: true, offerBeforeStartReply: offered },
+        },
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "A")),
+        Story.succeed(Provider.openSession),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\nA" }),
+        Story.when(Thread.stop(thread)),
+        ...(offered
+          ? [
+              Story.whenBeforeEffects(Thread.resumeQueue(thread), Provider.turnRunning(thread)),
+              Story.runs(thread, ["interrupted", "cancelled"]),
+              Story.call(Provider.interruptTurn, { threadId: thread }),
+              Story.succeed(Provider.interruptTurn),
+              Story.emit(Provider.turnInterrupted(thread)),
+            ]
+          : [
+              Story.when(Thread.resumeQueue(thread)),
+              ...Story.turnStarts(thread, /A$/),
+              Story.emit(Provider.turnCompleted(thread)),
+            ]),
+        Story.when(Thread.send(thread, "next")),
+        Story.turnStarts(thread, /next$/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["interrupted", offered ? "cancelled" : "completed", "completed"]),
+      );
+    },
+  );
+
+  it.effect.each([
+    { dropped: true, stop: "none" },
+    { dropped: false, stop: "none" },
+    { dropped: true, stop: "resume" },
+    { dropped: false, stop: "resume" },
+    { dropped: true, stop: "switch" },
+    { dropped: true, stop: "remote" },
+    { dropped: true, stop: "send" },
+  ])(
+    "Restart delivers joined messages once in order (dropped: $dropped, Stop: $stop)",
+    ({ dropped, stop }) => {
+      const thread = Thread.ref("joined-restart");
+      const stopped = stop !== "none";
+      const claude = { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" };
+      const finish = [Story.emit(Provider.turnCompleted(thread)), Story.resumeQueuedRuns()];
+      const interrupt = [
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+      ];
+      return Story.make({
+        name: "joined-restart",
+        defaultModel: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        providers: {
+          codex: { scriptOpenSession: true, reportsSteerAcceptance: true },
+          claude: { driver: "claudeAgent" },
+        },
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "A")),
+        Story.when(Thread.steer(thread, "B")),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(thread, "first\n\nA\n\nB"),
+        Story.when(Thread.steer(thread, "C")),
+        Story.call(Provider.steerTurn, { threadId: thread, text: "C" }),
+        Story.succeed(Provider.steerTurn),
+        ...(stopped && stop !== "send"
+          ? [Story.when(Thread.queue(thread, "D", { explicitQueue: true }))]
+          : []),
+        Story.when(
+          Thread.restart(
+            thread,
+            "replacement",
+            stop === "switch" ? { modelSelection: claude } : {},
+          ),
+        ),
+        interrupt,
+        ...(stopped
+          ? [
+              Story.when(Thread.stop(thread, stop === "remote" ? Thread.ref("other") : undefined)),
+              ...interrupt,
+              Story.when(stop === "send" ? Thread.send(thread, "D") : Thread.resumeQueue(thread)),
+              ...(stop === "switch" ? [Story.advance("3 seconds")] : []),
+            ]
+          : []),
+        Story.emit(Provider.turnInterrupted(thread, dropped ? { promptDropped: true } : {})),
+        ...(stopped
+          ? [
+              Story.resumeQueuedRuns(),
+              ...(dropped ? [/A$/, /B$/, /C$/, /D$/] : [/C$/, /D$/]).flatMap((text) => [
+                ...Story.turnStarts(thread, text),
+                ...finish,
+              ]),
+            ]
+          : [
+              ...Story.turnStarts(
+                thread,
+                dropped ? "A\n\nB\n\nC\n\nreplacement" : "C\n\nreplacement",
+              ),
+              Story.emit(Provider.restartPromptRecorded(thread)),
+              ...finish,
+            ]),
+        Story.when(Thread.send(thread, "next")),
+        Story.turnStarts(thread, /next$/),
+        finish,
+        Story.runs(thread, [
+          stopped ? "interrupted" : "completed",
+          "cancelled",
+          "cancelled",
+          ...(stopped && dropped ? (["completed", "completed"] as const) : []),
+          ...(stopped ? (["completed", "completed"] as const) : []),
+          "completed",
+        ]),
+      );
+    },
+  );
+
+  it.effect.each([
+    { dropped: true, restart: true },
+    { dropped: false, restart: true },
+    { dropped: true, restart: false },
+    { dropped: false, restart: false },
+  ])(
+    "a provider switch keeps delivered messages out of the queue and cancelled messages out of history (dropped: $dropped, restart: $restart)",
+    ({ dropped, restart }) => {
+      const thread = Thread.ref("interrupted-switch");
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("claude"),
+        model: "claude-sonnet-4-6",
+      };
+      const interrupt = [
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+      ];
+      return Story.make({
+        name: "interrupted-switch",
+        defaultModel: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        providers: {
+          codex: { scriptOpenSession: true, reportsSteerAcceptance: true },
+          claude: { driver: "claudeAgent" },
+        },
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "original detail")),
+        Story.succeed(Provider.openSession),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\noriginal detail" }),
+        Story.succeed(Provider.startTurn),
+        ...(restart
+          ? [
+              Story.emit(Provider.turnRunning(thread)),
+              Story.when(Thread.restart(thread, "replacement", { modelSelection })),
+              ...interrupt,
+              Story.when(Thread.stop(thread, Thread.ref("other"))),
+            ]
+          : [
+              Story.when(Thread.stop(thread)),
+              Story.whenBeforeEffects(
+                Thread.send(thread, "next", { modelSelection }),
+                Provider.turnRunning(thread),
+              ),
+            ]),
+        interrupt,
+        Story.emit(Provider.turnInterrupted(thread, dropped ? { promptDropped: true } : {})),
+        Story.resumeQueuedRuns(),
+        ...(dropped ? [Story.when(Thread.cancelQueued(thread))] : []),
+        ...(restart
+          ? [Story.when(Thread.send(thread, "next"))]
+          : [
+              ...interrupt,
+              Story.call(Provider.unloadThread, { threadId: thread }),
+              Story.succeed(Provider.unloadThread),
+            ]),
+        Story.turnStarts(
+          thread,
+          dropped
+            ? /^(?![\s\S]*original detail)[\s\S]*first[\s\S]*next$/
+            : /original detail[\s\S]*next$/,
+          {
+            model: "claude-sonnet-4-6",
+          },
+        ),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
+
+  it.effect.each([
+    { failure: "one read", stop: false },
+    { failure: "reads", stop: false },
+    { failure: "reads", stop: true },
+    { failure: "write", stop: true },
+  ])(
+    "joined messages stay delivered after failed $failure with Stop before running: $stop",
+    ({ failure, stop }) => {
+      const thread = Thread.ref("joined-steer-read");
+      let failReads = false;
+      let failed = false;
+      return Story.make({
+        name: "joined-steer-read",
+        providers: {
+          codex: { driver: "codex", reportsSteerAcceptance: true, scriptOpenSession: true },
+        },
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getRun: (threadId, runId) =>
+            Effect.suspend(() => {
+              if (!failReads) return store.getRun(threadId, runId);
+              failed = true;
+              failReads = failure === "reads";
+              return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
+            }),
+        }),
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "A")),
+        Story.when(Thread.steer(thread, "B")),
+        Story.succeed(Provider.openSession),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\nA\n\nB" }),
+        failure === "write"
+          ? Story.failWrites(true)
+          : Story.projection(thread, () => {
+              failReads = true;
+            }),
+        Story.succeed(Provider.startTurn),
+        failure === "write"
+          ? Story.failWrites(false)
+          : Story.projection(thread, ({ runs }) => {
+              assert.isTrue(failed);
+              assert.equal(runs[0]?.status, "running");
+              failReads = false;
+            }),
+        ...(failure === "one read"
+          ? [Story.runs(thread, ["running", "cancelled", "cancelled"])]
+          : []),
+        stop
+          ? Story.when(Thread.stop(thread))
+          : [Story.emit(Provider.turnRunning(thread)), Story.emit(Provider.turnCompleted(thread))],
+        Story.when(Thread.send(thread, "next")),
+        Story.turnStarts(thread, /next$/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.resumeQueuedRuns(),
+        Story.runs(thread, [
+          stop ? "interrupted" : "completed",
+          "cancelled",
+          "cancelled",
+          "completed",
+        ]),
+      );
+    },
+  );
+
   it.effect("retries session-open failures across backoff delays before failing the run", () => {
     const scripted = Story.make({
       name: "provider-turn-start-open-retry",
@@ -295,7 +862,64 @@ const assertStartupFailure = (thread: ThreadId, title: string) =>
     assert.equal(turnItems.findLast((item) => item.type === "error")?.title, title);
   });
 
+NodeV8.setFlagsFromString("--expose-gc");
+const collectGarbage = NodeVM.runInNewContext("gc") as () => void;
+
 describe("Regressions: Provider turn startup", () => {
+  it.effect("a turn started after a provider switch lets go of earlier handoffs", () => {
+    const thread = Thread.ref("switch-back-release");
+    const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+    const claudeModel = {
+      instanceId: ProviderInstanceId.make("claude"),
+      model: "claude-sonnet-4-6",
+    };
+    let loaded: ReadonlyArray<WeakRef<object>> = [];
+    let loadedEveryRun = false;
+    const switchStory = Story.make({
+      name: "switch-back-release",
+      defaultModel: codexModel,
+      providers: { codex: { driver: "codex" }, claude: { driver: "claudeAgent" } },
+      wrapProjectionStore: (store) => ({
+        ...store,
+        getTurnStartContext: (threadId, runId) =>
+          store.getTurnStartContext(threadId, runId).pipe(
+            Effect.tap((context) =>
+              Effect.sync(() => {
+                loadedEveryRun = !context.omittedCompletedRuns;
+                loaded = context.contextHandoffs
+                  .filter((handoff) => handoff.delivery !== undefined)
+                  .map((handoff) => new WeakRef(handoff));
+              }),
+            ),
+          ),
+      }),
+    });
+    const { codex, claude } = switchStory.providers;
+    return switchStory(
+      Story.runningTurn(thread, "First request"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.when(Thread.switchProvider(thread, claudeModel)),
+      Story.when(Thread.send(thread, "Second request")),
+      Story.call(codex.unloadThread, { threadId: thread }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(thread, /Second request/, { provider: claude, model: claudeModel.model }),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.when(Thread.switchProvider(thread, codexModel)),
+      Story.when(Thread.send(thread, "Third request")),
+      Story.call(claude.unloadThread, { threadId: thread }),
+      Story.succeed(claude.unloadThread),
+      Story.turnStarts(thread, /Third request/, { provider: codex, model: codexModel.model }),
+      Story.projection(thread, ({ runs }) => {
+        assert.equal(runs.at(-1)?.status, "running");
+        // Only a start that loads every run can reuse the loaded context for its run records.
+        assert.isTrue(loadedEveryRun);
+        assert.lengthOf(loaded, 1);
+        collectGarbage();
+        assert.isUndefined(loaded[0]?.deref());
+      }),
+    );
+  });
+
   it.effect.each([
     { carriesOver: "nothing", recovers: false },
     { carriesOver: "a turn run here", recovers: true },
