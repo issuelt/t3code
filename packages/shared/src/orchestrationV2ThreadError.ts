@@ -15,7 +15,7 @@ type FailureScanTurnItem =
 
 const limitCodes = new Set(["429", "api_error_429", "rate_limit", "provider.rate-limit"]);
 
-export function isProviderLimitFailure(failure: OrchestrationV2ProviderFailure): boolean {
+function isProviderLimitFailure(failure: OrchestrationV2ProviderFailure): boolean {
   return (
     failure.class === "usage_limit" ||
     limitCodes.has(failure.code ?? "") ||

@@ -196,7 +196,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
 const ThreadSearchTool = Tool.make("t3_thread_search", {
   ...commandTool,
   description:
-    "Search active non-subagent threads by title, branch, PR, project and messages, best match first. Quotes require a phrase. Default: your project, else all.",
+    "Search active non-subagent threads by title, branch, PR, project and messages. Quotes match a phrase. Default: your project, else all.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...FleetThreadSearchInput.fields,
