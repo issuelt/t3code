@@ -178,3 +178,26 @@ it.effect(
       );
     }).pipe(Effect.provide(layer)),
 );
+
+it.effect("t3_queue cannot park an agent promotion for a turn that cannot steer yet", () =>
+  Effect.gen(function* () {
+    const user = { createdBy: "user", creationSource: "web" } as const;
+    yield* create(callerId);
+    yield* send(callerId, "caller", user, "start_immediately");
+    yield* create(threadId);
+    yield* send(threadId, "first", user, "start_immediately");
+    yield* send(threadId, "queued", user, "queue_after_active");
+    const [first, queued] = yield* runs(threadId);
+    const refused = yield* call("t3_queue", {
+      threadId,
+      action: "promote_to_steer",
+      queuedRunId: queued!.id,
+      targetRunId: first!.id,
+    });
+    expect(refused).toMatchObject({
+      code: "orchestration_error",
+      message: expect.stringContaining("stays queued"),
+    });
+    expect((yield* runs(threadId))[1]?.steerWhenReadyRunId).toBeUndefined();
+  }).pipe(Effect.provide(layer)),
+);

@@ -109,7 +109,7 @@ export function requestResults(input: {
   readonly messages: ReadonlyArray<Message>;
   readonly steered?: ReadonlySet<MessageId>;
   readonly sourceRunId: RunId;
-  readonly failed?: boolean;
+  readonly status?: OrchestrationV2Run["status"];
   readonly text: string;
   /** The run chain's tool items; the last completed one decides whether a send was the answer. */
   readonly toolItems: ReadonlyArray<ToolItem>;
@@ -126,10 +126,15 @@ export function requestResults(input: {
   for (const message of input.messages) {
     if (message.coordination?.kind !== "request") continue;
     const { requester } = message.coordination;
-    // Ending the turn a steer joined does not end the request. Only its addressed reply
-    // (or its own run if the steer was declined) may claim the request's delivery id.
-    if (input.steered?.has(message.id) && !isHomeThreadId(requester.threadId)) continue;
-    const key = JSON.stringify([requester.environmentId, requester.threadId]);
+    // Ending a shared turn does not answer a steer. If the turn was cut short,
+    // send a separate notice for each request, leaving its reply id free.
+    const steer = input.steered?.has(message.id) && !isHomeThreadId(requester.threadId);
+    if (steer && (input.status === undefined || input.status === "completed")) continue;
+    const key = JSON.stringify([
+      requester.environmentId,
+      requester.threadId,
+      steer ? message.id : null,
+    ]);
     const group = byRequester.get(key);
     if (group) group.ids.push(message.id);
     else byRequester.set(key, { requester, ids: [message.id] });
@@ -137,11 +142,14 @@ export function requestResults(input: {
   return [...byRequester.values()].flatMap(({ requester, ids }) => {
     const requestMessageId = ids.at(-1)!;
     const home = isHomeThreadId(requester.threadId);
-    if (!home && answeredBySend(input.toolItems, requester, requestMessageId)) return [];
+    const steerNotice = !home && input.steered?.has(requestMessageId);
+    if (!home && !steerNotice && answeredBySend(input.toolItems, requester, requestMessageId))
+      return [];
     return [
       {
         requester,
         requestMessageId,
+        ...(steerNotice ? { steerNotice: true as const } : {}),
         ...(home && ids.length > 1 ? { requestMessageIds: ids } : {}),
         sourceRunId: input.sourceRunId,
         text: input.text,
@@ -150,12 +158,18 @@ export function requestResults(input: {
   });
 }
 
-export function cancelledRequest(title: string, request: string) {
+export function requestNotice(
+  title: string,
+  request: string,
+  outcome: "unread" | "failed" | "stopped",
+) {
   const excerpt = (value: string) => {
     const line = value.replace(/\s+/gu, " ").trim();
     return JSON.stringify(line.length > 80 ? line.slice(0, 79) + "…" : line);
   };
-  return `Thread ${excerpt(title)} cancelled your queued request ${excerpt(request)}. It was never read.`;
+  return outcome === "unread"
+    ? `Thread ${excerpt(title)} cancelled your queued request ${excerpt(request)}. It was never read.`
+    : `Thread ${excerpt(title)} ${outcome} before answering ${excerpt(request)}.`;
 }
 
 export function isCoordinationRun(

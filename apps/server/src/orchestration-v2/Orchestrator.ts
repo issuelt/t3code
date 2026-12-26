@@ -9396,13 +9396,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "start_immediately" };
       }
     }
-    const directMessage =
-      command.linkedSender !== undefined ||
-      (command.senderThreadId !== undefined && command.senderThreadId !== command.threadId);
+    // MCP restart names the target in dispatchMode. Auto can also resolve to a restart,
+    // but only an explicit restart is allowed to interrupt another thread.
+    const explicitRestart =
+      command.deliveryIntent === "restart" ||
+      (command.deliveryIntent === undefined && command.dispatchMode.type === "restart_active");
+    const directSteer =
+      !explicitRestart &&
+      (command.linkedSender !== undefined ||
+        (command.senderThreadId !== undefined && command.senderThreadId !== command.threadId));
     // Stop leaves the run reading as running until its provider stops. A person's
     // explicit steer still fails below. Inter-thread sends wait instead.
     if (
-      (command.deliveryIntent === "auto" || directMessage) &&
+      (command.deliveryIntent === "auto" || directSteer) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
       (yield* stopReachedRun(command, command.threadId, dispatchMode.targetRunId))
     ) {
@@ -9413,7 +9419,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // explicitly queued as a later turn is no such barrier. Once a user has waited five
     // minutes, requests and replies must also leave the running turn to finish.
     if (
-      (directMessage || (command.deliveryIntent === "auto" && command.createdBy === "agent")) &&
+      (directSteer || (command.deliveryIntent === "auto" && command.createdBy === "agent")) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
     ) {
       const pendingRuns = projection.runs.filter(
@@ -9424,7 +9430,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         pendingRuns.some(
           (run) =>
-            (!directMessage || runStartedByUser(run, projection)) &&
+            (!directSteer || runStartedByUser(run, projection)) &&
             run.steerWhenReadyRunId === undefined &&
             now - DateTime.toEpochMillis(run.requestedAt) >= QUEUED_TURN_STEER_WINDOW_MS,
         )
@@ -9466,9 +9472,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // Check under the thread lock. Even an explicit agent steer must never restart the
     // recipient's turn or interrupt its tools.
-    const unattended = command.scheduledTaskId !== undefined && command.deliveryIntent === "auto";
+    const unattended =
+      command.deliveryIntent === "auto" &&
+      (command.scheduledTaskId !== undefined || isHomeDeliveredMessage(command.threadId, command));
     if (
-      (unattended || directMessage) &&
+      (unattended || directSteer) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
       (dispatchMode.type === "restart_active" ||
         !unattendedSteerAllowed(
@@ -9534,7 +9542,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         if (
           !unattended &&
-          !directMessage &&
+          !directSteer &&
           isLiveRun(target) &&
           goalCommandStopsActiveRun(goalCommand, goal?.status ?? null) &&
           (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
@@ -14841,7 +14849,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       commandType: command.type,
       cause: "The current turn can't take this message as is, so it stays queued.",
     });
-    // Unlike Send now, a scheduled task's promotion never skips, stops, reorders or restarts.
+    // Unlike Send now, unattended promotions never skip, stop, reorder or restart.
     if (
       command.unattended === true &&
       (parsedGoalCommand !== null ||

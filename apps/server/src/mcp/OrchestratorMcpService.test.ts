@@ -5108,7 +5108,7 @@ describe("OrchestratorMcpService thread stop", () => {
       }),
   });
 
-  it.effect.each(["busy", "finished", "declined"] as const)(
+  it.effect.each(["busy", "finished", "declined", "failed", "interrupted"] as const)(
     "steers requests and accepts their own replies once (recipient %s)",
     (state) =>
       Effect.gen(function* () {
@@ -5123,8 +5123,11 @@ describe("OrchestratorMcpService thread stop", () => {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           const first = ThreadId.make("requester-one");
           const second = ThreadId.make("requester-two");
+          // The effect worker only returns results to requesters on its own environment.
+          const environmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
+            .getEnvironmentId;
           const scope = (id: ThreadId): McpInvocationScope => ({
-            environmentId: defaultEnvDescriptor.environmentId,
+            environmentId,
             requestNamespace: `provider-session:${id}`,
             thread: {
               threadId: id,
@@ -5187,7 +5190,17 @@ describe("OrchestratorMcpService thread stop", () => {
           });
           assert.deepEqual([a.delivery, b.delivery], ["steered", "steered"]);
           if (state !== "declined") yield* worker.drain();
+          const cutShort = state === "failed" || state === "interrupted";
+          if (cutShort) {
+            yield* service.sendToThread(scope(threadId), {
+              threadId: second,
+              replyToMessageId: b.messageId,
+              message: "Two",
+            });
+            yield* worker.drain();
+          }
           if (state !== "busy") {
+            const status = cutShort ? state : "completed";
             // Finish after acceptance, or just before the adapter without receipts takes the steer.
             const before = yield* orchestrator.getThreadProjection(threadId);
             const run = before.runs[0]!;
@@ -5203,7 +5216,7 @@ describe("OrchestratorMcpService thread stop", () => {
                   threadId,
                   runId: run.id,
                   occurredAt: now,
-                  payload: { ...turn, status: "completed", completedAt: now },
+                  payload: { ...turn, status, completedAt: now },
                 },
                 {
                   type: "run.updated",
@@ -5211,13 +5224,14 @@ describe("OrchestratorMcpService thread stop", () => {
                   threadId,
                   runId: run.id,
                   occurredAt: now,
-                  payload: { ...run, status: "completed", completedAt: now },
+                  payload: { ...run, status, completedAt: now },
                 },
               ],
             });
             const outbox = yield* EffectOutbox.EffectOutboxV2;
             const effects = yield* outbox.listByCommandId(commandId);
-            assert.isFalse(effects.some(({ request }) => request.type === "coordination.result"));
+            if (!cutShort)
+              assert.isFalse(effects.some(({ request }) => request.type === "coordination.result"));
             yield* worker.drain();
             if (state === "declined") {
               const { runs } = yield* orchestrator.getThreadProjection(threadId);
@@ -5237,12 +5251,20 @@ describe("OrchestratorMcpService thread stop", () => {
             assert.equal(sent.delivery, "steered");
             yield* service.sendToThread(scope(threadId), reply);
             const received = yield* orchestrator.getThreadProjection(id);
-            assert.deepEqual(
-              received.messages
-                .filter((message) => message.coordination?.kind === "response")
-                .map((message) => message.text),
-              [answer],
+            const responses = received.messages.filter(
+              (message) => message.coordination?.kind === "response",
             );
+            if (cutShort && id === first) {
+              assert.lengthOf(responses, 2);
+              assert.match(responses[0]!.text, /Busy.*(failed|stopped).*First/);
+              assert.notEqual(responses[0]!.id, responses[1]!.id);
+              assert.equal(responses[1]!.text, answer);
+            } else {
+              assert.deepEqual(
+                responses.map((message) => message.text),
+                [answer],
+              );
+            }
             assert.equal(received.runs.length, 1);
           }
           yield* worker.drain();
@@ -5261,6 +5283,12 @@ describe("OrchestratorMcpService thread stop", () => {
           assert.equal(cancellations[0]?.requester.threadId, first);
           assert.equal(cancellations[0]?.requestMessageId, queued.messageId);
           assert.match(cancellations[0]!.text, /Busy.*Later.*never read/);
+          const restart = yield* service.sendToThread(scope(first), {
+            threadId,
+            message: "Replace the task",
+            mode: "restart",
+          });
+          assert.equal(restart.delivery, "restarted");
         }).pipe(Effect.provide(layerTest));
       }),
   );

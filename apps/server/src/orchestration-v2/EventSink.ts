@@ -57,7 +57,7 @@ import {
   homeFailure,
   coordinationToolItemTypes,
   requestResults,
-  cancelledRequest,
+  requestNotice,
   restartChain,
 } from "./CoordinationDelivery.ts";
 
@@ -807,7 +807,7 @@ const layerBase: Layer.Layer<
             messages: messages.filter((message) => !unread.has(message.id)),
             steered,
             sourceRunId: event.payload.id,
-            failed: event.payload.status === "failed",
+            status: event.payload.status,
             text: event.payload.status,
             toolItems: turnItems.filter((item) => item.type !== "user_message"),
           });
@@ -823,45 +823,46 @@ const layerBase: Layer.Layer<
                 ({ streaming, text }) => !streaming && text.trim() !== "" && !isSilentAnswer(text),
               )
               .at(-1)?.text ?? event.payload.status;
-          const effects = results.map(
-            (result) =>
-              ({
-                id: `coordination-result:${[event.threadId, result.requestMessageId, event.payload.id].map(encodeURIComponent).join(":")}`,
-                commandId: stored.commandId ?? CommandId.make(`coordination-result:${event.id}`),
+          const effects = results.map((result) => {
+            const home = isHomeThreadId(result.requester.threadId);
+            const failed = home && event.payload.status === "failed";
+            const cancelledInQueue =
+              event.payload.status === "cancelled" &&
+              event.payload.startedAt === null &&
+              event.payload.userMessageId === result.requestMessageId;
+            let response = text;
+            if (failed) {
+              response = homeFailure({
+                environmentId: result.requester.environmentId,
                 threadId: event.threadId,
-                request: {
-                  type: "coordination.result",
-                  ...result,
-                  ...(event.payload.status === "failed" && isHomeThreadId(result.requester.threadId)
-                    ? {
-                        failed: true,
-                        text: homeFailure({
-                          environmentId: result.requester.environmentId,
-                          threadId: event.threadId,
-                        }),
-                      }
-                    : {
-                        text:
-                          event.payload.status === "cancelled" &&
-                          event.payload.startedAt === null &&
-                          event.payload.userMessageId === result.requestMessageId
-                            ? cancelledRequest(
-                                thread.title,
-                                messages.find((message) => message.id === result.requestMessageId)
-                                  ?.text ?? result.requestMessageId,
-                              )
-                            : event.payload.status === "completed" ||
-                                !isHomeThreadId(result.requester.threadId)
-                              ? text
-                              : cutShort(event.payload.status, text),
-                      }),
-                  ...(event.payload.status === "completed" &&
-                  isHomeThreadId(result.requester.threadId)
-                    ? { routine: true }
-                    : {}),
-                },
-              }) satisfies EffectOutbox.PendingOrchestrationEffectV2,
-          );
+              });
+            } else if (result.steerNotice || cancelledInQueue) {
+              const request = messages.find((message) => message.id === result.requestMessageId);
+              response = requestNotice(
+                thread.title,
+                request?.text ?? result.requestMessageId,
+                cancelledInQueue
+                  ? "unread"
+                  : event.payload.status === "failed"
+                    ? "failed"
+                    : "stopped",
+              );
+            } else if (home && event.payload.status !== "completed") {
+              response = cutShort(event.payload.status, text);
+            }
+            return {
+              id: `coordination-result:${[event.threadId, result.requestMessageId, event.payload.id].map(encodeURIComponent).join(":")}`,
+              commandId: stored.commandId ?? CommandId.make(`coordination-result:${event.id}`),
+              threadId: event.threadId,
+              request: {
+                type: "coordination.result",
+                ...result,
+                text: response,
+                ...(failed ? { failed: true } : {}),
+                ...(home && event.payload.status === "completed" ? { routine: true } : {}),
+              },
+            } satisfies EffectOutbox.PendingOrchestrationEffectV2;
+          });
           yield* effectOutbox.enqueue(effects);
         }
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.

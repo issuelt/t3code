@@ -215,6 +215,7 @@ export const layerExecutor: Layer.Layer<
                 : {}),
               sourceRunId: request.sourceRunId,
               ...(request.failed ? { failed: true } : {}),
+              ...(request.steerNotice ? { steerNotice: true as const } : {}),
               ...(request.routine ? { routine: true } : {}),
               text: request.text,
             };

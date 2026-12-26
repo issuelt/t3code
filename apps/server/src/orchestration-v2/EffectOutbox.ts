@@ -44,6 +44,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     requestMessageIds: Schema.optional(Schema.Array(MessageId)),
     sourceRunId: RunId,
     failed: Schema.optional(Schema.Boolean),
+    steerNotice: Schema.optional(Schema.Literal(true)),
     /** See `CoordinationResultInput.routine`. Effects stored before it existed wake Home. */
     routine: Schema.optional(Schema.Boolean),
     text: Schema.String,

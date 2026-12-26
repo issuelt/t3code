@@ -257,6 +257,8 @@ export interface CoordinationResultInput {
   readonly requestMessageId: MessageId;
   readonly sourceRunId?: RunId | undefined;
   readonly failed?: boolean;
+  /** A shared turn was cut short. The request may still receive a real reply. */
+  readonly steerNotice?: true;
   /**
    * The run completed, or the responder answered without a `homeSignal`. Home saves such a reply
    * in Activity instead of waking, unless it asks something, or Home waits for this answer or
@@ -1633,8 +1635,14 @@ const make = Effect.gen(function* () {
         CommandId.make(
           `coordination-${kind}:${[input.threadId, actor.environmentId, actor.threadId, ...parts].map(encodeURIComponent).join(":")}`,
         );
+      const replyId = resultCommandId(actor, input.requestMessageId);
+      if (input.steerNotice && (yield* hasAcceptedReceipt(replyId))) {
+        return { delivery: "recorded" as const, message: { id: MessageId.make(replyId) } };
+      }
       const id = !forHome
-        ? resultCommandId(actor, input.requestMessageId)
+        ? input.steerNotice
+          ? commandFor("steer-notice", input.requestMessageId)
+          : replyId
         : runId === undefined
           ? commandFor("reply", input.requestMessageId, input.replyMessageId ?? "")
           : commandFor(failed ? "failure" : "end", runId);

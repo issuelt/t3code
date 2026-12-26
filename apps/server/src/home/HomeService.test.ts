@@ -633,7 +633,7 @@ it.effect("returns the run's own answer to Home whatever it sent on the way", ()
     const requester = { environmentId, threadId: ThreadId.make("home:current") };
     const send = (replyToMessageId?: string, failed = false) =>
       requestResults({
-        failed,
+        status: failed ? "failed" : "completed",
         sourceRunId: RunId.make("current-run"),
         text: "Final answer B",
         messages: [{ id: MessageId.make("B"), coordination: { kind: "request", requester } }],

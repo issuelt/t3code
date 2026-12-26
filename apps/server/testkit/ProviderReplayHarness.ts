@@ -423,6 +423,7 @@ export function layerWithRegistry<Error>(
     RuntimeLayer.layerCore,
     RuntimeLayer.layerEventSink,
     EffectOutbox.layer,
+    ServerEnvironment.layerIdentity,
     // The same memoized instances the orchestrator and run execution service use.
     PreviewAgentActivity.layer,
     ThreadCommandExecutor.layer,
