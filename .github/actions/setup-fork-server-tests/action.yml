@@ -16,6 +16,9 @@ runs:
           ${{ runner.temp }}/server-store
           node_modules/.vitest-cache
         key: fork-server-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
+        # pnpm can reuse unchanged packages after a lockfile update. Vitest checks
+        # the installed lockfile before it reuses any transformed modules.
+        restore-keys: fork-server-v1-${{ runner.os }}-${{ runner.arch }}-
         lookup-only: ${{ inputs.prime == 'true' }}
 
     - name: Check out sources only when priming a missing cache
@@ -23,13 +26,13 @@ runs:
       shell: bash
       run: git sparse-checkout set --no-cone '/*' '!/.repos/' '!/apps/mobile/modules/t3-terminal/Vendor/**/*.a'
 
-    # Never seed this archive from the full store. A shard on a cold key can still use it.
+    # Main starts fresh on a miss. Shards fall back to the full store only if no filtered store exists.
     - name: Install server dependencies
       if: inputs.prime != 'true' || steps.cache.outputs.cache-hit != 'true'
       uses: ./.github/actions/setup-ci-deps
       with:
         install-args: --filter=t3... --filter=./packages/*... --filter=@t3tools/monorepo --filter=@t3tools/scripts --filter=!@t3tools/web
-        pnpm-store-dir: ${{ (inputs.prime == 'true' || steps.cache.outputs.cache-hit == 'true') && format('{0}/server-store', runner.temp) || '' }}
+        pnpm-store-dir: ${{ (inputs.prime == 'true' || steps.cache.outputs.cache-matched-key != '') && format('{0}/server-store', runner.temp) || '' }}
         save-pnpm-store: "false"
 
     # Collecting both benchmarks loads the common server imports. No test results enter the cache.
