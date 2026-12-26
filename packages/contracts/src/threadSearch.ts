@@ -26,6 +26,12 @@ export const OrchestrationSearchThreadsInput = Schema.Struct({
 });
 export type OrchestrationSearchThreadsInput = typeof OrchestrationSearchThreadsInput.Type;
 
+const partialMatch = {
+  missingWords: Schema.Array(Schema.String),
+  /** Combined inverse thread frequencies of the matched words, within this search. */
+  rarity: Schema.Finite,
+};
+
 export const OrchestrationThreadSearchMatch = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,
@@ -43,11 +49,23 @@ export const OrchestrationThreadSearchMatch = Schema.Struct({
   hits: Schema.optionalKey(Schema.Int),
   /** The message the snippet is from. Older servers omit it. */
   messageId: Schema.optionalKey(MessageId),
+  missingWords: Schema.optionalKey(partialMatch.missingWords),
+  rarity: Schema.optionalKey(partialMatch.rarity),
 });
 export type OrchestrationThreadSearchMatch = typeof OrchestrationThreadSearchMatch.Type;
 
 export const OrchestrationSearchThreadsResult = Schema.Struct({
   matches: Schema.Array(OrchestrationThreadSearchMatch),
+  /** Separate so clients that only understand message hits can still read the response. */
+  partialTitles: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        projectId: ProjectId,
+        ...partialMatch,
+      }),
+    ),
+  ),
 });
 export type OrchestrationSearchThreadsResult = typeof OrchestrationSearchThreadsResult.Type;
 

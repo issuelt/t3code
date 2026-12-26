@@ -436,6 +436,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
         ["…89abcdef/scheduled-task:7f3a9c1e/[withheld]"],
       );
       assert.deepEqual((yield* search.search({ query: "whk_secretvalue" })).matches, []);
+      assert.deepEqual((yield* search.search({ query: "rename whk_secretvalue" })).matches, []);
       // "ab" alone cannot use the index; with a longer token it narrows the hits.
       assert.deepEqual((yield* search.search({ query: "ab" })).matches, []);
       assert.lengthOf((yield* search.search({ query: "renam be" })).matches, 1);
@@ -482,6 +483,12 @@ it.layer(layerTest)("ThreadSearch", (it) => {
         );
         assert.deepEqual(
           (yield* search.searchThreads({ query: "pelican" })).matches.map((m) => m.threadId),
+          [listed],
+        );
+        assert.deepEqual(
+          (yield* search.searchThreads({ query: "rollout payload" })).matches.map(
+            (m) => m.threadId,
+          ),
           [listed],
         );
       }),
@@ -825,9 +832,29 @@ it.layer(layerTest)("ThreadSearch across scripts and without the index", (it) =>
           projections.apply,
           { discard: true },
         );
+        yield* Effect.forEach(
+          [
+            message(threadId, "croatian", "user", "Čitač izvješća"),
+            message(threadId, "short", "user", "T3"),
+          ],
+          projections.apply,
+          { discard: true },
+        );
+        const multilingual = "t3 citac 部署";
+        const acrossMessages = () =>
+          search
+            .search({ query: multilingual, projectIds: [project] })
+            .pipe(
+              Effect.map(({ matches }) =>
+                matches.map(({ threadId, missingWords }) => [threadId, missingWords]),
+              ),
+            );
+        assert.deepEqual(yield* acrossMessages(), [[threadId, undefined]]);
         // Without the indexes (an SQLite build without those FTS5 options) search scans instead.
         yield* sql`DROP TABLE orchestration_v2_message_search`;
         yield* sql`DROP TABLE orchestration_v2_message_cjk_search`;
+        assert.deepEqual(yield* acrossMessages(), [[threadId, undefined]]);
+        assert.include(yield* threadIds("resume 部署"), decomposed);
         assert.deepEqual(yield* threadIds("検索"), [threadId]);
         assert.deepEqual(yield* threadIds("fts"), [threadId]);
         // lower() folds only ASCII, so a scan still matches other scripts in any case.
@@ -1063,7 +1090,7 @@ it.layer(layerTest)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
         projections.apply,
         { discard: true },
       );
-      const run = (request: { readonly titlesOnly?: boolean }) =>
+      const run = (request: { readonly query?: string; readonly titlesOnly?: boolean }) =>
         ThreadSearch.searchThreadsWithOlderSettledRows({
           request: { query: "plover", olderSettledBefore: DateTime.formatIso(at(30)), ...request },
           search: search.search,
@@ -1081,6 +1108,15 @@ it.layer(layerTest)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
       assert.equal(withMessages.snapshotSequence, 7);
       assert.deepEqual(
         withMessages.threads?.map((row) => row.id),
+        [old],
+      );
+      const partial = yield* run({ query: "plover nest heron" });
+      assert.deepEqual(
+        partial.partialTitles?.map(({ threadId, missingWords }) => [threadId, missingWords]),
+        [[old, ["heron"]]],
+      );
+      assert.deepEqual(
+        partial.threads?.map((row) => row.id),
         [old],
       );
       const titles = yield* run({ titlesOnly: true });
@@ -1202,6 +1238,77 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
       assert.deepEqual(yield* titleIds("auth", project), [messageOnly]);
       assert.include(yield* titleIds("auth"), elsewhere);
     }),
+  );
+
+  it.effect(
+    "ranks whole conversations before partial matches and counts rare words once per thread",
+    () =>
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const search = yield* ThreadSearch.ThreadSearch;
+        const projectId = ProjectId.make("project:coverage");
+        yield* createProject(projectId);
+        const exact = ThreadId.make("exact");
+        const phrase = ThreadId.make("phrase");
+        const combined = ThreadId.make("combined");
+        const rare = ThreadId.make("rare");
+        const frequent = ThreadId.make("frequent");
+        const unrelated = ThreadId.make("unrelated");
+        yield* Effect.forEach(
+          [
+            thread(exact, projectId, { title: "Violet nebula cobalt" }),
+            thread(phrase, projectId, { title: "Images" }),
+            message(phrase, "phrase", "assistant", "Find the violet nebula cobalt image"),
+            thread(combined, projectId, { title: "Violet filter" }),
+            message(combined, "nebula", "user", "Can you see the nebula?"),
+            message(combined, "cobalt", "assistant", "With cobalt, yes"),
+            thread(rare, projectId, { title: "Cobalt" }),
+            message(rare, "rare", "assistant", "Violet"),
+            thread(frequent, projectId, { title: "Overview" }),
+            message(frequent, "frequent", "user", "Violet nebula"),
+            message(frequent, "frequent-again", "user", "To the violet nebula"),
+            thread(unrelated, projectId, { title: "Nebula" }),
+            message(unrelated, "unrelated", "user", "Nebula nebula"),
+          ],
+          projections.apply,
+          { discard: true },
+        );
+        const query = "violet nebula cobalt";
+        const { matches } = yield* search.searchThreads({ query, projectId });
+        assert.deepEqual(
+          matches.map(({ threadId, missingWords }) => [threadId, missingWords]),
+          [
+            [exact, undefined],
+            [phrase, undefined],
+            [combined, undefined],
+            [rare, ["nebula"]],
+            [frequent, ["cobalt"]],
+          ],
+        );
+        assert.deepEqual(
+          (yield* search.searchThreads({ query: `"${query}"`, projectId })).matches.map(
+            (hit) => hit.threadId,
+          ),
+          [exact, phrase],
+        );
+        assert.deepEqual(
+          (yield* search.searchThreads({ query: "violet violet qzxv plmok", projectId })).matches,
+          [],
+        );
+        assert.deepEqual(
+          (yield* search.searchThreads({
+            query: "to the violet nebula withstood another storm",
+            projectId,
+          })).matches,
+          [],
+        );
+        assert.deepEqual(
+          (yield* search.search({ query, projectIds: [projectId], limit: 2 })).matches.map(
+            (hit) => hit.threadId,
+          ),
+          [phrase, combined],
+        );
+      }),
   );
 
   it.effect("reads only the fields it scores from each candidate thread", () =>

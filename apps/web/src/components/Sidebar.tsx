@@ -1609,7 +1609,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const { results: threadSearchResults, contentMatches: threadContentResults } = searchThreadList(
     searchCandidates,
     threadSearchQuery,
-    new Map(messageOrder.keys.map((key) => [key, { leads: key === leadKey }])),
+    new Map(
+      messageOrder.keys.map((key) => [
+        key,
+        {
+          leads: key === leadKey,
+          source: serverMatchByKey.get(key)?.source,
+          quality: serverMatchByKey.get(key)?.quality,
+        },
+      ]),
+    ),
     undefined,
     {
       projectTitleOf: searchProjectTitleOf,
@@ -1628,7 +1637,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         threadId: thread.id,
       });
       const match = serverMatchByKey.get(key);
-      return match ? [[key, match] as const] : [];
+      return match && match.source !== "title" ? [[key, match] as const] : [];
     }),
   );
   const searchResultKeys = showRecentSearches

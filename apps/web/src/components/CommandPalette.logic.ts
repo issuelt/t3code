@@ -235,6 +235,7 @@ export interface CommandPaletteThreadContentMatch {
   readonly snippet: string;
   readonly query: string;
   readonly quality?: number | undefined;
+  readonly missingWords?: ReadonlyArray<string> | undefined;
 }
 
 export interface CommandPaletteItem {
@@ -793,7 +794,15 @@ export function filterCommandPaletteGroups(
         : { ...group, items: insertLead(group.items, lead, (item) => contextOnly.has(item.value)) },
     ),
     ...(otherMessages.length > 0
-      ? [{ value: "threads-messages", label, items: otherMessages }]
+      ? [
+          {
+            value: "threads-messages",
+            label: otherMessages.some((item) => !item.threadContentMatch)
+              ? resolve(msg("Threads"))
+              : label,
+            items: otherMessages,
+          },
+        ]
       : []),
   ];
 }

@@ -96,6 +96,52 @@ it("merges successful environments, and reports a failure only when none answere
   registry.dispose();
 });
 
+it("keeps full hits from an older environment above partial titles and messages", () => {
+  const projectId = ProjectId.make("project");
+  const message = {
+    projectId,
+    source: "user" as const,
+    snippet: "slow lag",
+    messageCreatedAt: null,
+  };
+  const search = createThreadSearchResultsAtomFamily<Error>({
+    getSearchAtom: (environmentId) => {
+      const result: OrchestrationSearchThreadsResult =
+        environmentId === envA
+          ? {
+              matches: [
+                {
+                  ...message,
+                  threadId: ThreadId.make("common"),
+                  missingWords: ["keyboard"],
+                  rarity: 1,
+                },
+              ],
+              partialTitles: [
+                { projectId, threadId: ThreadId.make("rare"), missingWords: ["slow"], rarity: 2 },
+              ],
+            }
+          : {
+              matches: [
+                { ...message, threadId: ThreadId.make("full"), snippet: "slow keyboard lag" },
+              ],
+            };
+      return Atom.make(AsyncResult.success(result));
+    },
+    labelPrefix: "test:thread-search",
+  });
+  const registry = AtomRegistry.make();
+  const state = registry.get(
+    search.results(makeThreadSearchKey([envA, envB], "slow keyboard lag")),
+  );
+  expect(state.matches.map(({ threadId, source }) => [threadId, source])).toEqual([
+    ["full", "user"],
+    ["rare", "title"],
+    ["common", "user"],
+  ]);
+  registry.dispose();
+});
+
 it("asks environments that omit older settled threads for their rows, with the caller's scope", () => {
   const inputs: Array<readonly [EnvironmentId, OrchestrationV2SearchThreadsInput]> = [];
   const row = { id: ThreadId.make("thread-old") } as OrchestrationV2ThreadShell;

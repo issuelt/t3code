@@ -67,30 +67,41 @@ const client = McpSchema.McpServerClient.of({
 it.effect("thread search links identify the environment that returned them", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const result = yield* server
-      .callTool({ name: "t3_thread_search", arguments: { query: "work" } })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
-    expect(result.structuredContent).toMatchObject({
-      matches: [{ link: "[Work](t3-thread://v2/mcp-core-environment/worker)" }],
+    const search = (args: Record<string, unknown>) =>
+      server
+        .callTool({ name: "t3_thread_search", arguments: { query: "work slow lag", ...args } })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    expect((yield* search({})).structuredContent).toMatchObject({
+      matches: [],
+      next: expect.stringContaining("allProjects: true"),
+    });
+    expect((yield* search({ allProjects: true })).structuredContent).toMatchObject({
+      matches: [
+        { link: "[Work](t3-thread://v2/mcp-core-environment/worker)", missingWords: ["lag"] },
+      ],
     });
   }).pipe(
     Effect.provide(
       McpHttpServer.layerThreadToolkit.pipe(
         Layer.provide(
           Layer.mock(ThreadSearch.ThreadSearch)({
-            searchThreads: () =>
+            searchThreads: ({ projectId }) =>
               Effect.succeed({
-                matches: [
-                  {
-                    threadId: ThreadId.make("worker"),
-                    projectId: ProjectId.make("project"),
-                    title: "Work",
-                    source: "title",
-                  },
-                ],
+                matches:
+                  projectId !== undefined
+                    ? []
+                    : [
+                        {
+                          threadId: ThreadId.make("worker"),
+                          projectId: ProjectId.make("project"),
+                          title: "Work",
+                          source: "title",
+                          missingWords: ["lag"],
+                        },
+                      ],
               }),
           }),
         ),

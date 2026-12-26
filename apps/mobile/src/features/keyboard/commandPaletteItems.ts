@@ -50,7 +50,10 @@ export function filterCommandPaletteItems(
   query: string,
   messageMatchKeys: ReadonlyArray<string>,
   now = Date.now(),
-  currentMessageMatches?: ReadonlyMap<string, { readonly quality?: number | undefined }>,
+  currentMessageMatches?: ReadonlyMap<
+    string,
+    { readonly quality?: number | undefined; readonly source?: string }
+  >,
   /** The key of the message match that leads; see `leadFor`. */
   leadKey: string | null = null,
 ): CommandPaletteResult[] {
@@ -126,7 +129,10 @@ export function filterCommandPaletteItems(
   for (const key of messageMatchKeys) {
     const item = threadByKey.get(key);
     if (item && !listed.has(key)) {
-      (phraseKeys.has(key) ? phrases : fromMessages).push({ ...item, fromMessages: true });
+      (phraseKeys.has(key) ? phrases : fromMessages).push({
+        ...item,
+        fromMessages: currentMessageMatches?.get(key)?.source !== "title",
+      });
     }
   }
   const lead = ranked.some((item) => item.contextOnly)

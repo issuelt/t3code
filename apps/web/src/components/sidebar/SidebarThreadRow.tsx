@@ -2391,7 +2391,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   isRouteActive: boolean;
   resultId: string;
   resultIndex: number;
-  searchMatch: EnvironmentThreadSearchMatch | null;
+  searchMatch: Exclude<EnvironmentThreadSearchMatch, { source: "title" }> | null;
   searchQuery: string;
   /** The query `searchMatch` was found for, which lags `searchQuery` while a search runs. */
   searchMatchQuery?: string;

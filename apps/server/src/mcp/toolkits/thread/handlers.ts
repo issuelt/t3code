@@ -236,14 +236,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       };
     }),
   ),
-  t3_thread_search: McpToolAccess.readsHistory(({ environmentId: _here, ...input }) =>
+  t3_thread_search: McpToolAccess.readsHistory(({ environmentId: _here, allProjects, ...input }) =>
     Effect.gen(function* () {
       const routed = yield* routeHome("threads.search", input);
       if (Option.isSome(routed)) return routed.value;
       const { caller, scope } = yield* readCaller();
-      // Like the other project tools, an omitted project means the caller's own; a client
-      // outside a thread searches every project.
-      const projectId = input.projectId ?? caller?.projectId;
+      const projectId = input.projectId ?? (allProjects ? undefined : caller?.projectId);
       return yield* searchThreads(
         { ...input, projectId },
         { environmentId: scope.environmentId, currentThreadId: scope.thread?.threadId ?? null },

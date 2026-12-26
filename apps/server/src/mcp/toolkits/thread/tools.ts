@@ -5,7 +5,6 @@ import {
   ThreadId,
   RunId,
   NonNegativeInt,
-  ProjectId,
 } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -22,10 +21,6 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import { RuntimeMode, ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import { ScheduledTask } from "@t3tools/contracts/scheduledTask";
-import {
-  OrchestrationSearchThreadsInput,
-  OrchestrationThreadSearchMatch,
-} from "@t3tools/contracts/threadSearch";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -42,6 +37,8 @@ import {
   FleetRequestRespondInput,
   FleetRequestsListResult,
   FleetThreadOrganizeInput,
+  FleetThreadSearchInput,
+  FleetThreadSearchResult,
 } from "@t3tools/contracts/home";
 import { homeRoutingDependencies } from "../../homeRouting.ts";
 
@@ -199,26 +196,13 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
 const ThreadSearchTool = Tool.make("t3_thread_search", {
   ...commandTool,
   description:
-    "Search active non-subagent threads by title, branch, PR, project, then messages. `projectId`: one project, else yours, else all outside a thread or for Home. Not exhaustive.",
+    "Search active non-subagent threads across titles, branches, PRs, projects and messages. All words first, then partial matches. Double quotes require a phrase. Defaults to your project, or all for Home and outside a thread. Pass projectId or allProjects: true. Not exhaustive.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
-    ...OrchestrationSearchThreadsInput.fields,
-    projectId: Schema.optional(ProjectId),
+    ...FleetThreadSearchInput.fields,
+    allProjects: Schema.optional(Schema.Boolean),
   }),
-  success: Schema.Struct({
-    currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
-    matches: Schema.Array(
-      Schema.Struct({
-        threadId: OrchestrationThreadSearchMatch.fields.threadId,
-        projectId: OrchestrationThreadSearchMatch.fields.projectId,
-        title: Schema.String,
-        link: Schema.optional(Schema.String),
-        source: Schema.Literals(["title", "user", "assistant"]),
-        snippet: Schema.optional(OrchestrationThreadSearchMatch.fields.snippet),
-        messageCreatedAt: Schema.optional(OrchestrationThreadSearchMatch.fields.messageCreatedAt),
-      }),
-    ),
-  }),
+  success: FleetThreadSearchResult,
   dependencies: [
     ...commandTool.dependencies,
     ThreadSearch.ThreadSearch,

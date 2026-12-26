@@ -44,6 +44,45 @@ const dashboardThreads = inProject("acmelytics", [
 
 export const cases: ReadonlyArray<SearchCase> = [
   {
+    id: "words-across-a-thread",
+    kind: "bad",
+    source: "Maintainer report, 2026-12-26: searching for t3 slow lag returned no threads.",
+    query: "t3 slow lag",
+    threads: [
+      { title: "Startup", project: "app", messages: ["Slow startup", "Slow again", "Lag"] },
+      {
+        title: "T3 performance",
+        project: "app",
+        daysAgo: 20,
+        messages: ["The sidebar is slow", "I see lag when I type"],
+      },
+    ],
+    expect: { thread: "T3 performance", within: 1, above: "Startup" },
+  },
+  {
+    id: "rare-word-in-partial-title",
+    kind: "guard",
+    source: "Multiword search, 2026-12-26: repeated common terms must not crowd out a rare title.",
+    query: "violet nebula cobalt",
+    threads: [
+      { title: "Review", project: "app", messages: ["Violet nebula", "Violet nebula"] },
+      { title: "Stargazing", project: "app", messages: ["Look for a nebula"] },
+      { title: "Violet cobalt", project: "app", daysAgo: 20 },
+    ],
+    expect: { thread: "Violet cobalt", within: 1, above: "Review" },
+  },
+  {
+    id: "message-phrase-before-loose-title",
+    kind: "guard",
+    source: "Multiword search, 2026-12-26: a phrase should still win over scattered words.",
+    query: "slow keyboard",
+    threads: [
+      { title: "Keyboard is slow", project: "app" },
+      { title: "Input", project: "app", messages: ["Investigate slow keyboard"], daysAgo: 10 },
+    ],
+    expect: { thread: "Input", within: 1, above: "Keyboard is slow" },
+  },
+  {
     id: "mention-of-a-project",
     kind: "bad",
     source:

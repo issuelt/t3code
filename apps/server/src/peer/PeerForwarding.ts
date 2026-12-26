@@ -199,6 +199,8 @@ const make = Effect.gen(function* () {
     const { environmentId: _target, ...args } = encoded;
     // These tools always return full rows over a link. Older peers reject the display option.
     if (toolName === "t3_thread_list" || toolName === "orchestrator_capabilities") delete args.full;
+    // Linked callers already search all projects unless they name one. Older peers reject this option.
+    if (toolName === "t3_thread_search") delete args.allProjects;
     yield* assertWithinLinkAccess(environmentId, args.runtimeMode);
     // A pending upload lives here, so it cannot go with the call.
     if (Array.isArray(args.attachments) && args.attachments.length > 0) {

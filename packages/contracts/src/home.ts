@@ -337,6 +337,7 @@ export const FleetThreadSearchInput = Schema.Struct({
 export type FleetThreadSearchInput = typeof FleetThreadSearchInput.Type;
 
 export const FleetThreadSearchResult = Schema.Struct({
+  next: Schema.optional(Schema.String),
   currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   matches: Schema.Array(
     Schema.Struct({
@@ -347,6 +348,7 @@ export const FleetThreadSearchResult = Schema.Struct({
       source: Schema.Literals(["title", "user", "assistant"]),
       snippet: Schema.optional(OrchestrationThreadSearchMatch.fields.snippet),
       messageCreatedAt: Schema.optional(OrchestrationThreadSearchMatch.fields.messageCreatedAt),
+      missingWords: Schema.optional(Schema.Array(Schema.String)),
     }),
   ),
 });
