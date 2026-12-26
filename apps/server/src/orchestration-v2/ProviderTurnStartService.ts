@@ -1121,6 +1121,30 @@ export const layer: Layer.Layer<
       );
     });
 
+    // A steering restart snapshots its own run before the old provider confirms a drop.
+    // Only messages still delivered on that run belong in the replacement's history.
+    const refreshRestartHistory = Effect.fn("ProviderTurnStartService.refreshRestartHistory")(
+      function* (handoff: OrchestrationV2ContextHandoff) {
+        const { history, targetRunId, threadId } = handoff;
+        if (handoff.strategy !== "full_thread_summary" || !history) return handoff;
+        const onTargetRun = (message: (typeof history.messages)[number]) =>
+          message.role === "user" && message.threadId === threadId && message.runId === targetRunId;
+        if (!history.messages.some(onTargetRun)) return handoff;
+        const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+          turnItemRunId: targetRunId,
+          turnItemTypes: ["user_message"],
+          turnItemStatuses: ["completed"],
+        });
+        const delivered = new Set(turnItems.map((item) => item.id));
+        const messages = history.messages.filter(
+          (message) => !onTargetRun(message) || delivered.has(message.itemId),
+        );
+        return messages.length === history.messages.length
+          ? handoff
+          : { ...handoff, history: { ...history, messages } };
+      },
+    );
+
     const start = Effect.fn("orchestrationV2.providerTurnStart.start")(function* (
       input: {
         readonly threadId: ThreadId;
@@ -1283,11 +1307,14 @@ export const layer: Layer.Layer<
       const isSideChatHandoff = (handoff: OrchestrationV2ContextHandoff) =>
         projection.thread.lineage.sideChat === true &&
         ContextHandoffService.isSideChatContextHandoff(handoff);
-      const handoffs = projection.contextHandoffs.filter(
-        (handoff) =>
-          !isSideChatHandoff(handoff) &&
-          (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
-          isPendingForRun(handoff),
+      const handoffs = yield* Effect.forEach(
+        projection.contextHandoffs.filter(
+          (handoff) =>
+            !isSideChatHandoff(handoff) &&
+            (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
+            isPendingForRun(handoff),
+        ),
+        refreshRestartHistory,
       );
       // Carried forward until a provider turn accepts them, and re-sent when a fresh native
       // session rebuilds full history (provider switch, resume recovery, or rewind). A fresh

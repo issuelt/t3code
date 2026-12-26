@@ -1,6 +1,7 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
+import type * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
@@ -10,6 +11,8 @@ export class ThreadCommandExecutor extends Context.Service<
   KeyedLock.KeyedLock<ThreadId> & {
     /** Under the thread lock, finish recording an accepted prompt before reusing its queue. */
     readonly pendingJoinedSteers: Map<ThreadId, Effect.Effect<void, unknown>>;
+    /** Stop before the first provider turn has no interrupt effect to await. */
+    readonly startingJoinedPrompts: Map<RunId, Deferred.Deferred<void>>;
     /**
      * One thread deletion plans and commits at a time: each decides what its deleted fork
      * sources keep for the forks still alive. A fork takes it too, as it can add to what is kept.
@@ -24,6 +27,7 @@ export const make = Effect.gen(function* () {
   return ThreadCommandExecutor.of({
     ...(yield* KeyedLock.make<ThreadId>()),
     pendingJoinedSteers: new Map(),
+    startingJoinedPrompts: new Map(),
     withDeletionLock: Effect.fn("ThreadCommandExecutor.withDeletionLock")(function* <A, E, R>(
       effect: Effect.Effect<A, E, R>,
     ) {

@@ -1580,6 +1580,14 @@ export const layer: Layer.Layer<
         const childSnapshotPendingWork = new Set<ProviderThreadId>();
         let rootTurnOwnershipChecked = false;
         const promptAccepted = yield* Deferred.make<boolean>();
+        const startingPrompts = threadCommands.startingJoinedPrompts;
+        const confirmation = input.onPromptAccepted ? Deferred.makeUnsafe<void>() : undefined;
+        const finishConfirmation = confirmation
+          ? Effect.suspend(() => {
+              startingPrompts.delete(input.run.id);
+              return Deferred.succeed(confirmation, undefined);
+            })
+          : Effect.void;
         let joinedSteers: JoinedSteers | undefined;
         const pendingSteers = threadCommands.pendingJoinedSteers;
         const settlePrompt = input.onPromptAccepted?.pipe(
@@ -2500,6 +2508,7 @@ export const layer: Layer.Layer<
             ]);
             const [stored, owned] = yield* threadCommands.withLock(input.run.threadId, storeTurn);
             storedEventCount = stored;
+            if (owned) yield* finishConfirmation;
             if (!owned) {
               // Steering also supersedes an attempt. Only a recorded Stop should end its children.
               const closeSession =
@@ -2576,6 +2585,7 @@ export const layer: Layer.Layer<
             yield* Ref.set(rootTerminalSeen, true);
             yield* launches.finish(input.attempt.id, event.status === "completed");
             yield* finalizeRootRun(event);
+            yield* finishConfirmation;
           }
           if (event.type === "background_work.updated") {
             if (event.pending) {
@@ -2881,6 +2891,7 @@ export const layer: Layer.Layer<
             ),
             Effect.ensuring(endPreviewActivity),
             Effect.ensuring(closeEventSubscription),
+            Effect.ensuring(finishConfirmation),
           );
 
         // A provider turn is a sign that the session is still alive. Keep
@@ -2946,6 +2957,8 @@ export const layer: Layer.Layer<
           ...(settlePrompt
             ? {
                 onPromptOffer: Effect.sync(() => {
+                  if (confirmation && !promptOffered)
+                    startingPrompts.set(input.run.id, confirmation);
                   promptOffered = true;
                 }),
               }
@@ -3014,6 +3027,7 @@ export const layer: Layer.Layer<
             if (Exit.isFailure(exit) && !(promptOffered && Cause.hasInterruptsOnly(exit.cause))) {
               return Deferred.succeed(promptAccepted, false);
             }
+            if (confirmation && !promptOffered) startingPrompts.set(input.run.id, confirmation);
             const accepted = Deferred.succeed(promptAccepted, true);
             return settlePrompt ? recordPrompt(false).pipe(Effect.ensuring(accepted)) : accepted;
           }),

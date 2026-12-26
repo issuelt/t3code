@@ -30,7 +30,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { withSenderNoteFor } from "@t3tools/provider-core/server/agentMessageLabel";
 
-const INTERRUPT_CONFIRMATION_TIMEOUT = "2 seconds";
+export const INTERRUPT_CONFIRMATION_TIMEOUT = "2 seconds";
 
 export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnControlError>()(
   "ProviderTurnControlError",

@@ -241,6 +241,7 @@ import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { INTERRUPT_CONFIRMATION_TIMEOUT } from "./ProviderTurnControlService.ts";
 import {
   DispatchModeLimit,
   exceededDispatchModeLimit,
@@ -3192,9 +3193,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // Queue positions only order messages within their lane. Keep Send now ahead of older
   // notifications until the rewind waiter has reacquired the thread lock.
   const rewindStarts = new Map<ThreadId, { runId: RunId; selected: boolean }>();
-  const stoppingRestarts = new Map<
+  const stoppingPrompts = new Map<
     ThreadId,
-    { runId: RunId; settled: boolean; held: boolean | undefined }
+    { runId: RunId; settled: boolean; held: boolean | undefined; beforeStart: boolean }
   >();
 
   /**
@@ -3252,7 +3253,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     ) {
       // Send now names a specific message. Automatic starts must wait for the missing queue entries.
-      if (options?.queuedRunId === undefined && stoppingRestarts.has(threadId)) return;
+      if (options?.queuedRunId === undefined && stoppingPrompts.has(threadId)) return;
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,
@@ -4612,7 +4613,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId,
       unread.flatMap((item) => byItem.get(item.id)?.id ?? []),
     );
-    const stopping = stoppingRestarts.get(threadId);
+    const stopping = stoppingPrompts.get(threadId);
     const placed = [];
     for (const item of unread) {
       const run = projection.runs.find((candidate) => candidate.id === item.runId);
@@ -4749,17 +4750,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const scope = yield* Effect.scope;
-  // Stop can settle the replacement before the old provider says which messages
-  // it dropped. Place all unread messages together once that interrupt finishes.
-  const waitForRestartInterrupt = Effect.fn("Orchestrator.waitForRestartInterrupt")(function* (
+  // Stop can settle the run before the provider says which messages it dropped.
+  // Place all unread messages together before releasing the queue.
+  const waitForStoppedPrompt = Effect.fn("Orchestrator.waitForStoppedPrompt")(function* (
     threadId: ThreadId,
     runId: RunId,
-    effectId: string,
+    interrupt: string | Deferred.Deferred<void>,
     held: boolean | undefined,
   ) {
-    const stopping = { runId, settled: false, held };
-    stoppingRestarts.set(threadId, stopping);
-    yield* effectOutbox.awaitSettled(effectId).pipe(
+    const stopping = { runId, settled: false, held, beforeStart: typeof interrupt !== "string" };
+    stoppingPrompts.set(threadId, stopping);
+    const settled =
+      typeof interrupt === "string"
+        ? effectOutbox.awaitSettled(interrupt)
+        : Deferred.await(interrupt).pipe(
+            Effect.timeoutOption(INTERRUPT_CONFIRMATION_TIMEOUT),
+            Effect.asVoid,
+          );
+    yield* settled.pipe(
       Effect.ignore({ log: true }),
       Effect.andThen(
         threadDispatch.withLock(
@@ -4769,8 +4777,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             yield* requeueUnreadSteers(threadId, [runId]).pipe(
               Effect.ensuring(
                 Effect.sync(() => {
-                  if (stoppingRestarts.get(threadId) === stopping)
-                    stoppingRestarts.delete(threadId);
+                  if (stoppingPrompts.get(threadId) === stopping) stoppingPrompts.delete(threadId);
                 }),
               ),
             );
@@ -9101,7 +9108,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     yield* ensureWithinTurnInputLimit(command, command.text);
-    const stopping = stoppingRestarts.get(command.threadId);
+    const stopping = stoppingPrompts.get(command.threadId);
     const keepRunIds = [
       stopping?.runId,
       command.manualContinuationOfRunId,
@@ -10172,7 +10179,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? undefined
         : projection.runs.find((run) => run.id === deferred.runId && run.status === "queued");
     const stoppingRun =
-      stopping === undefined || (stopping.held && sentByUserFromClient)
+      stopping === undefined || (sentByUserFromClient && (stopping.held ?? stopping.beforeStart))
         ? undefined
         : projection.runs.find((run) => run.id === stopping.runId);
     const queueBehindRun =
@@ -20905,7 +20912,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     // The provider can still be deciding which messages to return when the user changes the queue.
-    const stopping = stoppingRestarts.get(commandThreadId(command));
+    const stopping = stoppingPrompts.get(commandThreadId(command));
     if (stopping) {
       if (command.type === "queue.hold" || command.type === "thread.stop") stopping.held = true;
       if (
@@ -20932,11 +20939,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           event.payload.runId !== null
         ) {
           stoppedRun = true;
-          if (restart?.runId === event.payload.runId) {
-            yield* waitForRestartInterrupt(
+          const interrupt =
+            restart?.runId === event.payload.runId
+              ? restart.effectId
+              : plan.cancelUnsettledEffects &&
+                threadDispatch.startingJoinedPrompts.get(event.payload.runId);
+          if (interrupt) {
+            threadDispatch.startingJoinedPrompts.delete(event.payload.runId);
+            yield* waitForStoppedPrompt(
               command.threadId,
-              restart.runId,
-              restart.effectId,
+              event.payload.runId,
+              interrupt,
               event.payload.holdQueue && !event.payload.resumeUnread ? true : undefined,
             );
           }
