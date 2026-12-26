@@ -168,7 +168,7 @@ import {
   codexSoundDeliveryFailure,
   codexSoundResult,
   codexSoundText,
-  hasCodexSoundError,
+  inspectCodexSoundResult,
   isCodexSoundTool,
   saveCodexSound,
   type CodexSoundClip,
@@ -2292,7 +2292,7 @@ function compactCodexLogFrame(frame: unknown): unknown {
     if (
       type === "mcpToolCall" &&
       isCodexSoundTool({ server, tool }) &&
-      hasCodexSoundError(item.result)
+      inspectCodexSoundResult(item.result).failure !== undefined
     ) {
       return frame;
     }

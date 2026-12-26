@@ -443,6 +443,7 @@ describe("CodexAdapter native protocol logging", () => {
       for (const result of [
         { content: [{ type: "text", text: "Unavailable", isError: true }] },
         { content: [], structuredContent: { isError: true, message: "Unavailable" } },
+        { content: [{ ...soundWire.item.result.content[0], size: 0, _meta: {} }] },
       ]) {
         yield* log(
           completed({
