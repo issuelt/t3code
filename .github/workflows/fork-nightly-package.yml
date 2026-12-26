@@ -11,11 +11,11 @@ on:
         required: true
         type: string
       mac_runner:
-        description: GitHub-hosted runner for the macOS build
+        description: GitHub-hosted Arm64 Mac. Try the other image on a fresh dispatch if no Mac comes online.
         required: false
         default: macos-26
         type: choice
-        options: [macos-26]
+        options: [macos-26, xcode-27]
 
 concurrency:
   # A label other than full-tests gets its own group, so it cannot cancel a running check.
@@ -28,9 +28,6 @@ permissions:
   contents: read
   actions: read
   pull-requests: read
-
-env:
-  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
 
 jobs:
   # A nightly comes only from a pull request that also ran Fork Full Tests. Others build the
@@ -122,7 +119,11 @@ jobs:
       !contains(fromJSON(needs.version.outputs.reuse).*.name, 'desktop-mac-arm64')
     needs: version
     name: Build ${{ matrix.platform }}-${{ matrix.arch }}
-    runs-on: macos-26
+    # The packaged helper must run on macOS 26 or newer. A runs-on list requires
+    # every label, and two matrix rows could sign and upload the same build twice.
+    runs-on: ${{ inputs.mac_runner == 'xcode-27' && 'xcode-27' || 'macos-26' }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.mac_runner == 'xcode-27' && '27.1' || '26.3' }}.app/Contents/Developer
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -134,6 +135,16 @@ jobs:
             rust_target: aarch64-apple-darwin
             resource_key: darwin-arm64
     steps:
+      - name: Check hosted Mac toolchain
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(uname -m)" == arm64 ]]
+          macos="$(sw_vers -productVersion)"
+          sdk="$(xcrun --sdk macosx --show-sdk-version)"
+          xcodebuild -version
+          echo "macOS $macos, SDK $sdk"
+          [[ "${macos%%.*}" -ge 26 && "${sdk%%.*}" -ge 26 ]]
+
       - name: Checkout
         shell: bash
         run: |
@@ -215,6 +226,10 @@ jobs:
             helper="$app/Contents/Resources/apple-speech/t3-apple-speech"
             test -x "$helper"
             xcrun lipo "$helper" -verify_arch arm64
+            app_min="$(plutil -extract LSMinimumSystemVersion raw -o - "$app/Contents/Info.plist")"
+            speech_min="$(xcrun otool -arch arm64 -l "$helper" | awk '$1 == "minos" { print $2 }')"
+            echo "Minimum macOS for the app is $app_min and for Apple Speech is $speech_min"
+            [[ "$app_min" == 13.0 && "$speech_min" == 26.0 ]]
             status=0
             output=$("$helper" 2>&1) || status=$?
             if [[ $status != 64 || $output != "Unknown command." ]]; then

@@ -224,6 +224,7 @@ function nightly(id, missing = []) {
     [mac]: [
       {
         ...job("Build mac-arm64", [
+          "Check hosted Mac toolchain",
           "Recheck tested main before signing",
           "Import fork macOS signing certificate",
           "Build desktop artifact",
@@ -362,6 +363,39 @@ test("a dispatch after a Mac shortage keeps the version and four completed platf
   assert.deepEqual((await plan([`v${nightlyVersion}`])).reuse, []);
 });
 
+test("only a single approved hosted Arm64 Mac can build or supply the nightly", async () => {
+  for (const label of ["macos-26", "xcode-27"]) {
+    const source = nightly(1, [android]);
+    source.builds[mac][0].labels = [label];
+    const current = nightly(9);
+    current.builds[mac][0].labels = [label];
+    const { plan, check } = releases(current, source);
+    await check();
+    assert((await plan()).reuse.some((item) => item.name === mac));
+    restore(current, source, [mac]);
+    await check();
+    source.builds[mac][0].runner_group_name = "Default";
+    assert(!(await plan()).reuse.some((item) => item.name === mac));
+    await assert.rejects(check(), /Unexpected runner group/);
+  }
+
+  const current = nightly(9);
+  const { check } = releases(current);
+  for (const labels of [
+    ["macos-15"],
+    ["macos-26-intel"],
+    ["xcode-27-xlarge"],
+    ["macos-26", "xcode-27"],
+    [],
+  ]) {
+    current.builds[mac][0].labels = labels;
+    await assert.rejects(check(), /Unexpected runner/);
+  }
+  current.builds[mac][0].labels = ["xcode-27"];
+  current.builds[mac][0].steps[0].conclusion = "skipped";
+  await assert.rejects(check(), /Check hosted Mac toolchain/);
+});
+
 test("promotion independently rejects foreign, stale or incomplete evidence", async () => {
   for (const [reason, change] of Object.entries({
     commit: (source) => {
@@ -419,7 +453,8 @@ test("promotion independently rejects foreign, stale or incomplete evidence", as
       source.builds[linux][0].runner_group_name = "Default";
     },
     mac: (_, final) => {
-      final.builds[mac][0].steps.splice(3, 1);
+      final.builds[mac][0].steps.find((step) => step.name.includes("Apple Speech")).conclusion =
+        "skipped";
     },
     extra: (_, final) => {
       final.jobs.push(job("other", []));
