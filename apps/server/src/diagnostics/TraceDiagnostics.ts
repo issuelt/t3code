@@ -7,6 +7,7 @@ import type {
   ServerTraceDiagnosticsSpanOccurrence,
   ServerTraceDiagnosticsSpanSummary,
 } from "@t3tools/contracts/server";
+import { TRACE_CAUSE_WINDOW } from "@t3tools/shared/observability";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -120,11 +121,6 @@ function readExitTag(exit: unknown): string | null {
   return toStringValue(exit._tag);
 }
 
-function readExitCause(exit: unknown): string {
-  if (!isRecordObject(exit) || !("cause" in exit)) return "Failure";
-  return toStringValue(exit.cause)?.trim() ?? "Failure";
-}
-
 function isTraceEvent(value: unknown): value is TraceEventLike {
   return typeof value === "object" && value !== null;
 }
@@ -217,11 +213,24 @@ export function makeTraceDiagnosticsAggregator(
     string,
     { count: number; failureCount: number; totalDurationMs: number; maxDurationMs: number }
   >();
+  const causesBySpan = new Map<string, string>();
   const failuresByKey = new Map<string, ServerTraceDiagnosticsFailureSummary>();
   const latestFailures: ServerTraceDiagnosticsRecentFailure[] = [];
   const slowestSpans: ServerTraceDiagnosticsSpanOccurrence[] = [];
   const latestWarningAndErrorLogs: ServerTraceDiagnosticsLogEvent[] = [];
   const logLevelCounts: Record<string, number> = {};
+
+  function readExitCause(exit: unknown, spanId: string): string {
+    if (!isRecordObject(exit)) return "Failure";
+    const source = toStringValue(exit.causeSpanId);
+    const cause = toStringValue(exit.cause)?.trim() ?? "Failure";
+    if (source) return causesBySpan.get(source) ?? cause;
+    causesBySpan.set(spanId, cause);
+    if (causesBySpan.size > TRACE_CAUSE_WINDOW) {
+      causesBySpan.delete(causesBySpan.keys().next().value!);
+    }
+    return cause;
+  }
 
   const addLine = (line: string) => {
     if (line.trim().length === 0) return;
@@ -309,7 +318,7 @@ export function makeTraceDiagnosticsAggregator(
       endedAt ??= DateTime.makeUnsafe(endedAtMs);
       const cause =
         exitTag === "Failure"
-          ? readExitCause(parsed.exit)
+          ? readExitCause(parsed.exit, spanId)
           : (toStringValue(status.message)?.trim() ?? "Failure");
       insertBounded(
         latestFailures,

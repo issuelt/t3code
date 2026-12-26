@@ -33,4 +33,6 @@ t3 trace summary --since 30m        # Spans ended in the last 30 minutes
 t3 trace summary --since 2h --limit 50
 ```
 
+By default, the server keeps failures, interruptions and slow operations, and samples fast successes. Counts and timings reflect that sample. For a full trace, restart the server with `T3CODE_TRACE_MIN_LEVEL=Debug` before reproducing the problem. Unset it and restart afterward to reduce disk writes.
+
 Pass `--base-dir <path>` (or set `T3CODE_HOME`) for a non-default data directory.

@@ -65,7 +65,9 @@ export const DEFAULT_SIGNAL_EXPORT: SignalExport = {
   exportIntervalMs: 10_000,
 };
 
+const SLOW_SPAN_NANOS = 100_000_000n;
 const FLUSH_BUFFER_THRESHOLD = 256;
+export const TRACE_CAUSE_WINDOW = FLUSH_BUFFER_THRESHOLD;
 
 export type TraceAttributes = Readonly<Record<string, unknown>>;
 
@@ -109,6 +111,7 @@ export interface EffectTraceRecord extends BaseTraceRecord {
     | {
         readonly _tag: "Failure";
         readonly cause: string;
+        readonly causeSpanId?: string;
       };
 }
 
@@ -162,6 +165,7 @@ export function causeErrorTag(cause: Cause.Cause<unknown>): string {
 }
 
 export interface TraceSinkOptions {
+  readonly compactFailures?: boolean;
   readonly filePath: string;
   readonly maxBytes: number;
   readonly maxFiles: number;
@@ -424,6 +428,11 @@ const URL_CREDENTIAL_PARAMS = /(^|[?&"\s])(wsTicket|dpop)=[^&#"\\\s]*/g;
 const redactUrlCredentials = (text: string) =>
   text.replace(URL_CREDENTIAL_PARAMS, "$1$2=<redacted>");
 
+function encodeTraceLine(record: TraceRecord) {
+  const text = `${redactUrlCredentials(JSON.stringify(record))}\n`;
+  return { text, bytes: Buffer.byteLength(text) };
+}
+
 export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: TraceSinkOptions) {
   const sink = yield* makeAsyncRotatingFileSink({
     filePath: options.filePath,
@@ -433,6 +442,7 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
 
   let buffer: Array<{ readonly text: string; readonly bytes: number }> = [];
   let bufferBytes = 0;
+  const causes = new Map<string, string>();
   const maxBufferBytes = Math.max(options.maxBytes, 4 * 1024 * 1024);
   const wakeRequests = yield* Queue.sliding<void>(1);
   const flushRequests = yield* Queue.sliding<void>(1);
@@ -446,12 +456,43 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
     durationMs: 0,
   };
 
+  function encode(record: TraceRecord) {
+    if (
+      !options.compactFailures ||
+      record.type !== "effect-span" ||
+      record.exit._tag !== "Failure" ||
+      buffer.length >= TRACE_CAUSE_WINDOW ||
+      bufferBytes >= options.maxBytes
+    ) {
+      return encodeTraceLine(record);
+    }
+
+    const { cause } = record.exit;
+    const newline = cause.indexOf("\n");
+    if (newline < 0 || cause.length - newline < 64) return encodeTraceLine(record);
+
+    // Propagated failures repeat the same stack. Keep the source and references in one append
+    // so even the oldest rotated file can be read on its own.
+    const causeSpanId = causes.get(cause);
+    if (!causeSpanId) {
+      const line = encodeTraceLine(record);
+      if (bufferBytes + line.bytes <= options.maxBytes) causes.set(cause, record.spanId);
+      return line;
+    }
+    const line = encodeTraceLine({
+      ...record,
+      exit: { _tag: "Failure", cause: cause.slice(0, newline), causeSpanId },
+    });
+    return bufferBytes + line.bytes <= options.maxBytes ? line : encodeTraceLine(record);
+  }
+
   const flushBuffered = Effect.gen(function* () {
     if (buffer.length === 0) {
       return;
     }
 
     const records = buffer;
+    causes.clear();
     buffer = [];
     bufferBytes = 0;
     let persistedCount = 0;
@@ -550,15 +591,14 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
     filePath: options.filePath,
     push(record) {
       try {
-        const text = `${redactUrlCredentials(JSON.stringify(record))}\n`;
-        const bytes = Buffer.byteLength(text);
-        if (bytes > options.maxBytes) return;
-        if (bufferBytes + bytes > maxBufferBytes) {
+        const line = encode(record);
+        if (line.bytes > options.maxBytes) return;
+        if (bufferBytes + line.bytes > maxBufferBytes) {
           droppedCount++;
           return;
         }
-        buffer.push({ text, bytes });
-        bufferBytes += bytes;
+        buffer.push(line);
+        bufferBytes += line.bytes;
         if (buffer.length === 1) {
           Queue.offerUnsafe(wakeRequests, undefined);
         }
@@ -573,6 +613,7 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
     flushSync() {
       if (buffer.length === 0) return;
       const text = buffer.map((record) => record.text).join("");
+      causes.clear();
       buffer = [];
       bufferBytes = 0;
       try {
@@ -639,6 +680,7 @@ class LocalFileSpan implements Tracer.Span {
   status: Tracer.SpanStatus;
   attributes: Map<string, unknown>;
   events: Array<[name: string, startTime: bigint, attributes: Record<string, unknown>]>;
+  private retained = false;
   private readonly delegate: Tracer.Span;
   private readonly sampleRoutineSpans: boolean;
   private readonly push: (record: EffectTraceRecord) => void;
@@ -669,6 +711,7 @@ class LocalFileSpan implements Tracer.Span {
   }
 
   end(endTime: bigint, exit: Exit.Exit<unknown, unknown>): void {
+    if (this.status._tag === "Ended") return;
     // Cached lookup fibers retain parent spans. Traces need success status, not result payloads.
     const traceExit = ExitRuntime.isSuccess(exit) ? ExitRuntime.void : exit;
     this.status = {
@@ -679,20 +722,45 @@ class LocalFileSpan implements Tracer.Span {
     };
     this.delegate.end(endTime, redactExitCredentials(traceExit));
 
-    if (this.sampled && !(this.sampleRoutineSpans && this.isDroppableRoutine(endTime, traceExit))) {
+    if (!this.sampled) return;
+    if (!this.sampleRoutineSpans || this.retained) {
+      this.retained = true;
       this.push(spanToTraceRecord(this));
+      return;
+    }
+    if (this.isQuietSuccess(endTime, traceExit) && !keepRoutineSample(this.spanId)) return;
+
+    // A fork can outlive its parent. Emit skipped ancestors now and mark open ones for their end.
+    let span: Tracer.AnySpan | undefined = this;
+    while (
+      span instanceof LocalFileSpan &&
+      span.push === this.push &&
+      span.sampled &&
+      !span.retained
+    ) {
+      span.retained = true;
+      if (span.status._tag === "Ended") span.push(spanToTraceRecord(span));
+      span = Option.getOrUndefined(span.parent);
     }
   }
 
-  // Keyed per span: background fibers share the boot trace, and recurring ticks reuse one parent span.
-  private isDroppableRoutine(endTime: bigint, exit: Exit.Exit<unknown, unknown>): boolean {
+  private isQuietSuccess(endTime: bigint, exit: Exit.Exit<unknown, unknown>): boolean {
+    const routine =
+      this.attributes.get("db.system.name") === "sqlite" ||
+      this.attributes.get(ROUTINE_ATTRIBUTE) === true;
+    const httpStatus = this.attributes.get("http.response.status_code");
     return (
-      (this.attributes.get("db.system.name") === "sqlite" ||
-        this.attributes.get(ROUTINE_ATTRIBUTE) === true) &&
       ExitRuntime.isSuccess(exit) &&
       this.events.length === 0 &&
-      endTime - this.status.startTime < SLOW_ROUTINE_SPAN_NANOS &&
-      !keepRoutineSample(this.spanId)
+      endTime - this.status.startTime < (routine ? SLOW_ROUTINE_SPAN_NANOS : SLOW_SPAN_NANOS) &&
+      !(typeof httpStatus === "number" && httpStatus >= 400) &&
+      !this.attributes.has("error.type") &&
+      !this.attributes.has("memory.heap_growth_bytes") &&
+      !this.attributes.has("startup.phase") &&
+      this.name !== "server.startup" &&
+      this.name !== "server.shutdown" &&
+      this.name !== "server.heap.spike" &&
+      this.name !== "server.eventLoop.stall"
     );
   }
 
@@ -724,15 +792,7 @@ class LocalFileSpan implements Tracer.Span {
 export const makeLocalFileTracer = Effect.fn("makeLocalFileTracer")(function* (
   options: LocalFileTracerOptions,
 ) {
-  const sink =
-    options.sink ??
-    (yield* makeTraceSink({
-      filePath: options.filePath,
-      maxBytes: options.maxBytes,
-      maxFiles: options.maxFiles,
-      batchWindowMs: options.batchWindowMs,
-      ...(options.onFlush ? { onFlush: options.onFlush } : {}),
-    }));
+  const sink = options.sink ?? (yield* makeTraceSink(options));
 
   const delegate =
     options.delegate ??

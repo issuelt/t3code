@@ -377,32 +377,89 @@ describe("CodexAdapter runtime policy", () => {
 });
 
 describe("CodexAdapter native protocol logging", () => {
+  const providerSessionId = ProviderSessionId.make("provider-session-1");
+  const capture = (traceMinLevel: "Info" | "Debug") => {
+    const writes: Array<{ readonly event: unknown; readonly threadId: ThreadId | null }> = [];
+    const logger: ProviderEventLoggers.EventNdjsonLogger = {
+      filePath: "unused",
+      write: (event, threadId) =>
+        Effect.sync(() => {
+          writes.push({ event, threadId });
+        }),
+      close: () => Effect.void,
+    };
+    const log = CodexAdapter.makeCodexAppServerProtocolLogger({
+      traceMinLevel,
+      nativeEventLogger: logger,
+      providerSessionId,
+    });
+    assert.isDefined(log);
+    return { log, writes };
+  };
+
+  it.effect("keeps tool failures and skips reading successful output unless tracing in full", () =>
+    Effect.gen(function* () {
+      const { log, writes } = capture("Info");
+      const notification = (method: string, params: unknown) =>
+        ({ direction: "incoming", stage: "decoded", payload: { method, params } }) as const;
+      const usage = notification("thread/tokenUsage/updated", { threadId: "thread" });
+      const completed = (item: unknown) =>
+        notification("item/completed", { threadId: "thread", turnId: "turn", item });
+      let reads = 0;
+      const success = completed({
+        type: "mcpToolCall",
+        id: "tool",
+        status: "completed",
+        durationMs: 20,
+        get result() {
+          reads++;
+          return { content: ["generated output"] };
+        },
+      });
+      yield* log(usage);
+      yield* log(success);
+      assert.equal(reads, 0);
+      assert.nestedPropertyVal(writes[0]?.event, "event.payload.params.item.id", "tool");
+      assert.nestedPropertyVal(writes[0]?.event, "event.payload.params.item.durationMs", 20);
+      yield* log(completed({ type: "mcpToolCall", status: "failed", error: { message: "fault" } }));
+      yield* log(
+        completed({
+          type: "commandExecution",
+          status: "completed",
+          exitCode: 1,
+          aggregatedOutput: "failed",
+        }),
+      );
+      assert.nestedPropertyVal(
+        writes[1]?.event,
+        "event.payload.params.item.error.message",
+        "fault",
+      );
+      assert.nestedPropertyVal(
+        writes[2]?.event,
+        "event.payload.params.item.aggregatedOutput",
+        "failed",
+      );
+      const debug = capture("Debug");
+      yield* debug.log(usage);
+      yield* debug.log(success);
+      assert.nestedPropertyVal(
+        debug.writes[0]?.event,
+        "event.payload.method",
+        "thread/tokenUsage/updated",
+      );
+      assert.nestedPropertyVal(
+        debug.writes[1]?.event,
+        "event.payload.params.item.result.content[0]",
+        "generated output",
+      );
+    }),
+  );
+
   it.effect("logs decoded app-server frames once with credentials redacted", () =>
     Effect.gen(function* () {
-      const writes: Array<{
-        readonly event: unknown;
-        readonly threadId: ThreadId | null;
-      }> = [];
-      const logger: ProviderEventLoggers.EventNdjsonLogger = {
-        filePath: "/tmp/events.log",
-        write: (event, threadId) =>
-          Effect.sync(() => {
-            writes.push({ event, threadId });
-          }),
-        close: () => Effect.void,
-      };
+      const { log: protocolLogger, writes } = capture("Info");
       const threadId = ThreadId.make("thread-1");
-      const providerSessionId = ProviderSessionId.make("provider-session-1");
-      const protocolLogger = CodexAdapter.makeCodexAppServerProtocolLogger({
-        nativeEventLogger: logger,
-        providerSessionId,
-      });
-
-      assert.notEqual(protocolLogger, undefined);
-      if (protocolLogger === undefined) {
-        return;
-      }
-
       const startThread = (requestId: number, appThreadId: string, nativeThreadId: string) =>
         Effect.gen(function* () {
           yield* protocolLogger({
