@@ -416,6 +416,18 @@ export const layer: Layer.Layer<
       input: ProviderEventIngestInput,
     ) {
       const { event } = input;
+      if (event.type === "runtime_request.updated") {
+        const { status, providerTurnId, responseCapability, createdAt } = event.runtimeRequest;
+        if (status !== "pending" || providerTurnId === null || responseCapability.type !== "live")
+          return false;
+        const turn = yield* storedProviderTurn(event.threadId ?? input.threadId, providerTurnId);
+        if (turn?.completedAt == null || !isEndedProviderTurn(turn.status)) return false;
+        // Stop and session release can interrupt a child in the same millisecond as its request.
+        if (turn.status === "interrupted" || turn.status === "cancelled")
+          return DateTime.isGreaterThanOrEqualTo(turn.completedAt, createdAt);
+        // A background agent can still need an approval recorded against its finished root turn.
+        return turn.runAttemptId === null && DateTime.isGreaterThan(turn.completedAt, createdAt);
+      }
       const snapshot =
         event.type === "subagent.updated"
           ? event.subagent
@@ -1134,27 +1146,28 @@ export const layer: Layer.Layer<
             if ((yield* settledThread) === null) return yield* write(events);
             // The reopen rides in the request's own guarded write, under the lock of a full-row
             // write: a stale request reopens nothing, and neither is stored without the other.
-            return yield* threadCommands.withLock(
-              requestThreadId,
-              Effect.gen(function* () {
-                const thread = yield* settledThread;
-                if (thread === null) return yield* write(events);
-                const now = yield* DateTime.now;
-                const reopen = yield* makeDomainEvent(input, {
-                  type: "thread.unsettled",
-                  threadId: thread.id,
-                  payload: {
-                    ...thread,
-                    settledOverride: null,
-                    settledAt: null,
-                    unsettledAt: now,
-                    updatedAt: now,
-                  },
-                  occurredAt: now,
-                }).pipe(Effect.mapError(mapWriteError));
-                return yield* write([reopen, ...events]);
-              }),
-            );
+            const reopenAndWrite = Effect.gen(function* () {
+              const thread = yield* settledThread;
+              if (thread === null) return yield* write(events);
+              const now = yield* DateTime.now;
+              const reopen = yield* makeDomainEvent(input, {
+                type: "thread.unsettled",
+                threadId: thread.id,
+                payload: {
+                  ...thread,
+                  settledOverride: null,
+                  settledAt: null,
+                  unsettledAt: now,
+                  updatedAt: now,
+                },
+                occurredAt: now,
+              }).pipe(Effect.mapError(mapWriteError));
+              return yield* write([reopen, ...events]);
+            });
+            // The lock isn't reentrant, and the caller below already holds it for a live question.
+            return yield* opensLiveTurnQuestion(input.event)
+              ? reopenAndWrite
+              : threadCommands.withLock(requestThreadId, reopenAndWrite);
           },
           (effect, input) =>
             effect.pipe(
