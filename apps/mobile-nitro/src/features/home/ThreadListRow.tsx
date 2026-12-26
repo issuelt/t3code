@@ -117,9 +117,9 @@ import {
 
 // apps/mobile's ThreadListRow (features/threads/thread-list-items.tsx) and its metrics: body
 // text 16/23, label text 13/17, a 20 pt project icon, 20/10 row padding.
-const TITLE_LINE_HEIGHT = 23;
+export const TITLE_LINE_HEIGHT = 23;
 const METADATA_LINE_HEIGHT = 17;
-const PROJECT_ICON_SIZE = 20;
+export const PROJECT_ICON_SIZE = 20;
 const TITLE_INSET = PROJECT_ICON_SIZE + 8;
 
 const CARD_CONTAINER_LAYOUT = {
@@ -128,7 +128,7 @@ const CARD_CONTAINER_LAYOUT = {
   paddingTop: 10,
   paddingBottom: 10,
 } as const;
-const SLIM_CONTAINER_LAYOUT = {
+export const SLIM_CONTAINER_LAYOUT = {
   minHeight: 44,
   flexDirection: "row" as const,
   alignItems: "center" as const,
@@ -140,8 +140,8 @@ const SLIM_CONTAINER_LAYOUT = {
 };
 // apps/mobile's sidebar pane (thread-list-row-appearance): rows are rounded cards inset 8 pt
 // from the column edges with 12 pt of their own padding, and no dividers.
-const SIDEBAR_ROW_RADIUS = Platform.OS === "android" ? 20 : 12;
-const SIDEBAR_ROW_LAYOUT = { marginLeft: 8, marginRight: 8 } as const;
+export const SIDEBAR_ROW_RADIUS = Platform.OS === "android" ? 20 : 12;
+export const SIDEBAR_ROW_LAYOUT = { marginLeft: 8, marginRight: 8 } as const;
 const SIDEBAR_CARD_CONTAINER_LAYOUT = {
   ...CARD_CONTAINER_LAYOUT,
   paddingLeft: 12,
@@ -202,7 +202,7 @@ const GROUP_RAIL_ELBOW_INNER_LAYOUT = {
   borderWidth: GROUP_RAIL_STROKE,
 };
 // apps/mobile pads slim rows and shelf headers there by 0.75 rem, which is 10.5 pt.
-const SIDEBAR_SLIM_CONTAINER_LAYOUT = {
+export const SIDEBAR_SLIM_CONTAINER_LAYOUT = {
   ...SLIM_CONTAINER_LAYOUT,
   paddingLeft: 10.5,
   paddingRight: 10.5,

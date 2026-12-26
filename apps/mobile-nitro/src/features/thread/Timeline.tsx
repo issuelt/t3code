@@ -808,6 +808,16 @@ const AutomationMessage = memo(function AutomationMessage(props: {
   );
 });
 
+/** Two watch events can read the same, such as two threads sharing a title. */
+function summaryLineKeys(lines: ReadonlyArray<string>) {
+  const seen = new Map<string, number>();
+  return lines.map((line) => {
+    const repeat = seen.get(line) ?? 0;
+    seen.set(line, repeat + 1);
+    return { key: `${line}\n${repeat}`, line };
+  });
+}
+
 const NO_SHELL = Atom.make<EnvironmentThreadShell | null>(null);
 const selectShellTitle = (shell: { readonly title: string } | null) =>
   shell === null ? null : shell.title.trim() || null;
@@ -907,9 +917,9 @@ const AgentMessage = memo(function AgentMessage(props: {
               <View layout={FLEX_ONE} />
             ) : multiline ? (
               <View layout={FLEX_SHRINK_MIN_ZERO}>
-                {summaryLines.map((line) => (
+                {summaryLineKeys(summaryLines).map(({ key, line }) => (
                   <Text
-                    key={line}
+                    key={key}
                     fontSize={14}
                     color={theme.userBubbleForeground}
                     numberOfLines={1}

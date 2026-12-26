@@ -613,15 +613,23 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const hostPressure = useThreadHostPressureNote(environmentId, threadId);
 
   const { cwd } = useThreadWorkspace(threadRef);
+  const isActiveHomeThread = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.settings.home.threadId === threadId,
+  );
+  // Home has no git pane.
+  const noFilesMode: ThreadInspectorMode = isActiveHomeThread ? "agents" : "git";
   const activeInspectorMode: ThreadInspectorMode = (() => {
     if (chosenInspectorMode !== null) {
-      if (chosenInspectorMode === "files" && cwd === null) return "git";
+      if (chosenInspectorMode === "files" && cwd === null) return noFilesMode;
+      if (chosenInspectorMode === "git" && isActiveHomeThread)
+        return cwd === null ? noFilesMode : "files";
       if (chosenInspectorMode === "preview" && previewTarget === null) {
-        return cwd === null ? "git" : "files";
+        return cwd === null ? noFilesMode : "files";
       }
       return chosenInspectorMode;
     }
-    return cwd === null ? "git" : "files";
+    return cwd === null ? noFilesMode : "files";
   })();
 
   const openInspectorMode = useCallback(
@@ -689,14 +697,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     return false;
   });
 
-  const isActiveHomeThread = useAtomValue(
-    serverEnvironment.configValueAtom(environmentId),
-    (config) => config?.settings.home.threadId === threadId,
-  );
   const gitMenu = useThreadGitMenu({
     threadRef,
     projection,
     navigation,
+    statusEnabled: !isActiveHomeThread,
     ...(canUseInspector
       ? {
           ...(canUseInspectorColumn ? { onOpenReview: () => openInspectorMode("review") } : {}),
@@ -1446,7 +1451,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                             disabled: !canOperate,
                             onPress: () => void startFreshHome(),
                           },
-                          ...threadMenuItems,
                         ],
                       }
                     : {

@@ -12,9 +12,14 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { StatusDot } from "../settings/EnvironmentRows.tsx";
-
-const SIDEBAR_EDGE_INSET = 18.5;
-const SIDEBAR_ROW_RADIUS = 12;
+import {
+  PROJECT_ICON_SIZE,
+  SIDEBAR_ROW_LAYOUT,
+  SIDEBAR_ROW_RADIUS,
+  SIDEBAR_SLIM_CONTAINER_LAYOUT,
+  SLIM_CONTAINER_LAYOUT,
+  TITLE_LINE_HEIGHT,
+} from "./ThreadListRow.tsx";
 
 /** A machine's Home, first in the thread list, with a dot while its machine is not connected. */
 export function HomeShortcutRow(props: {
@@ -47,23 +52,11 @@ export function HomeShortcutRow(props: {
     setTimeout(release, 1000);
   };
   return (
-    <View
-      layout={{
-        paddingLeft: props.sidebarPane ? SIDEBAR_EDGE_INSET - 8 : 0,
-        paddingRight: props.sidebarPane ? 10 : 0,
-      }}
-    >
+    <View {...(props.sidebarPane ? { layout: SIDEBAR_ROW_LAYOUT } : {})}>
       <Pressable
         onPress={open}
         {...(connected ? {} : { accessibilityTitle: m(msg`${{ label: props.label }}, Offline`) })}
-        layout={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 10,
-          minHeight: 48,
-          paddingLeft: props.sidebarPane ? 8 : 20,
-          paddingRight: props.sidebarPane ? 8 : 20,
-        }}
+        layout={props.sidebarPane ? SIDEBAR_SLIM_CONTAINER_LAYOUT : SLIM_CONTAINER_LAYOUT}
         style={
           selectedInSidebar
             ? { background: theme.threadSelected, cornerRadius: SIDEBAR_ROW_RADIUS }
@@ -72,10 +65,14 @@ export function HomeShortcutRow(props: {
               : undefined
         }
       >
-        <Icon name="house" size={20} color={selectedInSidebar ? color : theme.primary} />
+        <Icon
+          name="house"
+          size={PROJECT_ICON_SIZE}
+          color={selectedInSidebar ? color : theme.primary}
+        />
         <Text
           fontSize={16}
-          fontWeight="medium"
+          lineHeight={TITLE_LINE_HEIGHT}
           color={color}
           numberOfLines={1}
           iosRenderer="label"
