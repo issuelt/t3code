@@ -1187,6 +1187,7 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
       const removed = Thread.ref("removed-command-handoff");
       const withFile = Thread.ref("grouped-command-with-file");
       const steered = Thread.ref("grouped-command-with-startup-steer");
+      const resent = Thread.ref("grouped-command-resent-alone");
       const dropped = Thread.ref("dropped-file-before-command");
       const switched = Thread.ref("dropped-file-before-switch");
       const withCommands = Story.make({
@@ -1301,6 +1302,20 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
         ...switchToClaude(steered, "/git/hello WORLD", { steer: "Also check the new files" }),
         ...turn(steered, claude, {
           text: /Ship the cache fix first\.[\s\S]*\/git\/hello WORLD\s+Also check the new files$/,
+        }),
+
+        // The joined prompt is refused after it marked the history sent; the command resent alone
+        // must leave that history, and the session, to the next prompt.
+        ...reviewed(resent),
+        ...switchToClaude(resent, "/git/hello WORLD", { steer: "Also check the new files" }),
+        Story.call(claude.startTurn, { threadId: resent, text: /Also check the new files$/ }),
+        Story.when(Thread.cancelQueued(resent)),
+        Story.succeed(claude.startTurn),
+        ...turn(resent, claude, { text: "/git/hello WORLD" }),
+        Story.when(Thread.send(resent, "What changed?")),
+        ...turn(resent, claude, { text: /Ship the cache fix first\.[\s\S]*What changed\?$/ }),
+        Story.projection(resent, ({ providerThreads }) => {
+          assert.lengthOf(providerThreads, 2);
         }),
 
         ...droppedRecording(dropped),
