@@ -10,7 +10,7 @@ import { removeLocalStorageItem } from "../hooks/useLocalStorage";
 import { registerCommands } from "../shortcuts/dispatcher";
 import { makeThreadFixture } from "../test-fixtures";
 import type { Project, Thread } from "../types";
-import { CommandPalette } from "./CommandPalette";
+import { CommandPalette } from "./CommandPaletteHost";
 import { filterCommandPaletteGroups } from "./CommandPalette.logic";
 
 const entities = vi.hoisted(() => ({
