@@ -33,6 +33,8 @@ export interface StoryProviderConfig {
     readonly sessions?: Partial<OrchestrationV2ProviderCapabilities["sessions"]>;
   };
   readonly scriptOpenSession?: boolean;
+  /** Allow provider events while the caller still awaits the start reply. */
+  readonly offerBeforeStartReply?: boolean;
   readonly scriptEnsureThread?: boolean;
   readonly scriptResumeThread?: boolean;
   readonly supportsResumeTurn?: boolean;
@@ -241,6 +243,11 @@ export const make = (input: {
           : {}),
         startTurn: Effect.fn("Story.StubAdapter.startTurn")(function* (turn) {
           const startedAt = yield* DateTime.now;
+          const offer = Effect.gen(function* () {
+            yield* turn.onPromptOffer ?? Effect.void;
+            rememberTurn(turn, startedAt);
+          });
+          if (input.config.offerBeforeStartReply) yield* offer;
           yield* calls.suspend("startTurn", {
             ...base,
             threadId: turn.threadId,
@@ -256,8 +263,7 @@ export const make = (input: {
             ),
             raw: turn,
           });
-          yield* turn.onPromptOffer ?? Effect.void;
-          rememberTurn(turn, startedAt);
+          if (!input.config.offerBeforeStartReply) yield* offer;
         }),
         compactThread: Effect.fn("Story.StubAdapter.compactThread")(function* (turn) {
           const startedAt = yield* DateTime.now;

@@ -235,6 +235,74 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
+  it.effect.each([true, false])(
+    "Stop before the start reply keeps only unsent messages queued (offered: %s)",
+    (offered) => {
+      const thread = Thread.ref("joined-before-reply");
+      return Story.make({
+        name: "joined-before-reply",
+        providers: {
+          codex: { scriptOpenSession: true, offerBeforeStartReply: offered },
+        },
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "A")),
+        Story.succeed(Provider.openSession),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\nA" }),
+        Story.when(Thread.stop(thread)),
+        ...(offered
+          ? [
+              Story.whenBeforeEffects(Thread.resumeQueue(thread), Provider.turnRunning(thread)),
+              Story.runs(thread, ["interrupted", "cancelled"]),
+              Story.call(Provider.interruptTurn, { threadId: thread }),
+              Story.succeed(Provider.interruptTurn),
+              Story.emit(Provider.turnInterrupted(thread)),
+            ]
+          : [
+              Story.when(Thread.resumeQueue(thread)),
+              ...Story.turnStarts(thread, /A$/),
+              Story.emit(Provider.turnCompleted(thread)),
+            ]),
+        Story.when(Thread.send(thread, "next")),
+        Story.turnStarts(thread, /next$/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["interrupted", offered ? "cancelled" : "completed", "completed"]),
+      );
+    },
+  );
+
+  it.effect.each([true, false])(
+    "Restart carries joined messages only when the first prompt was dropped (%s)",
+    (dropped) => {
+      const thread = Thread.ref("joined-restart");
+      return Story.make({
+        name: "joined-restart",
+        providers: {
+          codex: { scriptOpenSession: true, reportsSteerAcceptance: true },
+        },
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "A")),
+        Story.when(Thread.steer(thread, "B")),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(thread, "first\n\nA\n\nB"),
+        Story.when(Thread.restart(thread, "replacement")),
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.turnInterrupted(thread, dropped ? { promptDropped: true } : {})),
+        Story.turnStarts(thread, dropped ? "A\n\nB\n\nreplacement" : "replacement"),
+        ...(dropped ? [Story.emit(Provider.restartPromptRecorded(thread))] : []),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.resumeQueuedRuns(),
+        Story.runs(thread, ["completed", "cancelled", "cancelled"]),
+      );
+    },
+  );
+
   it.effect.each([
     { failure: "one read", stop: false },
     { failure: "reads", stop: false },
