@@ -101,12 +101,9 @@ jobs:
       - name: Install browser secret helper build libraries
         run: sudo apt-get update -o Acquire::Languages=none && sudo apt-get install -y libsecret-1-dev pkg-config
 
-      - &setup_tests
-        name: Setup Vite+
+      # This job saves the full store on a miss on main.
+      - name: Setup Vite+
         uses: ./.github/actions/setup-ci-deps
-        with:
-          # The first server shard saves the same full store.
-          save-pnpm-store: "false"
 
       - name: Cache Electron download
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -180,7 +177,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - *checkout_tests
-      - *setup_tests
+      - &setup_server_tests
+        name: Setup Vite+
+        uses: ./.github/actions/setup-fork-server-tests
 
       - name: Test
         env:
@@ -195,7 +194,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - *checkout_tests
-      - *setup_tests
+      - &setup_tests
+        name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
 
       - name: Test
         run: vp run --filter @t3tools/mobile test
@@ -269,11 +272,25 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
-      - *checkout_tests
-      - name: Setup Vite+
-        uses: ./.github/actions/setup-ci-deps
+      # Keep every workspace manifest and vendored dependency for the frozen install.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          save-pnpm-store: ${{ matrix.shard == 1 && 'true' || 'false' }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/*/*
+            /apps/server/*
+            /apps/*/package.json
+            /apps/web/deps/
+            /apps/mobile/deps/
+            /apps/mobile-nitro/Modules/
+            !/apps/mobile-nitro/Modules/*/*
+            /apps/mobile-nitro/Modules/*/package.json
+            !/assets/dev/
+            !/assets/nightly/
+          sparse-checkout-cone-mode: false
+
+      - *setup_server_tests
 
       - name: Resolve Playwright version
         id: playwright_version
@@ -298,14 +315,6 @@ jobs:
             node apps/server/node_modules/playwright-core/cli.js install-deps chromium
           fi
 
-      # Only pushes to main save it, so pull requests never evict each other's entries.
-      - name: Restore Vitest module cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: node_modules/.vitest-cache
-          key: vitest-modules-server-${{ matrix.shard }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
-          restore-keys: vitest-modules-server-${{ matrix.shard }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
-
       # GitHub's runners are cloud VMs. When their metadata address answers in time,
       # DirectEndpoints hides LAN routes, as it should, and its LAN test fails.
       - name: Block the cloud metadata address
@@ -325,13 +334,6 @@ jobs:
           --uncached apps/server/benchmarks/transferBudgetV2.integration.test.ts
           --uncached apps/server/benchmarks/wireTransferBenchmark.integration.test.ts
           --verify-hits 1 apps/server
-
-      - name: Save Vitest module cache
-        if: github.event_name == 'push'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: node_modules/.vitest-cache
-          key: vitest-modules-server-${{ matrix.shard }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
 
       - name: Publish transfer budget report
         if: always()
