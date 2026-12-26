@@ -253,13 +253,22 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
-  it.effect.each([false, true])(
-    "a dropped startup steer follows a provider switch unless its model was pinned (pinned: %s)",
-    (pinned) => {
+  it.effect.each([
+    { pinned: false, restart: false },
+    { pinned: true, restart: false },
+    { pinned: false, restart: true },
+    { pinned: true, restart: true },
+  ])(
+    "a dropped startup steer follows a provider switch unless pinned (pinned: $pinned, restart: $restart)",
+    ({ pinned, restart }) => {
       const thread = Thread.ref("joined-steer-selection");
       const original = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
       const picked = { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" };
       const expected = pinned ? original : picked;
+      const interrupt = [
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+      ];
       const startup = Story.make({
         name: "joined-steer-selection",
         defaultModel: original,
@@ -275,14 +284,23 @@ describe("Spec: Provider turn startup", () => {
         Story.when(Thread.steer(thread, "detail", pinned ? { modelSelection: original } : {})),
         Story.succeed(Provider.openSession),
         Story.turnStarts(thread, "first\n\ndetail"),
+        ...(restart
+          ? [
+              Story.when(Thread.restart(thread, "replacement", { modelSelection: picked })),
+              ...interrupt,
+            ]
+          : []),
         Story.when(Thread.stop(thread, Thread.ref("other"))),
-        Story.call(Provider.interruptTurn, { threadId: thread }),
-        Story.succeed(Provider.interruptTurn),
+        interrupt,
         Story.emit(Provider.turnInterrupted(thread, { promptDropped: true })),
-        Story.when(Thread.setModel(thread, picked)),
+        ...(restart ? [] : [Story.when(Thread.setModel(thread, picked))]),
         Story.when(Thread.resumeQueue(thread)),
-        Story.call(Provider.unloadThread, { threadId: thread }),
-        Story.succeed(Provider.unloadThread),
+        ...(restart
+          ? []
+          : [
+              Story.call(Provider.unloadThread, { threadId: thread }),
+              Story.succeed(Provider.unloadThread),
+            ]),
         Story.turnStarts(thread, /detail$/, { model: expected.model }),
         Story.emit(Provider.turnCompleted(thread)),
         Story.projection(thread, (projection) => {

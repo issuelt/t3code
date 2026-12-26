@@ -4691,24 +4691,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // queued message that was promoted also stays behind only the runs queued before its own.
       const steer =
         firstSteer?.request.type === "provider-turn.steer" ? firstSteer.request : undefined;
+      const queuedRuns = projection.runs.filter(
+        (candidate) => candidate.userMessageId === message.id,
+      );
+      // A steer joined at startup has no steer effect. Restart can change the parent run's model.
+      const modelSelection =
+        steer?.modelSelection ?? queuedRuns.at(-1)?.modelSelection ?? run.modelSelection;
       const afterRunOrdinal = Math.max(
         0,
         Math.min(
           steer?.steerFollowUpAfterRunOrdinal ??
             Math.max(...projection.runs.map((candidate) => candidate.ordinal)),
-          ...projection.runs.flatMap((candidate) =>
-            candidate.userMessageId === message.id ? [candidate.ordinal - 1] : [],
-          ),
+          ...queuedRuns.map((candidate) => candidate.ordinal - 1),
         ),
       );
-      placed.push({ item, run, message, steer, afterRunOrdinal });
+      placed.push({ item, run, message, modelSelection, afterRunOrdinal });
     }
     // Each requeue starts the queue once it commits, so earlier places go first.
     placed.sort(
       (left, right) =>
         left.afterRunOrdinal - right.afterRunOrdinal || left.item.ordinal - right.item.ordinal,
     );
-    for (const { run, message, steer, afterRunOrdinal } of placed) {
+    for (const { run, message, modelSelection, afterRunOrdinal } of placed) {
       const followUp = {
         type: "message.dispatch",
         commandId: CommandId.make(`command:unread-steer:${run.id}:${message.id}`),
@@ -4718,7 +4722,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         steerFollowUpAfterRunOrdinal: afterRunOrdinal,
         ...(message.followsThreadSelection === true || isCompletionNotice(message)
           ? {}
-          : { modelSelection: steer?.modelSelection ?? run.modelSelection }),
+          : { modelSelection }),
         text: message.text,
         ...(message.context ? { context: message.context } : {}),
         attachments: message.attachments,
