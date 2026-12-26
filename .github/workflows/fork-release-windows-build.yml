@@ -37,7 +37,10 @@ jobs:
     if: github.run_attempt == 1
     name: Build Windows x64 on Linux
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
     env:
       VERSION: ${{ inputs.version }}
     steps:
@@ -74,12 +77,41 @@ jobs:
         with:
           tool: cargo-xwin@0.23.1
 
+      # The first attempt is the only one that can produce or use this run's archive.
+      - name: Wait for the Linux CLI archive
+        if: inputs.wsl_runtime_artifact != ''
+        timeout-minutes: 60
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          ARTIFACT: ${{ inputs.wsl_runtime_artifact }}
+        with:
+          retries: 3
+          script: |
+            const run = { ...context.repo, run_id: context.runId, per_page: 100 };
+            const actions = github.rest.actions;
+            for (;;) {
+              const { data: { jobs } } = await actions.listJobsForWorkflowRunAttempt({
+                ...run, attempt_number: 1,
+              });
+              const linux = jobs.find(job => job.name === 'signed-linux / Build linux-x64');
+              const { data: { artifacts } } = await actions.listWorkflowRunArtifacts({
+                ...run, name: process.env.ARTIFACT,
+              });
+              if (artifacts.some(artifact => !artifact.expired)) return;
+              if (linux?.conclusion) {
+                throw new Error(`Linux finished (${linux.conclusion}) without the CLI archive`);
+              }
+              await new Promise(resolve => setTimeout(resolve, 10_000));
+            }
+
       - name: Download WSL runtime from the build's Linux job
         if: inputs.wsl_runtime_artifact != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: ${{ inputs.wsl_runtime_artifact }}
           path: wsl-runtime
+          # Use the same API as the wait step. The runner's artifact list can lag behind it.
+          github-token: ${{ github.token }}
 
       - name: Download WSL runtime from the release
         if: inputs.wsl_runtime_tag != ''

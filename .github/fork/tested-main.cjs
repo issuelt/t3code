@@ -14,13 +14,16 @@ function success(item) {
   return item.status === "completed" && item.conclusion === "success";
 }
 
-function requireJob(jobs, name, steps, label = linux, group = "GitHub Actions") {
+function requireJob(jobs, name, steps, runners = [linux]) {
   const matches = jobs.filter((job) => job.name === name);
   assert.equal(matches.length, 1, `Expected one ${name} job`);
   const [job] = matches;
   assert(success(job), `Unsuccessful ${name}`);
-  assert.equal(job.runner_group_name, group, `Unexpected runner group for ${name}`);
-  assert.deepEqual(job.labels, [label], `Unexpected runner for ${name}`);
+  assert.equal(job.runner_group_name, "GitHub Actions", `Unexpected runner group for ${name}`);
+  assert(
+    Array.isArray(job.labels) && job.labels.length === 1 && runners.includes(job.labels[0]),
+    `Unexpected runner for ${name}`,
+  );
   for (const step of steps) {
     const found = job.steps.filter((item) => item.name === step);
     assert(found.length === 1 && success(found[0]), `Missing successful ${name}: ${step}`);
@@ -28,8 +31,16 @@ function requireJob(jobs, name, steps, label = linux, group = "GitHub Actions") 
   return job;
 }
 
-async function evidence(github, repo, run, file, sha, event) {
-  assert(run && Number.isSafeInteger(run.id) && success(run), `Missing green ${file} ${event}`);
+async function evidence(github, repo, run, file, sha, event, partial = false) {
+  assert(run && Number.isSafeInteger(run.id));
+  if (partial) {
+    assert.equal(file, packaging);
+    assert.equal(event, "workflow_dispatch");
+    assert.equal(run.status, "completed");
+    assert(["failure", "cancelled"].includes(run.conclusion));
+  } else {
+    assert(success(run), `Missing green ${file} ${event}`);
+  }
   assert.equal(run.path, `.github/workflows/${file}.yml`);
   assert.equal(run.name, workflowNames[file]);
   assert.equal(run.event, event);
@@ -195,60 +206,209 @@ function requireJobs(jobs, expected) {
   }
 }
 
-tested.build = async ({ github, context, sha, run_id }) => {
-  const { repo } = context;
-  const { data: run } = await github.rest.actions.getWorkflowRun({ ...repo, run_id });
-  assert.equal(String(run.id), run_id);
-  const jobs = await evidence(github, repo, run, packaging, sha, "workflow_dispatch");
-  // GitHub often has no macos-26 runner, so a one-job runner on the maintainer's Mac may build instead.
-  const mac = jobs.find((job) => job.name === "Build mac-arm64");
-  const ownMac = mac?.labels?.length === 1 && mac.labels[0] === "t3-fork-mac";
-  requireJobs(jobs, [
+function platforms(sha) {
+  return {
+    "desktop-linux-x64": [
+      [
+        "signed-linux / Build linux-x64",
+        ["Build desktop artifact", `Smoke-test CLI archive ${sha}`, "Upload WSL runtime"],
+      ],
+    ],
+    "desktop-mac-arm64": [
+      [
+        "Build mac-arm64",
+        [
+          "Check hosted Mac toolchain",
+          "Recheck tested main before signing",
+          "Import fork macOS signing certificate",
+          "Build desktop artifact",
+          "Verify macOS certificate pin and run packaged Apple Speech helpers",
+          "Smoke-test CLI archive",
+          "Remove fork macOS signing keychain",
+        ],
+        ["macos-26", "xcode-27"],
+      ],
+    ],
+    "android-apk": [
+      [
+        "android / Build Android APK",
+        [
+          "Resolve the runtime version",
+          "Build APK",
+          "Recheck tested main before signing",
+          "Sign APK with the fork release key",
+          "Require phone and emulator libraries",
+        ],
+      ],
+    ],
+    "nitro-android-apk": [
+      [
+        "nitro / Build and sign",
+        [
+          "Build release APK",
+          "Recheck tested main before signing",
+          "Sign APK with the fork release key",
+          "Verify the APK",
+        ],
+      ],
+      ["nitro / Emulator test", ["Run the seven checks", "Require every check to pass"]],
+    ],
+    "desktop-win-x64": [
+      [
+        "desktop-win / Build Windows x64 on Linux",
+        ["Download WSL runtime from the build's Linux job", "Build"],
+      ],
+      [
+        "desktop-win / Verify on Windows",
+        ["Verify packaged natives and CLI archive"],
+        ["windows-2025"],
+      ],
+    ],
+  };
+}
+
+async function nightly(github, repo, run_id, sha, partial) {
+  const actions = github.rest.actions;
+  const { data: run } = await actions.getWorkflowRun({ ...repo, run_id });
+  assert.equal(String(run.id), String(run_id));
+  const jobs = await evidence(github, repo, run, packaging, sha, "workflow_dispatch", partial);
+  const setup = [
     ["Select", [`Select package build ${sha}`]],
-    ["version / version", ["Require the tested main revision before signing"]],
-    ["signed-linux / Build linux-x64", ["Build desktop artifact", `Smoke-test CLI archive ${sha}`]],
     [
-      "Build mac-arm64",
-      [
-        "Recheck tested main before signing",
-        "Import fork macOS signing certificate",
-        "Build desktop artifact",
-        "Verify macOS certificate pin and run packaged Apple Speech helpers",
-        "Smoke-test CLI archive",
-        "Remove fork macOS signing keychain",
-      ],
-      ...(ownMac ? ["t3-fork-mac", "Default"] : ["macos-26"]),
+      "version / version",
+      ["Require the tested main revision before signing", "Resolve nightly version"],
     ],
-    [
-      "android / Build Android APK",
-      [
-        "Resolve the runtime version",
-        "Build APK",
-        "Recheck tested main before signing",
-        "Sign APK with the fork release key",
-        "Require phone and emulator libraries",
-      ],
-    ],
-    [
-      "nitro / Build and sign",
-      [
-        "Build release APK",
-        "Recheck tested main before signing",
-        "Sign APK with the fork release key",
-        "Verify the APK",
-      ],
-    ],
-    ["nitro / Emulator test", ["Run the seven checks", "Require every check to pass"]],
-    [
-      "desktop-win / Build Windows x64 on Linux",
-      ["Download WSL runtime from the build's Linux job", "Build"],
-    ],
-    [
-      "desktop-win / Verify on Windows",
-      ["Verify packaged natives and CLI archive"],
-      "windows-2025",
-    ],
+  ];
+  requireJob(jobs, ...setup[0]);
+  const versionJob = requireJob(jobs, ...setup[1]);
+  const prefix = "Record nightly ";
+  const records = versionJob.steps.filter((step) => step.name.startsWith(prefix));
+  assert.equal(records.length, 1);
+  assert(success(records[0]));
+  const version = records[0].name.slice(prefix.length);
+  assert.match(version, /^\d+\.\d+\.\d+-nightly\.\d{8}\.\d+$/);
+  const { data } = await actions.listWorkflowRunArtifacts({ ...repo, run_id, per_page: 100 });
+  assert.equal(data.total_count, data.artifacts.length, "Truncated artifact list");
+
+  function artifact(name) {
+    const matches = data.artifacts.filter((item) => item.name === name);
+    assert.equal(matches.length, 1, `Expected one ${name} in run ${run_id}`);
+    const { id, digest, expired, expires_at, workflow_run: owner } = matches[0];
+    assert(Number.isSafeInteger(id) && id > 0);
+    assert.equal(owner.id, run.id);
+    assert.equal(owner.head_sha, sha);
+    assert.equal(owner.head_branch, "main");
+    assert(Number.isSafeInteger(run.repository.id));
+    assert.equal(owner.repository_id, run.repository.id);
+    assert.equal(owner.head_repository_id, run.repository.id);
+    assert.equal(expired, false);
+    assert(Date.parse(expires_at) > Date.now(), `Expired ${name}`);
+    assert.match(digest, /^sha256:[a-f0-9]{64}$/);
+    return { name, run_id: run.id, id, digest };
+  }
+  return { jobs, setup, version, artifact };
+}
+
+function restoreJob({ name, run_id, id, digest }) {
+  return [`Restore ${name} from ${run_id}`, [`Verify ${id} ${digest}`, "Upload verified files"]];
+}
+
+function requireWsl(jobs, { run_id, id, digest }) {
+  requireJob(jobs, "version / version", [
+    `Verify WSL source ${run_id} ${id} ${digest}`,
+    "Upload WSL runtime",
   ]);
+}
+
+// Only original builds count. A third dispatch can use two different producers without
+// relying on an intervening copy or extending the life of an expired artifact.
+function producer(run, name, required, linuxArchive) {
+  for (const args of required) requireJob(run.jobs, ...args);
+  const artifact = run.artifact(name);
+  if (name === "desktop-win-x64") {
+    assert(linuxArchive, "Missing Linux CLI for Windows");
+    if (linuxArchive.run_id !== artifact.run_id) {
+      requireWsl(run.jobs, linuxArchive);
+    }
+  }
+  return artifact;
+}
+
+tested.plan = async ({ github, context, tags, version }) => {
+  const { repo, sha } = context;
+  const { data } = await github.rest.actions.listWorkflowRuns({
+    ...repo,
+    workflow_id: `${packaging}.yml`,
+    head_sha: sha,
+    branch: "main",
+    event: "workflow_dispatch",
+    status: "completed",
+    per_page: 30,
+  });
+  const candidates = [];
+  for (const run of data.workflow_runs) {
+    if (!["failure", "cancelled"].includes(run.conclusion) || run.run_attempt !== 1) continue;
+    try {
+      const source = await nightly(github, repo, run.id, sha, true);
+      assert.equal(source.version.split("-")[0], version.split("-")[0]);
+      tested.nextRun(tags, `v${source.version}`);
+      candidates.push(source);
+    } catch (error) {
+      if (!(error instanceof assert.AssertionError)) throw error;
+      console.log(`Ignoring run ${run.id}: ${error.message}`);
+    }
+  }
+  const reuse = {};
+  let resumed;
+  for (const [name, required] of Object.entries(platforms(sha))) {
+    for (const source of candidates) {
+      if (resumed && source.version !== resumed) continue;
+      if (!source.jobs.some((job) => job.name === required[0][0] && success(job))) continue;
+      try {
+        reuse[name] = producer(source, name, required, reuse["desktop-linux-x64"]);
+        resumed = source.version;
+        break;
+      } catch (error) {
+        if (!(error instanceof assert.AssertionError)) throw error;
+        console.log(`Rebuild ${name}: ${error.message}`);
+      }
+    }
+  }
+  return { version: resumed ?? version, reuse: Object.values(reuse) };
+};
+
+tested.build = async ({ github, context, sha, run_id, version }) => {
+  const { repo } = context;
+  const build = await nightly(github, repo, run_id, sha, false);
+  assert.equal(build.version, version);
+  const required = [...build.setup];
+  const sources = new Map();
+  const downloads = [];
+  let linuxArchive;
+  for (const [name, jobs] of Object.entries(platforms(sha))) {
+    const current = build.artifact(name);
+    const prefix = `Restore ${name} from `;
+    const restore = build.jobs.find((job) => job.name.startsWith(prefix));
+    let original;
+    if (restore) {
+      const id = restore.name.slice(prefix.length);
+      assert.match(id, /^[1-9]\d*$/);
+      if (!sources.has(id)) sources.set(id, await nightly(github, repo, id, sha, true));
+      const source = sources.get(id);
+      assert.equal(source.version, version);
+      original = producer(source, name, jobs, linuxArchive);
+      required.push(restoreJob(original));
+    } else {
+      required.push(...jobs);
+      if (name === "desktop-win-x64" && linuxArchive.run_id !== current.run_id) {
+        requireWsl(build.jobs, linuxArchive);
+      }
+    }
+    if (name === "desktop-linux-x64") linuxArchive = original ?? current;
+    downloads.push({ current, original });
+  }
+  requireJobs(build.jobs, required);
+  return downloads;
 };
 
 function parseNightly(tag) {

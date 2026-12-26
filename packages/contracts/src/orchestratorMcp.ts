@@ -457,6 +457,7 @@ export const clampedPositiveInt = (maximum: number) =>
   );
 
 export const OrchestratorMcpThreadListInput = Schema.Struct({
+  full: Schema.optional(Schema.Boolean),
   environmentId: OrchestratorMcpEnvironmentTarget,
   projectId: Schema.optional(
     ProjectId.annotate({
@@ -555,15 +556,16 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
 });
 export type OrchestratorMcpThreadListItem = typeof OrchestratorMcpThreadListItem.Type;
 
-/**
- * A listed thread. Clients outside a thread (the CLI, linked environments on other versions) get
- * every `OrchestratorMcpThreadListItem` field. An agent's rows leave out most unset and default ones,
- * a `projectId` the list already names, and `latestRunId`, which `t3_thread_read` returns. They
- * always have `settledAt` and `snoozedUntil`, null when it is neither, so not the matching booleans.
- */
+/** Agents get a summary by default. The CLI and linked environments always get full items. */
 export const OrchestratorMcpThreadListRow = OrchestratorMcpThreadListItem.mapFields(
   Struct.mapPick(
     [
+      "createdBy",
+      "creationSource",
+      "createdAt",
+      "itemCount",
+      "settledAt",
+      "snoozedUntil",
       "projectId",
       "latestRunId",
       "interactionMode",
@@ -584,6 +586,7 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
   /** The calling thread, or null when the caller is not a T3 thread or the list comes from another environment. */
   currentThreadId: Schema.NullOr(ThreadId),
   threads: Schema.Array(OrchestratorMcpThreadListRow),
+  note: Schema.optional(Schema.String),
   nextCursor: Schema.NullOr(NonNegativeInt),
   total: NonNegativeInt,
 });
@@ -721,6 +724,40 @@ export const HomeSignal = Schema.Struct({
   runId: RunId,
 });
 export type HomeSignal = typeof HomeSignal.Type;
+/** A read item. An agent's leave out unset and default fields, and `text` that the command fields repeat. */
+export const OrchestratorMcpThreadReadItem = OrchestratorMcpThreadTimelineItem.mapFields(
+  Struct.mapPick(
+    [
+      "visibility",
+      "sourceThreadId",
+      "messageId",
+      "createdBy",
+      "creationSource",
+      "status",
+      "title",
+      "text",
+      "textTruncated",
+    ],
+    Schema.optional,
+  ),
+);
+export type OrchestratorMcpThreadReadItem = typeof OrchestratorMcpThreadReadItem.Type;
+
+/**
+ * What `t3_thread_read` returns. Clients outside a thread (the CLI, linked environments on other
+ * versions) get every `OrchestratorMcpThreadReadResult` field. An agent's items are short, and its
+ * later pages only identify the thread.
+ */
+export const OrchestratorMcpThreadReadPage = Schema.Struct({
+  ...OrchestratorMcpThreadReadResult.fields,
+  thread: Schema.Struct({
+    ...Struct.map(OrchestratorMcpThreadDetail.fields, Schema.optional),
+    ...Struct.pick(OrchestratorMcpThreadDetail.fields, ["threadId", "title", "link"]),
+  }),
+  items: Schema.Array(OrchestratorMcpThreadReadItem),
+});
+export type OrchestratorMcpThreadReadPage = typeof OrchestratorMcpThreadReadPage.Type;
+
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   homeSignal: Schema.optional(
     HomeSignal.annotate({
@@ -846,6 +883,7 @@ export const OrchestratorMcpThreadForceStopInput = Schema.Struct({
 export type OrchestratorMcpThreadForceStopInput = typeof OrchestratorMcpThreadForceStopInput.Type;
 
 export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
+  full: Schema.optional(Schema.Boolean),
   environmentId: OrchestratorMcpEnvironmentTarget,
   search: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
@@ -877,6 +915,8 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       /** Omitted when it only restates the id. */
       label: Schema.optional(Schema.String),
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
+      /** A model in this provider with identical option ids, values and defaults. */
+      optionsFrom: Schema.optional(Schema.String),
       /** Set only on the user's favorite models. */
       favorite: Schema.optional(Schema.Literal(true)),
     }),
@@ -1026,6 +1066,7 @@ export type OrchestratorMcpEnvironmentLinksResult =
   typeof OrchestratorMcpEnvironmentLinksResult.Type;
 
 export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
+  note: Schema.optional(Schema.String),
   parentThreadId: Schema.NullOr(ThreadId),
   inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),
   inheritedModel: Schema.NullOr(Schema.String),

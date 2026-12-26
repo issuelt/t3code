@@ -7,7 +7,11 @@ import {
   PlanId,
   ProjectId,
   ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -16,6 +20,8 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2PlanArtifact,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -27,6 +33,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -138,6 +145,138 @@ describe("ProviderEventIngestor plan updates", () => {
       yield* createThread;
       assert.equal(yield* reportedBy(laterRunId), laterRunId);
       assert.equal(yield* reportedBy(originRunId), originRunId);
+    }).pipe(Effect.provide(layer)),
+  );
+});
+
+describe("ProviderEventIngestor runtime requests", () => {
+  const settledChild = Effect.gen(function* () {
+    yield* createThread;
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+    const childId = ThreadId.make("thread:ingest-child");
+    const settledAt = yield* DateTime.now;
+    const child = makeThread(childId, settledAt, {
+      createdBy: "agent",
+      creationSource: "provider",
+      lineage: {
+        rootThreadId: threadId,
+        parentThreadId: threadId,
+        relationshipToParent: "subagent",
+      },
+      settledAt,
+      settledOverride: "settled",
+    });
+    yield* sink.write({ events: [threadCreatedEvent("child-created", child)] });
+    const providerSessionId = ProviderSessionId.make("provider-session:ingest-child");
+    const source = { threadId, providerSessionId, providerInstanceId: child.providerInstanceId };
+    const target = { threadId: childId, driver: ProviderDriverKind.make("codex") };
+    const turn: OrchestrationV2ProviderTurn = {
+      id: ProviderTurnId.make("turn:child"),
+      providerThreadId: ProviderThreadId.make("provider-thread:child"),
+      nodeId: NodeId.make("node:child"),
+      runAttemptId: null,
+      nativeTurnRef: null,
+      ordinal: 1,
+      status: "running",
+      startedAt: settledAt,
+      completedAt: null,
+    };
+    const request: OrchestrationV2RuntimeRequest = {
+      id: RuntimeRequestId.make("request:child"),
+      nodeId: NodeId.make("node:request"),
+      providerTurnId: turn.id,
+      nativeRequestRef: null,
+      kind: "permission",
+      status: "pending",
+      responseCapability: { type: "live", providerSessionId },
+      createdAt: DateTime.add(settledAt, { milliseconds: 1 }),
+      resolvedAt: null,
+    };
+    return {
+      turn,
+      request,
+      storeTurn: (providerTurn: OrchestrationV2ProviderTurn) =>
+        ingestor.ingestNormalized({
+          ...source,
+          event: { ...target, type: "provider_turn.updated", providerTurn },
+        }),
+      ask: (runtimeRequest: OrchestrationV2RuntimeRequest, keepLaterEnd = false) =>
+        ingestor.ingestNormalized({
+          ...source,
+          keepLaterEnd,
+          event: { ...target, type: "runtime_request.updated", runtimeRequest },
+        }),
+      read: projections.getThreadRecords(childId, ["runtimeRequests"]),
+    };
+  });
+
+  it.effect.each([1, 0])(
+    "does not reopen a child stopped %i ms after a delayed permission was created",
+    (milliseconds) =>
+      Effect.gen(function* () {
+        const { turn, request, storeTurn, ask, read } = yield* settledChild;
+        yield* storeTurn({
+          ...turn,
+          status: "interrupted",
+          completedAt: DateTime.add(request.createdAt, { milliseconds }),
+        });
+        assert.deepEqual(yield* ask(request, true), []);
+        const child = yield* read;
+        assert.equal(child.thread.settledOverride, "settled");
+        assert.deepEqual(child.runtimeRequests, []);
+      }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect.each(["session", "unstored", "running"] as const)(
+    "keeps a delayed permission with no later stop (%s)",
+    (scope) =>
+      Effect.gen(function* () {
+        const { turn, request, storeTurn, ask, read } = yield* settledChild;
+        if (scope === "running") yield* storeTurn(turn);
+        yield* ask(scope === "session" ? { ...request, providerTurnId: null } : request, true);
+        const child = yield* read;
+        assert.isNull(child.thread.settledOverride);
+        assert.equal(child.runtimeRequests[0]?.id, request.id);
+      }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("keeps a background approval attributed to a finished root turn", () =>
+    Effect.gen(function* () {
+      const { turn, request, storeTurn, ask, read } = yield* settledChild;
+      yield* storeTurn({
+        ...turn,
+        runAttemptId: RunAttemptId.make("attempt:root"),
+        status: "completed",
+        completedAt: DateTime.add(request.createdAt, { milliseconds: 1 }),
+      });
+      yield* ask(request, true);
+      assert.equal((yield* read).runtimeRequests[0]?.id, request.id);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("keeps a question that can be answered by message after the turn ends", () =>
+    Effect.gen(function* () {
+      const { turn, request, storeTurn, ask, read } = yield* settledChild;
+      yield* storeTurn({
+        ...turn,
+        status: "completed",
+        completedAt: DateTime.add(request.createdAt, { milliseconds: 1 }),
+      });
+      yield* ask({ ...request, kind: "user_input", responseCapability: { type: "message" } }, true);
+      assert.equal((yield* read).runtimeRequests[0]?.id, request.id);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("reopens a settled child when its live turn asks a question", () =>
+    Effect.gen(function* () {
+      const { turn, request, storeTurn, ask, read } = yield* settledChild;
+      yield* storeTurn(turn);
+      yield* ask({ ...request, kind: "user_input" });
+      const child = yield* read;
+      assert.isNull(child.thread.settledOverride);
+      assert.equal(child.runtimeRequests[0]?.id, request.id);
     }).pipe(Effect.provide(layer)),
   );
 });

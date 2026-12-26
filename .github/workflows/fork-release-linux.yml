@@ -22,6 +22,8 @@ on:
     outputs:
       version:
         value: ${{ jobs.version.outputs.version }}
+      reuse:
+        value: ${{ jobs.version.outputs.reuse }}
 
 permissions:
   contents: read
@@ -41,19 +43,23 @@ jobs:
   version:
     if: inputs.stage == 'version'
     runs-on: ubuntu-24.04
+    # It can download a reused Linux build, so a stalled transfer must not hold the run.
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
       pull-requests: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      reuse: ${{ steps.meta.outputs.reuse }}
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
           sparse-checkout: |
-            /*
-            !/.repos/
+            /.github/fork/
+            /.github/scripts/
+            /apps/desktop/package.json
           sparse-checkout-cone-mode: false
       - name: Require the tested main revision before signing
         if: github.event_name != 'pull_request'
@@ -63,27 +69,66 @@ jobs:
         with:
           script: |
             await require('./.github/fork/tested-main.cjs')({ github, context, sha: process.env.REVISION });
-      - name: Setup Vite+ and dependencies
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          save-pnpm-store: "false"
       # Nightlies built while this workflow was disabled took numbers past its run counter. Read
       # releases, not tags: upstream's nightly tags arrive with every sync and number far higher.
-      - id: meta
+      - name: Resolve nightly version
+        id: meta
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const { nextRun, plan } = require('./.github/fork/tested-main.cjs');
+            const { prereleaseVersion } = require('./.github/scripts/release-version.cjs');
+            const tags = await github.paginate(
+              github.rest.repos.listReleases,
+              { ...context.repo, per_page: 100 },
+              ({ data }) => data.map(release => release.tag_name),
+            );
+            const { version } = prereleaseVersion({
+              channel: 'nightly',
+              desktopVersion: require('./apps/desktop/package.json').version,
+              date: new Date(),
+              runNumber: Math.max(context.runNumber, nextRun(tags)),
+              sha: context.sha,
+            });
+            const selected = context.eventName === 'workflow_dispatch'
+              ? await plan({ github, context, tags, version })
+              : { version, reuse: [] };
+            core.setOutput('version', selected.version);
+            core.setOutput('reuse', JSON.stringify(selected.reuse));
+            const linux = selected.reuse.find(item => item.name === 'desktop-linux-x64');
+            if (linux && !selected.reuse.some(item => item.name === 'desktop-win-x64')) {
+              core.setOutput('wsl', JSON.stringify(linux));
+              core.setOutput('source', `${linux.run_id} ${linux.id} ${linux.digest}`);
+            }
+
+      # Job steps record the resolved version even if a later runner never starts.
+      - name: Record nightly ${{ steps.meta.outputs.version }}
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          REUSE: ${{ steps.meta.outputs.reuse }}
+        run: |
+          echo "Nightly $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.[] | "Reusing \(.name) from run \(.run_id)"' <<< "$REUSE" >> "$GITHUB_STEP_SUMMARY"
+
+      # Windows needs the smoke-tested CLI before packaging. The other copies
+      # can wait until every missing platform has passed.
+      - name: Verify WSL source ${{ steps.meta.outputs.source }}
+        if: steps.meta.outputs.wsl != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          run="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq 'map(.tag_name)' |
-            jq -ces 'if length > 0 and all(.[]; type == "array") then add else error("Missing releases") end' |
-            node -e 'const tags = JSON.parse(require("node:fs").readFileSync(0));
-              console.log(require("./.github/fork/tested-main.cjs").nextRun(tags));')"
-          if [ "$GITHUB_RUN_NUMBER" -gt "$run" ]; then run="$GITHUB_RUN_NUMBER"; fi
-          node scripts/resolve-nightly-release.ts \
-            --date "$(date -u +%Y%m%d)" \
-            --run-number "$run" \
-            --sha "${{ github.sha }}" \
-            --github-output
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARTIFACT: ${{ steps.meta.outputs.wsl }}
+        run: python3 -P -s .github/fork/stage-nightly.py "$VERSION" --restore
+      - name: Upload WSL runtime
+        if: steps.meta.outputs.wsl != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: wsl-runtime-x64
+          path: incoming/desktop-linux-x64/t3-${{ steps.meta.outputs.version }}-linux-x64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
 
   desktop-linux:
     if: inputs.stage == 'build' && (github.event_name == 'pull_request' || github.run_attempt == 1)
@@ -103,6 +148,22 @@ jobs:
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git -c checkout.workers=0 checkout --detach FETCH_HEAD
 
+      - uses: ./.github/actions/setup-apt-mirrors
+
+      # Only the desktop needs these libraries. Start apt during setup, then
+      # check its exit status before packaging, as in release-desktop.yml.
+      - name: Start installing Linux desktop build libraries
+        shell: bash
+        run: |
+          (
+            set +e
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+              sudo apt-get install -y --no-install-recommends libsecret-1-dev pkg-config imagemagick
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
@@ -112,11 +173,6 @@ jobs:
         with:
           toolchain: 1.99.1
 
-      - name: Install Linux desktop build libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libsecret-1-dev pkg-config imagemagick
-
       # Official builds bake T3 Connect's public Clerk and relay ids into the bundle;
       # without them, desktop and CLI builds ship with T3 Connect disabled.
       - name: Enable T3 Connect
@@ -125,15 +181,15 @@ jobs:
       - name: Align package versions to release version
         run: node scripts/update-release-package-versions.ts "$VERSION"
 
-      - name: Build desktop artifact
+      # Build the same inputs once, so the CLI can ship to the Windows job before
+      # electron-builder packages the desktop. The latter still stages the native helpers.
+      - name: Build Linux desktop and CLI inputs
         shell: bash
         run: |
-          vp run dist:desktop:artifact \
-            --platform linux \
-            --target AppImage \
-            --arch x64 \
-            --build-version "$VERSION" \
-            --verbose
+          APP_VERSION="$VERSION" vp run build:desktop:bundle
+          node scripts/apply-web-brand-assets.ts nightly apps/server/dist/client
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml \
+            --target x86_64-unknown-linux-gnu
 
       # setup-vp selects engines.node from package.json, the version the CLI executable embeds.
       - name: Build CLI single-executable
@@ -157,6 +213,37 @@ jobs:
       - name: Smoke-test CLI archive ${{ github.sha }}
         shell: bash
         run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "$VERSION"
+
+      - name: Upload WSL runtime
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: wsl-runtime-x64
+          path: release-cli/t3-${{ inputs.version }}-linux-x64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Finish installing Linux desktop build libraries
+        shell: bash
+        run: |
+          for _ in {1..600}; do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
+
+      - name: Build desktop artifact
+        shell: bash
+        env:
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+        run: |
+          vp run dist:desktop:artifact \
+            --platform linux \
+            --target AppImage \
+            --arch x64 \
+            --build-version "$VERSION" \
+            --skip-build \
+            --verbose
 
       - name: Collect release assets
         if: github.event_name == 'workflow_dispatch'
@@ -218,7 +305,7 @@ jobs:
         run: |
           {
             echo "CCACHE_DIR=$HOME/.cache/ccache"
-            echo "CCACHE_MAXSIZE=2G"
+            echo "CCACHE_MAXSIZE=512M"
             echo "CCACHE_COMPILERCHECK=%compiler% -v"
             echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
             echo "CCACHE_NOHASHDIR=true"
@@ -229,7 +316,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: fork-android-ccache-v1-${{ github.run_id }}
+          # Avoid a second copy on every dispatch. ccache checks individual compiler inputs.
+          key: fork-android-ccache-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/package.json', 'apps/mobile/modules/**/cpp/**') }}
           restore-keys: fork-android-ccache-v1-
 
       # The longest job, so saving the store here delays nothing.

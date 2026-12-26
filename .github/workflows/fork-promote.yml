@@ -59,20 +59,20 @@ jobs:
           sparse-checkout: |
             .github/fork
             .github/scripts
-      - name: Download only the inspected build
+      - name: Check the inspected build and every original producer
+        id: checked
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const { TAG: tag, BUILD_RUN: run_id, REVISION: sha } = process.env;
+            const tested = require('./.github/fork/tested-main.cjs');
+            const artifacts = await tested.build({ github, context, sha, run_id, version: tag.slice(1) });
+            core.setOutput('artifacts', JSON.stringify(artifacts));
+      - name: Download only the inspected build and compare reused files
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" | jq -e --arg sha "$REVISION" --arg run "$BUILD_RUN" '
-            (.id | tostring) == $run and .path == ".github/workflows/fork-nightly-package.yml" and
-            .name == "Issuelt Nightly Package" and
-            .event == "workflow_dispatch" and .head_repository.full_name == "issuelt/t3code" and
-            .head_sha == $sha and .head_branch == "main" and .run_attempt == 1 and
-            .status == "completed" and .conclusion == "success"' >/dev/null
-          for artifact in desktop-linux-x64 desktop-mac-arm64 desktop-win-x64 android-apk nitro-android-apk; do
-            gh run download "$BUILD_RUN" -R "$GITHUB_REPOSITORY" -n "$artifact" -D "incoming/$artifact"
-          done
+          ARTIFACTS: ${{ steps.checked.outputs.artifacts }}
+        run: python3 -P -s .github/fork/stage-nightly.py "${TAG#v}" --download
       - name: Match every file to the reviewed manifest
         run: |
           set -euo pipefail
@@ -87,13 +87,17 @@ jobs:
           bash .github/fork/release-assets.sh check "$version" names release-assets/SHA256SUMS
           echo "$MANIFEST_SHA256  manifest" | sha256sum --check --strict
       - name: Require successful main checks and build, current tip and new nightly
+        env:
+          ARTIFACTS: ${{ steps.checked.outputs.artifacts }}
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
         with:
           script: |
             const { TAG: tag, BUILD_RUN: run_id, REVISION: sha } = process.env;
             const { repo } = context;
             const tested = require('./.github/fork/tested-main.cjs');
-            await tested.build({ github, context, sha, run_id });
+            const artifacts = await tested.build({ github, context, sha, run_id, version: tag.slice(1) });
+            if (JSON.stringify(artifacts) !== process.env.ARTIFACTS)
+              throw new Error('Nightly artifacts changed during inspection');
             const releases = [];
             const tags = new Map();
             for await (const { data } of github.paginate.iterator(github.rest.repos.listTags, { ...repo, per_page: 100 })) {

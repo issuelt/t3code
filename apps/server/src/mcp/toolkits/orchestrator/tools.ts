@@ -36,7 +36,7 @@ import {
   OrchestratorMcpThreadListInput,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadInput,
-  OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadReadPage,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitInput,
@@ -98,7 +98,7 @@ const homeRoutedDependencies = [
 
 const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   description:
-    "List providers, models, options, and runtime modes for `delegate_task`. Short list. `search` finds others. Any catalog model works.",
+    "Providers, models, options and modes for `delegate_task`. `search` finds the rest. Any catalog model works.",
   parameters: Schema.Struct({
     ...OrchestratorMcpCapabilitiesInput.fields,
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -281,7 +281,7 @@ const CreateThreadsTool = Tool.make("create_threads", {
 
 const ThreadListTool = Tool.make("t3_thread_list", {
   description:
-    "Newest first by project or `allProjects`. `clientRequestId` finds your active launch (a miss may be in flight).",
+    "Newest first. `clientRequestId` finds your active launch (a miss may be in flight).",
   parameters: OrchestratorMcpThreadListInput,
   success: OrchestratorMcpThreadListResult,
   failure: OrchestratorMcpFailure,
@@ -297,7 +297,7 @@ const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
     "Read this or another thread, newest first. `messages` by default, `activity` for all items. Older: beforePosition=earlierPosition. Forward: afterPosition=-1 then nextPosition. Truncated: itemId and textOffset=nextTextOffset. Reading a child's final result marks it delivered. Cite its `link` verbatim.",
   parameters: OrchestratorMcpThreadReadInput,
-  success: OrchestratorMcpThreadReadResult,
+  success: OrchestratorMcpThreadReadPage,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies: [...dependencies, ...homeRoutedDependencies],
