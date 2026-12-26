@@ -253,7 +253,7 @@ function nightly(id, missing = []) {
         "Sign APK with the fork release key",
         "Verify the APK",
       ]),
-      job("nitro / Emulator test", ["Run the seven checks", "Require every check to pass"]),
+      job("nitro / Emulator test", ["Run the eleven checks", "Require every check to pass"]),
     ],
     [windows]: [
       job("desktop-win / Build Windows x64 on Linux", [

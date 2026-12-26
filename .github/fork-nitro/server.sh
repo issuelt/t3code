@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Starts a T3 server from this checkout with a fresh data folder, the showcase fixture
 # project and the Replay (dev) provider, then prints an emulator pairing URL.
-# Usage: server.sh <start|stop> <base-dir> <port>
+# Usage: server.sh <start|stop|pair> <base-dir> <port>
 # Run it from the root of the checkout under test.
 set -euo pipefail
 
@@ -38,6 +38,13 @@ start() {
   exit 1
 }
 
+# Each pairing code works once, so the upgrade check mints its own for the old app.
+pair() {
+  credential="$(NO_COLOR=1 node apps/server/src/bin.ts auth pairing create --base-dir "$base" --json \
+    | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s.slice(s.indexOf("{"),s.lastIndexOf("}")+1));process.stdout.write(j.credential)})')"
+  echo "http://10.0.2.2:$port/#token=$credential"
+}
+
 case "$command" in
   stop) stop ;;
   start)
@@ -49,9 +56,8 @@ case "$command" in
     # Fixture threads move into V2 at startup, so restart once after seeding.
     stop
     start
-    credential="$(NO_COLOR=1 node apps/server/src/bin.ts auth pairing create --base-dir "$base" --json \
-      | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s.slice(s.indexOf("{"),s.lastIndexOf("}")+1));process.stdout.write(j.credential)})')"
-    echo "http://10.0.2.2:$port/#token=$credential"
+    pair
     ;;
-  *) echo "Usage: $0 <start|stop> <base-dir> <port>" >&2; exit 2 ;;
+  pair) pair ;;
+  *) echo "Usage: $0 <start|stop|pair> <base-dir> <port>" >&2; exit 2 ;;
 esac
