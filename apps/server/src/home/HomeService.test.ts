@@ -280,7 +280,7 @@ it.effect("turning Home off holds the old Home's queue, then stops its run", () 
     yield* home.disable;
     expect(dispatched).toMatchObject([
       { type: "queue.hold", threadId: busy },
-      { type: "run.interrupt", threadId: busy },
+      { type: "run.interrupt", threadId: busy, holdQueue: true },
     ]);
     // Each command needs its own id; a reused id would replay the hold's receipt.
     expect(dispatched[0]?.commandId).not.toBe(dispatched[1]?.commandId);

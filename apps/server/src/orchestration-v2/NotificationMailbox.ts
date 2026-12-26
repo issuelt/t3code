@@ -64,12 +64,20 @@ export function withMessageReferences<Message extends PromptMessage>(
 export function requeueIfUnread(
   message: Pick<
     OrchestrationV2ConversationMessage,
-    "createdBy" | "scheduledTaskId" | "coordination"
+    | "createdBy"
+    | "scheduledTaskId"
+    | "coordination"
+    | "linkedSender"
+    | "senderThreadId"
+    | "creationSource"
   >,
 ) {
   return (
-    (message.createdBy === "user" && message.scheduledTaskId === undefined) ||
-    message.coordination !== undefined
+    message.createdBy === "user" ||
+    message.scheduledTaskId !== undefined ||
+    (message.creationSource === "mcp" && message.senderThreadId !== undefined) ||
+    message.coordination !== undefined ||
+    message.linkedSender !== undefined
   );
 }
 

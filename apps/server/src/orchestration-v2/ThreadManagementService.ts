@@ -150,6 +150,15 @@ export function withCreationProvenance(
   provenance: ThreadManagementProvenance,
 ): OrchestrationV2Command {
   switch (command.type) {
+    case "thread.stop":
+    case "run.interrupt":
+      return {
+        ...command,
+        resumeUnread:
+          provenance.createdBy === "user" &&
+          (provenance.creationSource === "web" || provenance.creationSource === "mobile") &&
+          command.stoppedBy === undefined,
+      };
     case "thread.create": {
       // Only the server can supply these fields when launching a thread.
       const {
@@ -2719,6 +2728,7 @@ const make = Effect.gen(function* () {
                 threadId: input.threadId,
                 runId: run.id,
                 reason: FORCE_STOP_REASON,
+                holdQueue: true,
                 allowAlreadySettled: true,
               })
             : orchestrator.dispatch({
@@ -2727,6 +2737,7 @@ const make = Effect.gen(function* () {
                 threadId: input.threadId,
                 providerThreadId: providerTurn.providerThreadId,
                 providerTurnId: providerTurn.id,
+                holdQueue: true,
                 reason: FORCE_STOP_REASON,
               });
       }

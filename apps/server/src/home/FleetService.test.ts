@@ -1129,6 +1129,24 @@ it.effect("refuses a reused send request ID with different text, as t3_thread_se
   }).pipe(Effect.provide(layer));
 });
 
+it.effect("Home uses a full Stop instead of interrupting a named run when stop is true", () => {
+  const { layer, dispatched } = setup({
+    stopDelegatedTasks: () => Effect.void,
+  });
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const result = yield* fleet.execute({
+      actor,
+      request: {
+        op: "threads.interrupt",
+        input: { threadId, stop: true, runId: RunId.make("stale") },
+      },
+    });
+    expect(dispatched).toMatchObject([{ type: "thread.stop", threadId, stoppedBy: actor }]);
+    expect(result).toMatchObject({ threadId, runId: null, status: "no_active_run" });
+  }).pipe(Effect.provide(layer));
+});
+
 it.effect("Home's rename and send failures do not show the internal command", () => {
   const refusal = new Orchestrator.OrchestratorDispatchError({
     commandId: CommandId.make("fleet:rename:hub:home:worker:r1"),

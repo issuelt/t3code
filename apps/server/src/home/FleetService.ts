@@ -42,6 +42,7 @@ import {
   readThreadPage,
   reusedRequestIdConflicts,
   reusedRequestIdMessage,
+  stopThreadForAgent,
   threadListRowsWithinBudget,
   threadManagementFailure,
   threadStatus,
@@ -592,6 +593,14 @@ const make = Effect.gen(function* () {
 
     "threads.interrupt": Effect.fn("FleetService.threads.interrupt")(function* (input, actor) {
       const shell = yield* loadShell(input.threadId);
+      if (input.stop) {
+        return yield* stopThreadForAgent(threads, {
+          commandId: yield* commandId(actor, "stop", input),
+          threadId: input.threadId,
+          reason: input.reason,
+          stoppedBy: isHere(actor) ? { threadId: actor.threadId } : actor,
+        }).pipe(Effect.mapError(commandFailure));
+      }
       const result = yield* threads
         .interruptThread({
           projectId: shell.projectId,

@@ -115,7 +115,7 @@ interface SendOptions {
   readonly context?: OrchestrationMessageContext;
   readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
-  readonly createdBy?: "user" | "agent";
+  readonly createdBy?: "user" | "agent" | "system";
   readonly creationSource?: "web" | "mcp" | "provider" | "server";
   readonly senderThreadId?: ThreadId;
   readonly coordination?: OrchestrationV2ConversationMessage["coordination"];
@@ -282,12 +282,19 @@ export const Thread = {
     }),
   }),
 
-  stop: (threadId: ThreadId): CommandBuilder => ({
+  stop: (threadId: ThreadId, stoppedBy?: ThreadId): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "thread.stop",
     threadId,
     build: (ctx, tid) =>
-      Effect.succeed({ type: "thread.stop", commandId: ctx.nextCommandId("stop"), threadId: tid }),
+      Effect.succeed({
+        type: "thread.stop",
+        commandId: ctx.nextCommandId("stop"),
+        threadId: tid,
+        ...(stoppedBy === undefined
+          ? { resumeUnread: true }
+          : { stoppedBy: { threadId: stoppedBy } }),
+      }),
   }),
 
   stopSubagent: (parentThreadId: ThreadId, child: ThreadId): CommandBuilder => ({

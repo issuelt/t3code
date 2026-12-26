@@ -101,7 +101,7 @@ function answeredBySend(
 }
 
 /**
- * Home groups requests from its turn. Other steered requests get individual replies. A
+ * Home groups requests from its turn. Other steered requests use explicit replies. A
  * requester whose `t3_thread_send` was the run chain's last completed tool work has its answer and
  * gets none. Home always gets the run's own answer: it can ask or report more than the send did.
  */
@@ -126,13 +126,10 @@ export function requestResults(input: {
   for (const message of input.messages) {
     if (message.coordination?.kind !== "request") continue;
     const { requester } = message.coordination;
-    // A steer shares somebody else's turn. Its answer is addressed by message id.
-    const separate = input.steered?.has(message.id) && !isHomeThreadId(requester.threadId);
-    const key = JSON.stringify([
-      requester.environmentId,
-      requester.threadId,
-      separate ? message.id : null,
-    ]);
+    // Ending the turn a steer joined does not end the request. Only its addressed reply
+    // (or its own run if the steer was declined) may claim the request's delivery id.
+    if (input.steered?.has(message.id) && !isHomeThreadId(requester.threadId)) continue;
+    const key = JSON.stringify([requester.environmentId, requester.threadId]);
     const group = byRequester.get(key);
     if (group) group.ids.push(message.id);
     else byRequester.set(key, { requester, ids: [message.id] });
@@ -153,27 +150,12 @@ export function requestResults(input: {
   });
 }
 
-export function requestOutcome(input: {
-  readonly title: string;
-  readonly status: string;
-  readonly request: string;
-  readonly cancelledInQueue: boolean;
-  readonly separateReply: boolean;
-  readonly text: string;
-}) {
+export function cancelledRequest(title: string, request: string) {
   const excerpt = (value: string) => {
     const line = value.replace(/\s+/gu, " ").trim();
     return JSON.stringify(line.length > 80 ? line.slice(0, 79) + "…" : line);
   };
-  if (input.cancelledInQueue) {
-    return `Thread ${excerpt(input.title)} cancelled your queued request ${excerpt(input.request)}. It was never read.`;
-  }
-  // A direct reply uses the same durable command id and wins over this fallback. Do not
-  // forward the answer to another thread's task as if it were the answer to this request.
-  if (input.separateReply) {
-    return `Thread ${excerpt(input.title)} ended (${input.status}) without a separate reply to ${excerpt(input.request)}.`;
-  }
-  return input.text;
+  return `Thread ${excerpt(title)} cancelled your queued request ${excerpt(request)}. It was never read.`;
 }
 
 export function isCoordinationRun(

@@ -988,6 +988,8 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
+  /** An unread message started by app Stop. Stopping this run also stops the remaining messages. */
+  unreadAfterStopOfRunId: Schema.optional(RunId),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
@@ -2431,6 +2433,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       message: Schema.String,
       /** A pending steer can join the queue after Stop has already held its other messages. */
       holdQueue: Schema.optionalKey(Schema.Boolean),
+      resumeUnread: Schema.optionalKey(Schema.Boolean),
       /** The thread whose agent asked for the stop, when a person did not. */
       stoppedBy: Schema.optional(OrchestrationV2ThreadReference),
       /** Set when the provider did not confirm the stop in time; clients then offer Force stop. */
@@ -3750,6 +3753,7 @@ export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJs
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
+    resumeUnread: Schema.optional(Schema.Boolean),
     commandId: CommandId,
     threadId: ThreadId,
     reason: Schema.optional(Schema.String),
@@ -4174,6 +4178,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("run.interrupt"),
+    resumeUnread: Schema.optional(Schema.Boolean),
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
@@ -4556,6 +4561,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
+    holdQueue: Schema.optional(Schema.Literal(true)),
     /** Replaces the Stop's own reason on the result, as Force stop does. */
     reason: Schema.optional(Schema.String),
     /** Set when only the turn was interrupted: its delegated tasks still work, unlike after Stop. */

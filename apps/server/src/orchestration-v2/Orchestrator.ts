@@ -4476,7 +4476,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         continue;
       }
       const firstSteer = firstSteers.get(message.id);
-      // Only untracked agent and scheduled steers still need a resend notice.
+      // Only untracked steers still need a resend notice.
       if (
         item.type === "user_message" &&
         !requeueIfUnread(message) &&
@@ -8919,12 +8919,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const askingProviderThreadId = askingSession?.id;
     const completionNotice = isCompletionNotice(command);
     let holdFollowUp = false;
+    let resumeUnread = false;
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       const message = projection.messages.find((candidate) => candidate.id === command.messageId);
       const request = yield* runInterruptRequest(command, events, command.steerFollowUpOfRunId);
+      resumeUnread =
+        request?.resumeUnread === true &&
+        source?.status !== "cancelled" &&
+        message?.createdBy === "user" &&
+        (message.creationSource === "web" || message.creationSource === "mobile") &&
+        message.scheduledTaskId === undefined &&
+        message.askingProviderThreadId === undefined;
       // An older server did not record the distinction. Preserve its hold.
-      holdFollowUp = request !== undefined && (completionNotice || request.holdQueue !== false);
+      holdFollowUp =
+        !resumeUnread && request !== undefined && (completionNotice || request.holdQueue !== false);
       if (
         source === undefined ||
         command.dispatchMode.type !== "queue_after_active" ||
@@ -9359,41 +9368,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "start_immediately" };
       }
     }
-    // Stop leaves the run reading as running until its provider stops. A plain
-    // send in that window queues behind the stopped queue instead of steering
-    // text the agent never receives, and like any user send it releases the
-    // hold; an explicit steer still fails below.
+    const directMessage =
+      command.linkedSender !== undefined ||
+      (command.senderThreadId !== undefined && command.senderThreadId !== command.threadId);
+    // Stop leaves the run reading as running until its provider stops. A person's
+    // explicit steer still fails below. Inter-thread sends wait instead.
     if (
-      command.deliveryIntent === "auto" &&
+      (command.deliveryIntent === "auto" || directMessage) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
       (yield* stopReachedRun(command, command.threadId, dispatchMode.targetRunId))
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
-    // Automatic inter-thread traffic must not abort a tool the recipient is running.
-    const directMessage =
-      command.senderThreadId !== undefined || command.linkedSender !== undefined;
-    if (
-      directMessage &&
-      command.deliveryIntent === "auto" &&
-      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
-    ) {
-      const targetRunId = dispatchMode.targetRunId;
-      const target = projection.runs.find((run) => run.id === targetRunId);
-      if (
-        dispatchMode.type === "restart_active" ||
-        (target && providerTurnCapabilities(projection, target)?.activeSteeringInterruptsTools)
-      ) {
-        dispatchMode = { type: "queue_after_active" };
-      }
-    }
     // An agent's automatic send must not overtake its own earlier message still queued
     // (e.g. behind /compact), or the agent receives them out of send order. A message it
-    // explicitly queued as a later turn is no such barrier. An old queue limits background
-    // traffic, but cannot block direct messages to an agent that might never end its turn.
+    // explicitly queued as a later turn is no such barrier. Once a user has waited five
+    // minutes, requests and replies must also leave the running turn to finish.
     if (
-      command.deliveryIntent === "auto" &&
-      command.createdBy === "agent" &&
+      (directMessage || (command.deliveryIntent === "auto" && command.createdBy === "agent")) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
     ) {
       const pendingRuns = projection.runs.filter(
@@ -9402,15 +9394,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const now = DateTime.toEpochMillis(yield* DateTime.now);
       const queuedRuns = pendingRuns.filter((run) => run.explicitQueue !== true);
       if (
-        !directMessage &&
         pendingRuns.some(
           (run) =>
+            (!directMessage || runStartedByUser(run, projection)) &&
             run.steerWhenReadyRunId === undefined &&
             now - DateTime.toEpochMillis(run.requestedAt) >= QUEUED_TURN_STEER_WINDOW_MS,
         )
       ) {
         dispatchMode = { type: "queue_after_active" };
-      } else if (queuedRuns.length > 0) {
+      } else if (command.deliveryIntent === "auto" && queuedRuns.length > 0) {
         const queuedMessages = yield* projectionStore
           .getMessagesById(
             command.threadId,
@@ -9444,18 +9436,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       dispatchMode = { type: "start_immediately" };
     }
-    // A scheduled steer-or-start send never stops, restarts or skips the turn it would join.
-    // Decided under the thread lock, so a request or model switch since the scheduler's read counts.
+    // Check under the thread lock. Even an explicit agent steer must never restart the
+    // recipient's turn or interrupt its tools.
     const unattended = command.scheduledTaskId !== undefined && command.deliveryIntent === "auto";
     if (
-      unattended &&
+      (unattended || directMessage) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
-      !unattendedSteerAllowed(
-        projection,
-        dispatchMode.targetRunId,
-        modelSelection,
-        command.attachments.length > 0,
-      )
+      (dispatchMode.type === "restart_active" ||
+        !unattendedSteerAllowed(
+          projection,
+          dispatchMode.targetRunId,
+          modelSelection,
+          command.attachments.length > 0,
+        ))
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
@@ -9513,6 +9506,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         if (
           !unattended &&
+          !directMessage &&
           isLiveRun(target) &&
           goalCommandStopsActiveRun(goalCommand, goal?.status ?? null) &&
           (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
@@ -10120,12 +10114,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
+        ...(resumeUnread ? { unreadAfterStopOfRunId: command.steerFollowUpOfRunId } : {}),
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
         ...(worktreeMissingRun !== undefined ||
         holdFollowUp ||
         steerFollowUpSource?.status === "cancelled" ||
         (heldRunsToRelease.length === 0 &&
           queueIsHeld &&
+          !resumeUnread &&
           !skipsInheritedHold &&
           queuedRunStop?.skipsHeldQueue !== true)
           ? { queueHeld: true }
@@ -16406,7 +16402,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       event.type === "turn-item.updated" ? [event.payload] : [],
     );
     const request = yield* runInterruptRequest(command, events, run.id);
-    if (request !== undefined && (command.type !== "thread.stop" || request.holdQueue !== false))
+    if (
+      request !== undefined &&
+      (command.type !== "thread.stop" || (request.holdQueue !== false && !request.resumeUnread))
+    )
       return;
     yield* emit(
       events,
@@ -16820,6 +16819,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const now = yield* DateTime.now;
       let cancellation;
       if (stoppedRun.status === "running") {
+        if (command.holdQueue) {
+          // Force stop settles a dead process directly, without a normal interrupt request.
+          const stop = {
+            type: "thread.stop",
+            threadId: command.threadId,
+            commandId: command.commandId,
+            reason: command.reason,
+          } as const;
+          yield* markStoppedRun({
+            command: stop,
+            events,
+            thread: projection.thread,
+            run: stoppedRun,
+            now,
+          });
+          yield* holdStoppedThread({
+            command: stop,
+            events,
+            projection: { ...projection, runs },
+            cohortRunIds: [stoppedRun.id],
+            now,
+          });
+        }
         const settlement = yield* loadProjectionForCommand(
           command,
           ["messages", "nodes", "runtimeRequests"],
@@ -17107,6 +17129,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
 
     const emitEvent = emit(events, command);
+    const previousRequest = yield* runInterruptRequest(command, events, run.id);
     const interruptRequestItem: OrchestrationV2TurnItem = {
       id: idAllocator.derive.runSignalTurnItem({
         runId: run.id,
@@ -17129,7 +17152,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       holdQueue:
         command.holdQueue === true ||
         command.allowAlreadySettled === true ||
-        (yield* runInterruptRequest(command, events, run.id))?.holdQueue === true,
+        previousRequest?.holdQueue === true,
+      ...(command.holdQueue &&
+      command.resumeUnread &&
+      command.stoppedBy === undefined &&
+      previousRequest === undefined &&
+      run.unreadAfterStopOfRunId === undefined
+        ? { resumeUnread: true }
+        : {}),
       message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
       ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
     };
@@ -17765,6 +17795,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             threadId: command.threadId,
             runId: target.id,
             holdQueue: true,
+            ...(command.resumeUnread && command.stopDelegatedTasks !== false
+              ? { resumeUnread: true }
+              : {}),
             ...(command.reason === undefined ? {} : { reason: command.reason }),
             ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
           },
@@ -21075,7 +21108,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* threadDispatch
           .withLock(
             threadId,
-            (run.status === "completed"
+            (run.status === "completed" && run.unreadAfterStopOfRunId === undefined
               ? releaseUnattendedHolds(threadId, run.id)
               : Effect.void
             ).pipe(

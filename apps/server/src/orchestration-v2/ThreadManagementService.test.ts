@@ -1568,6 +1568,55 @@ it.effect("interruptThread reports a named run that finishes before the interrup
   }).pipe(Effect.provide(makeLayer())),
 );
 
+it.effect("forceStopThread holds the queue and suppresses automatic unread follow-ups", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:force-stop-unread");
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("force-stop-unread:create"),
+      threadId,
+      projectId: ProjectId.make("project:force-stop-unread"),
+      title: "Force stop",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const { run } = yield* startRunningTurn(threadId);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("force-stop-unread:queue"),
+      threadId,
+      messageId: MessageId.make("queued"),
+      text: "Later",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* threads.forceStopThread({ threadId, runId: run.id });
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    expect(projection.runs[1]).toMatchObject({ status: "queued", queueHeld: true });
+    const stop = projection.turnItems.find((item) => item.type === "run_interrupt_request");
+    expect(stop).toMatchObject({ holdQueue: true });
+    expect(stop?.resumeUnread).not.toBe(true);
+  }).pipe(
+    Effect.provide(
+      makeLayer({
+        agentScope: Layer.succeed(AgentScope, {
+          ...AgentScope.defaultValue(),
+          kill: () => Effect.succeed(true),
+        }),
+      }),
+    ),
+  ),
+);
+
 it.effect("forceStopThread refuses once a newer run has started without killing anything", () => {
   const projectId = ProjectId.make("project:thread-management:force-stop");
   const threadId = ThreadId.make("thread:thread-management:force-stop");

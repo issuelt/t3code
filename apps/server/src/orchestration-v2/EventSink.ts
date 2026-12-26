@@ -57,7 +57,7 @@ import {
   homeFailure,
   coordinationToolItemTypes,
   requestResults,
-  requestOutcome,
+  cancelledRequest,
   restartChain,
 } from "./CoordinationDelivery.ts";
 
@@ -841,25 +841,19 @@ const layerBase: Layer.Layer<
                         }),
                       }
                     : {
-                        text: requestOutcome({
-                          title: thread.title,
-                          status: event.payload.status,
-                          request:
-                            messages.find((message) => message.id === result.requestMessageId)
-                              ?.text ?? result.requestMessageId,
-                          cancelledInQueue:
-                            event.payload.status === "cancelled" &&
-                            event.payload.startedAt === null &&
-                            event.payload.userMessageId === result.requestMessageId,
-                          separateReply:
-                            steered.has(result.requestMessageId) &&
-                            !isHomeThreadId(result.requester.threadId),
-                          text:
-                            event.payload.status === "completed" ||
-                            !isHomeThreadId(result.requester.threadId)
+                        text:
+                          event.payload.status === "cancelled" &&
+                          event.payload.startedAt === null &&
+                          event.payload.userMessageId === result.requestMessageId
+                            ? cancelledRequest(
+                                thread.title,
+                                messages.find((message) => message.id === result.requestMessageId)
+                                  ?.text ?? result.requestMessageId,
+                              )
+                            : event.payload.status === "completed" ||
+                                !isHomeThreadId(result.requester.threadId)
                               ? text
                               : cutShort(event.payload.status, text),
-                        }),
                       }),
                   ...(event.payload.status === "completed" &&
                   isHomeThreadId(result.requester.threadId)

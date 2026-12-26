@@ -214,6 +214,7 @@ const make = Effect.gen(function* () {
         commandId: yield* commandId,
         threadId,
         runId: shell.activeRunId,
+        holdQueue: true,
         reason: "Home was turned off or started fresh.",
       });
     },
