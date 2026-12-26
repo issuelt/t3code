@@ -4573,6 +4573,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  const stoppingRestarts = new Set<RunId>();
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -4615,6 +4616,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         message === undefined ||
         message.runId !== run.id ||
         isActiveRun(run) ||
+        stoppingRestarts.has(run.id) ||
         (yield* awaitsCheckpointCapture(run))
       ) {
         continue;
@@ -4738,6 +4740,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
     }
+  });
+
+  const scope = yield* Effect.scope;
+  // Stop can settle the replacement before the old provider says which messages
+  // it dropped. Place all unread messages together once that interrupt finishes.
+  const waitForRestartInterrupt = Effect.fn("Orchestrator.waitForRestartInterrupt")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    effectId: string,
+  ) {
+    if (stoppingRestarts.has(runId)) return;
+    stoppingRestarts.add(runId);
+    yield* effectOutbox.awaitSettled(effectId).pipe(
+      Effect.ignore({ log: true }),
+      Effect.andThen(
+        threadDispatch.withLock(
+          threadId,
+          Effect.suspend(() => {
+            stoppingRestarts.delete(runId);
+            return requeueUnreadSteers(threadId, [runId]);
+          }),
+        ),
+      ),
+      Effect.ignoreCause({ log: true }),
+      Effect.forkIn(scope),
+    );
   });
 
   const resumeQueuedRuns = Effect.gen(function* () {
@@ -20849,6 +20877,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.stop" || command.type === "run.interrupt") {
       let stoppedRun = false;
       for (const { event } of committed.storedEvents) {
+        if (
+          event.type === "run-attempt.updated" &&
+          event.payload.reason === "steering_restart" &&
+          event.payload.status === "interrupted" &&
+          event.payload.startedAt === null
+        ) {
+          const interrupt = plan.effects.find(
+            ({ request }) =>
+              request.type === "provider-turn.interrupt" &&
+              request.providerThreadId === event.payload.providerThreadId,
+          );
+          if (interrupt)
+            yield* waitForRestartInterrupt(event.threadId, event.payload.runId, interrupt.id);
+        }
         if (
           event.type === "turn-item.updated" &&
           event.payload.type === "run_interrupt_request" &&

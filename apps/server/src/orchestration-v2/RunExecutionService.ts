@@ -2475,14 +2475,20 @@ export const layer: Layer.Layer<
                 event.providerTurn.providerThreadId === input.providerThread.id &&
                 event.providerTurn.promptDropped))
           ) {
-            const restored = yield* eventSink.writeIfRunCurrent({
-              threadId: input.run.threadId,
-              runId: input.run.id,
-              activeAttemptId: restartAttemptId(input.attempt),
-              expectedStatus: "starting",
-              events: yield* unreadSteerEvents(input, joinedSteers, yield* DateTime.now),
-            });
-            if (restored.committed) joinedSteers = { ...joinedSteers, items: [] };
+            const events = yield* unreadSteerEvents(input, joinedSteers, yield* DateTime.now);
+            for (const expectedStatus of ["starting", "interrupted"] as const) {
+              const restored = yield* eventSink.writeIfRunCurrent({
+                threadId: input.run.threadId,
+                runId: input.run.id,
+                activeAttemptId: restartAttemptId(input.attempt),
+                expectedStatus,
+                events,
+              });
+              if (!restored.committed) continue;
+              if (expectedStatus === "interrupted") yield* joinedSteers.requeueAfterStop;
+              joinedSteers = { ...joinedSteers, items: [] };
+              break;
+            }
           }
           if (deliveredEvent && startedRootTurn !== undefined && shouldStartProviderTurn) {
             rootTurnOwnershipChecked = true;

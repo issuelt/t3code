@@ -300,6 +300,9 @@ describe("Spec: Provider turn startup", () => {
         Story.when(Thread.steer(thread, "B")),
         Story.succeed(Provider.openSession),
         Story.turnStarts(thread, "first\n\nA\n\nB"),
+        Story.when(Thread.steer(thread, "C")),
+        Story.call(Provider.steerTurn, { threadId: thread, text: "C" }),
+        Story.succeed(Provider.steerTurn),
         Story.when(Thread.restart(thread, "replacement")),
         interrupt,
         ...(stopped ? [Story.when(Thread.stop(thread)), ...interrupt] : []),
@@ -308,18 +311,17 @@ describe("Spec: Provider turn startup", () => {
           ? [
               Story.resumeQueuedRuns(),
               Story.when(Thread.resumeQueue(thread)),
-              ...(dropped
-                ? [
-                    ...Story.turnStarts(thread, /A$/),
-                    ...finish,
-                    ...Story.turnStarts(thread, /B$/),
-                    ...finish,
-                  ]
-                : []),
+              ...(dropped ? [/A$/, /B$/, /C$/] : [/C$/]).flatMap((text) => [
+                ...Story.turnStarts(thread, text),
+                ...finish,
+              ]),
             ]
           : [
-              ...Story.turnStarts(thread, dropped ? "A\n\nB\n\nreplacement" : "replacement"),
-              ...(dropped ? [Story.emit(Provider.restartPromptRecorded(thread))] : []),
+              ...Story.turnStarts(
+                thread,
+                dropped ? "A\n\nB\n\nC\n\nreplacement" : "C\n\nreplacement",
+              ),
+              Story.emit(Provider.restartPromptRecorded(thread)),
               ...finish,
             ]),
         Story.when(Thread.send(thread, "next")),
@@ -330,6 +332,7 @@ describe("Spec: Provider turn startup", () => {
           "cancelled",
           "cancelled",
           ...(stopped && dropped ? (["completed", "completed"] as const) : []),
+          ...(stopped ? (["completed"] as const) : []),
           "completed",
         ]),
       );
