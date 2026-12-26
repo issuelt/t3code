@@ -1646,7 +1646,11 @@ const layerQueueHints = Layer.effect(
     const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
     if (Option.isNone(projections)) return server;
     // The registry reuses the caller object across requests until it revokes the credential.
-    const seen = new WeakMap<McpInvocationContext.McpThreadCaller, number>();
+    const seen = new WeakMap<
+      McpInvocationContext.McpThreadCaller,
+      { read: number; count: number }
+    >();
+    let nextRead = 0;
     return McpServer.McpServer.of({
       ...server,
       addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
@@ -1661,13 +1665,15 @@ const layerQueueHints = Layer.effect(
             );
             if (scope?.thread === undefined || !scope.capabilities.has("orchestration"))
               return result;
+            // Parallel tool calls can finish their queue reads out of order.
+            const read = ++nextRead;
             const senders = yield* projections.value
               .getQueuedMessageSenders(scope.thread.threadId)
               .pipe(Effect.orElseSucceed(() => undefined));
-            if (senders === undefined || senders.length === (seen.get(scope.thread) ?? 0))
-              return result;
-            seen.set(scope.thread, senders.length);
-            if (senders.length === 0) return result;
+            const previous = seen.get(scope.thread);
+            if (senders === undefined || (previous && previous.read > read)) return result;
+            seen.set(scope.thread, { read, count: senders.length });
+            if (senders.length === 0 || senders.length === previous?.count) return result;
             return new McpSchema.CallToolResult({
               ...result,
               content: [...result.content, { type: "text", text: queueHint(senders) }],
