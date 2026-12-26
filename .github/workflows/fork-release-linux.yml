@@ -327,14 +327,16 @@ jobs:
             echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
           } >> "$GITHUB_ENV"
           sudo apt-get update -qq && sudo apt-get install -y -qq ccache
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the C++ compiler cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
           # Avoid a second copy on every dispatch. ccache checks individual compiler inputs.
           key: fork-android-ccache-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/package.json', 'apps/mobile/modules/**/cpp/**') }}
           restore-keys: fork-android-ccache-v1-
 
-      # The longest job, so saving the store here delays nothing.
+      # The other Linux builds restore this store without saving their own copy.
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
@@ -353,13 +355,16 @@ jobs:
           echo "Android runtime version: \`$runtime\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build APK
+        id: apk
         working-directory: apps/mobile
         run: |
           node_modules/.bin/expo prebuild --clean --platform android
           cd android
+          ccache --zero-stats
           ./gradlew assembleRelease --build-cache -PreactNativeArchitectures=arm64-v8a,x86_64 \
             "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m"
           ccache --show-stats
+          ccache --print-stats | awk '$1 == "cache_miss" { print "misses=" $2 }' >> "$GITHUB_OUTPUT"
 
       # Android installs an update only when it is signed with the installed
       # app's key, so every release APK is re-signed with the fork release key.
@@ -400,3 +405,11 @@ jobs:
           name: android-apk
           path: release-android/*.apk
           if-no-files-found: error
+
+      # Lockfile changes with no new object files would save a duplicate of the fallback.
+      - name: Save new C++ compiler output
+        if: steps.ccache.outputs.cache-hit != 'true' && steps.apk.outputs.misses > 0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
