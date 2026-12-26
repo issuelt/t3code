@@ -38,6 +38,13 @@ const GIT_CHECKS_PER_FOLDER = 5;
 // keeps the positive TTL until one of them changes, so sweeps stop re-running Git for it.
 class Unresolved extends Data.Class<{ readonly stamp: string | undefined }> {}
 
+// With a stamp, a forced refresh keeps the identity while those config files are unchanged. An
+// edit to an included file or to the SSH config waits for the positive TTL instead.
+interface Resolved {
+  readonly identity: RepositoryIdentity;
+  readonly stamp: string | undefined;
+}
+
 const REMOTE_CONFIG_PATTERN = "^(remote\\..*\\.(url|gh-resolved)|include(if\\..*)?\\.path)$";
 const INCLUDE_CONFIG_LINE = /^include(?:if\..*)?\.path(?: |$)/u;
 
@@ -563,19 +570,52 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
     (cacheKey: RepositoryIdentityCacheKey) =>
       // Stamped before Git reads the files, so a write in between changes the next comparison.
       configStamp(cacheKey).pipe(
-        Effect.flatMap((stamp) => resolveRepositoryIdentityFromCacheKey(cacheKey, stamp)),
-        Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
-        Effect.filterOrElse(
-          (identity): identity is Unresolved => identity instanceof Unresolved,
-          (identity) => refine(identity).pipe(Effect.orElseSucceed(() => identity)),
+        Effect.flatMap((stamp) =>
+          resolveRepositoryIdentityFromCacheKey(cacheKey, stamp).pipe(
+            Effect.filterOrElse(
+              (identity): identity is Unresolved => identity instanceof Unresolved,
+              (identity) =>
+                refine(identity).pipe(
+                  // A later sign-in can name an unknown host, so those keep asking.
+                  Effect.map((refined): Resolved => ({
+                    identity: refined,
+                    stamp:
+                      refined.provider === undefined || refined.provider === "unknown"
+                        ? undefined
+                        : stamp,
+                  })),
+                  Effect.orElseSucceed((): Resolved => ({ identity, stamp: undefined })),
+                ),
+            ),
+          ),
         ),
+        Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
       ),
     { capacity: cacheCapacity, timeToLive },
   );
 
+  /** The cached answer for a repository root whose config files have not changed since. */
+  const unchanged = Effect.fnUntraced(
+    function* (cwd: string) {
+      const cacheKey = Option.getOrNull(yield* Cache.getOption(repositoryRootCache, cwd));
+      // Below the root, a new repository could take over the folder without touching that config.
+      if (cacheKey?.rootPath !== cwd) return undefined;
+      const cached = Option.getOrUndefined(
+        yield* Cache.getOption(repositoryIdentityCache, cacheKey),
+      );
+      if (cached?.stamp === undefined) return undefined;
+      return cached.stamp === (yield* configStamp(cacheKey)) ? cached : undefined;
+    },
+    Effect.orElseSucceed(() => undefined),
+  );
+
   const resolve: RepositoryIdentityResolver["Service"]["resolve"] = Effect.fnUntraced(
     function* (cwd, options) {
-      if (options?.refresh) yield* Cache.invalidate(repositoryRootCache, cwd);
+      if (options?.refresh) {
+        const current = yield* unchanged(cwd);
+        if (current !== undefined) return current instanceof Unresolved ? null : current.identity;
+        yield* Cache.invalidate(repositoryRootCache, cwd);
+      }
       const cacheKey = yield* Cache.get(repositoryRootCache, cwd);
       if (cacheKey === null) return null;
       if (options?.refresh) yield* Cache.invalidate(repositoryIdentityCache, cacheKey);
@@ -587,8 +627,8 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
         // Drops only the entry read above; a concurrent caller may have replaced it already.
         yield* Cache.invalidateWhen(repositoryIdentityCache, cacheKey, (entry) => entry === cached);
       }
-      const identity = yield* Cache.get(repositoryIdentityCache, cacheKey);
-      return identity instanceof Unresolved ? null : identity;
+      const resolved = yield* Cache.get(repositoryIdentityCache, cacheKey);
+      return resolved instanceof Unresolved ? null : resolved.identity;
     },
   );
 
