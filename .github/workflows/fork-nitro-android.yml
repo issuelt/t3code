@@ -12,6 +12,7 @@ on:
     paths:
       - .github/workflows/fork-nitro-android.yml
       - .github/fork-nitro/**
+      - apps/mobile-nitro/android/**
   workflow_call:
     inputs:
       revision:
@@ -251,6 +252,113 @@ jobs:
           path: ~/.cache/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
+  # Pull requests only: upstream's own Nitro from the last upstream commit fork main merged,
+  # for the side-by-side screenshots. Built with upstream's own CI actions and Gradle defaults
+  # (debug-signed release, package com.t3tools.nitrotrial), and never released.
+  build-upstream:
+    name: Build upstream Nitro
+    if: >-
+      github.repository == 'issuelt/t3code' && github.run_attempt == 1 &&
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      # Commits only (no trees or files), enough for merge-base and cheap to fetch.
+      - name: Find the merge base of fork main and upstream main
+        id: base
+        run: |
+          set -euo pipefail
+          git init -q --bare "$RUNNER_TEMP/history"
+          cd "$RUNNER_TEMP/history"
+          git fetch -q --no-tags --filter=tree:0 "https://github.com/$GITHUB_REPOSITORY.git" main:fork
+          git fetch -q --no-tags --filter=tree:0 https://github.com/pingdotgg/t3code.git main:upstream
+          base="$(git merge-base fork upstream)"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "- Upstream Nitro from \`$base\`: $(git log -1 --format=%s "$base")" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout the merge base
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ steps.base.outputs.base }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -qq && sudo apt-get install -y -qq ccache ninja-build
+          {
+            echo "CCACHE_DIR=$HOME/.cache/ccache"
+            echo "CCACHE_MAXSIZE=1G"
+            echo "CCACHE_COMPILERCHECK=%compiler% -v"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+
+      # Read-only: the fork build owns these caches.
+      - name: Restore the C++ compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: fork-nitro-ccache-v1-renderer-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile-nitro/package.json', 'apps/mobile-nitro/Modules/**/cpp/**') }}
+          restore-keys: fork-nitro-ccache-v1-
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Setup Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        with:
+          cache-read-only: true
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+          install-args: --filter=@t3tools/mobile-nitro...
+
+      - name: Prepare native Android project
+        run: |
+          set -euo pipefail
+          vp run --filter @t3tools/mobile-nitro prepare:native
+          renderer="$PWD/apps/mobile-nitro/node_modules/nitro-ui-renderer"
+          config=apps/mobile-nitro/.nitro/android/config.cmake
+          if grep -Fxq "set(NITRO_UI_RENDERER \"$(realpath "$renderer")\")" "$config"; then
+            printf 'set(NITRO_UI_RENDERER "%s")\n' "$renderer" >> "$config"
+          fi
+
+      - name: Build release APK
+        working-directory: apps/mobile-nitro/android
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease --no-daemon --build-cache \
+            -PnitroUIAbis=x86_64 \
+            -Dorg.gradle.workers.max=3 \
+            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8"
+          mkdir -p "$GITHUB_WORKSPACE/nitro-upstream"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/nitro-upstream/T3-Code-Nitro-upstream-${{ steps.base.outputs.base }}.apk"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nitro-upstream-apk
+          path: nitro-upstream/
+          if-no-files-found: error
+          retention-days: 7
+
   emulator-test:
     name: Emulator test
     if: *eligible
@@ -295,7 +403,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run the twenty checks
+      - name: Run the side-by-side tour and the twenty checks
         id: emulator
         background: true
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
@@ -312,6 +420,7 @@ jobs:
             timeout 125m sh -c 'until test -e "$RUNNER_TEMP/nitro-ready"; do sleep 1; done'
             test -s "$RUNNER_TEMP/nitro-pairing"
             mkdir -p nitro-results && adb logcat -c || true
+            if ls nitro-upstream-apk/*.apk >/dev/null 2>&1; then timeout 30m python3 -I .github/fork-nitro/side_by_side.py "$(ls nitro-upstream-apk/*.apk)" "$(ls nitro-apk/*.apk)" nitro-sbs "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT" || touch nitro-results/side-by-side-failed; fi
             python3 -I .github/fork-nitro/emulator_test.py "$(ls nitro-apk/*.apk)" "$(ls fork-apk/*.apk | head -n 1)" nitro-results "$(cat "$RUNNER_TEMP/nitro-pairing")" "$(ls nitro-upgrade-apk/*.apk)" "$RUNNER_TEMP/t3-nitro" || touch nitro-results/failed
             adb logcat -d > nitro-results/logcat.txt || true
 
@@ -356,6 +465,35 @@ jobs:
           path: nitro-upgrade-apk
           github-token: ${{ github.token }}
 
+      - name: Wait for upstream's Nitro APK
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 90
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          retries: 3
+          script: |
+            const run = { ...context.repo, run_id: context.runId, per_page: 100 };
+            const actions = github.rest.actions;
+            for (;;) {
+              const { data: { jobs } } = await actions.listJobsForWorkflowRunAttempt({ ...run, attempt_number: 1 });
+              const build = jobs.find(job => job.name === 'Build upstream Nitro');
+              if (build?.conclusion && build.conclusion !== 'success') {
+                throw new Error(`Upstream Nitro build ended with ${build.conclusion}`);
+              }
+              if (build?.conclusion === 'success') {
+                const { data } = await actions.listWorkflowRunArtifacts({ ...run, name: 'nitro-upstream-apk' });
+                if (data.artifacts.some(artifact => !artifact.expired)) return;
+              }
+              await new Promise(resolve => setTimeout(resolve, 10_000));
+            }
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'pull_request'
+        with:
+          name: nitro-upstream-apk
+          path: nitro-upstream-apk
+          github-token: ${{ github.token }}
+
       # Pairing links expire, so create one only after the APK arrives.
       - name: Start the T3 server with fixture data
         run: |
@@ -385,7 +523,25 @@ jobs:
           path: nitro-results/
           retention-days: 14
 
+      - name: Stitch the side-by-side screenshots
+        if: always() && github.event_name == 'pull_request' && hashFiles('nitro-sbs/summary.json') != ''
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq python3-pil
+          python3 -I .github/fork-nitro/stitch.py nitro-sbs nitro-side-by-side
+          cp nitro-sbs/summary.json nitro-side-by-side/
+          cat nitro-sbs/summary.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && github.event_name == 'pull_request'
+        with:
+          name: nitro-side-by-side
+          path: nitro-side-by-side/
+          retention-days: 14
+
       - name: Require every check to pass
         run: |
           cat nitro-results/results.json
           test ! -e nitro-results/failed
+          test ! -e nitro-results/side-by-side-failed
+          if [ "${{ github.event_name }}" = pull_request ]; then test -s nitro-sbs/summary.json; fi

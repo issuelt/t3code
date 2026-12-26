@@ -2,17 +2,20 @@ package com.t3tools.nitrotrial
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import java.io.File
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -28,6 +31,8 @@ internal object ForkLegacyImport {
   private const val TAG = "ForkLegacyImport"
   private const val MARKER_PREFS = "com.t3tools.fork.legacy-import"
   private const val MARKER_KEY = "done.v1"
+  private const val ATTEMPTS_KEY = "attempts.v1"
+  private const val MAX_ATTEMPTS = 3
 
   private const val OLD_PREFS = "SecureStore"
   private const val OLD_SERVICE = "key_v1"
@@ -49,13 +54,14 @@ internal object ForkLegacyImport {
     if (marker.getBoolean(MARKER_KEY, false)) return
     val old = context.getSharedPreferences(OLD_PREFS, Context.MODE_PRIVATE)
     var failed = false
-    // A failed attempt retries on the next launch; values already copied are skipped then.
+    // A transient failure retries on the next launch, at most MAX_ATTEMPTS launches in all;
+    // values already copied are skipped then. Unreadable data fails the same way every time.
     fun attempt(what: String, block: () -> Boolean): Boolean = try {
       block()
     } catch (error: Throwable) {
       // The message can quote the stored data, so log only the error class.
       Log.w(TAG, "Could not import $what: ${error.javaClass.simpleName}")
-      failed = true
+      if (!isPermanent(error)) failed = true
       false
     }
     if (old.all.isNotEmpty()) {
@@ -63,8 +69,16 @@ internal object ForkLegacyImport {
       val drafts = attempt("composer drafts") { importDrafts(context) }
       Log.i(TAG, "Imported from the React Native app: $imported, drafts=$drafts, retry=$failed")
     }
-    if (!failed) marker.edit().putBoolean(MARKER_KEY, true).commit()
+    val attempts = marker.getInt(ATTEMPTS_KEY, 0) + 1
+    if (!failed || attempts >= MAX_ATTEMPTS) {
+      marker.edit().putBoolean(MARKER_KEY, true).remove(ATTEMPTS_KEY).commit()
+    } else {
+      marker.edit().putInt(ATTEMPTS_KEY, attempts).commit()
+    }
   }
+
+  private fun isPermanent(error: Throwable): Boolean =
+    error is JSONException || error is AEADBadTagException || error is KeyPermanentlyInvalidatedException
 
   private fun importSecure(context: Context, old: SharedPreferences, key: String): Boolean {
     val target = context.getSharedPreferences(NEW_PREFS, Context.MODE_PRIVATE)
