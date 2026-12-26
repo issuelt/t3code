@@ -36,7 +36,12 @@ import {
   restartContinuationRun,
   restartStopRequested,
 } from "./RestartContinuation.ts";
-import { isBufferedProviderNotification, isUnreadSteer } from "./NotificationMailbox.ts";
+import {
+  isBufferedProviderNotification,
+  isCompletionNotice,
+  isUnreadSteer,
+  requeueIfUnread,
+} from "./NotificationMailbox.ts";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import {
   endOrphanedNativeSubagent,
@@ -363,6 +368,25 @@ export const make = Effect.gen(function* () {
           ),
         );
       const events: Array<OrchestrationV2DomainEvent> = [];
+      // Without read receipts dispatch records completion immediately. An unclaimed effect
+      // proves the steer never reached the provider. Restore it as we retire the effect.
+      for (const item of projection.unclaimedSteers) {
+        if (
+          item.type !== "user_message" ||
+          item.runId === null ||
+          (item.inputIntent !== "steer" && item.inputIntent !== "promoted_queued_to_steer") ||
+          !requeueIfUnread(item)
+        )
+          continue;
+        events.push({
+          id: yield* allocateEventId(),
+          type: "turn-item.updated",
+          threadId: projection.thread.id,
+          runId: item.runId,
+          occurredAt: now,
+          payload: { ...item, status: "pending", completedAt: null, updatedAt: now },
+        });
+      }
       const cancelledBackgroundWork = new Map<
         ProviderThreadId,
         Array<OrchestrationV2RestartCancelledBackgroundWork>
@@ -457,8 +481,16 @@ export const make = Effect.gen(function* () {
       const preparingMessageIds = new Set(
         unstartedRuns.flatMap((run) => (run.status === "preparing" ? [run.userMessageId] : [])),
       );
-      const retryableMessageIds = new Set(
+      const deliveryMessageIds = new Set(
         queuedMessages
+          .filter(
+            (message) => message.coordination?.kind === "response" || isCompletionNotice(message),
+          )
+          .map((message) => message.id),
+      );
+      const retryableMessageIds = new Set([
+        ...deliveryMessageIds,
+        ...queuedMessages
           .filter(
             (message) =>
               (message.createdBy === "user" ||
@@ -470,12 +502,13 @@ export const make = Effect.gen(function* () {
               message.delegatedCompletion === undefined,
           )
           .map((message) => message.id),
-      );
+      ]);
       const systemMessageIds = new Set(
         queuedMessages
           .filter(
             (message) =>
               message.createdBy === "system" &&
+              !deliveryMessageIds.has(message.id) &&
               message.creationSource === "server" &&
               message.scheduledTaskId === undefined,
           )
@@ -484,6 +517,7 @@ export const make = Effect.gen(function* () {
       const resendCandidates = continueAfterRestart
         ? unstartedRuns.filter((run) => {
             if (run.status === "preparing") return false;
+            if (deliveryMessageIds.has(run.userMessageId)) return run.queueHeld !== true;
             if (retryableMessageIds.has(run.userMessageId)) {
               // A speculative start that recovery rewound is not proof of non-delivery.
               return (
@@ -534,7 +568,16 @@ export const make = Effect.gen(function* () {
             }),
         );
         const earlierResends = yield* outbox.listByCommandId(resendCommandId).pipe(reconcileError);
-        if (retryableMessageIds.has(run.userMessageId)) {
+        if (deliveryMessageIds.has(run.userMessageId)) {
+          // A reply or completion may have waited in the queue for hours. Only an unclaimed
+          // start proves it still needs delivery. Otherwise keep it held for review.
+          if (
+            !(yield* outbox
+              .hasUnclaimedTurnStart(projection.thread.id, run.id)
+              .pipe(reconcileError))
+          )
+            continue;
+        } else if (retryableMessageIds.has(run.userMessageId)) {
           const nowMs = DateTime.toEpochMillis(now);
           const plannedFirstSend = trigger === "shutdown" && run.ordinal === 1;
           const recentIntent = earlierResends.some(

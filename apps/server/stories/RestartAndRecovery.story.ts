@@ -132,6 +132,32 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
     },
   );
 
+  it.effect("a restarted unread follow-up keeps the agent queue held after app Stop", () => {
+    const t = Thread.ref("restart-stopped-follow-up");
+    return autoContinueStory(
+      Story.runningTurn(t, "start"),
+      Story.when(
+        Thread.queue(t, "later", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: Thread.ref("sender"),
+        }),
+      ),
+      Story.when(Thread.steer(t, "keep")),
+      Story.call(Provider.steerTurn, { threadId: t }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(t, { status: "pending" })),
+      Story.when(Thread.stop(t)),
+      Story.turnInterrupts(t),
+      Story.turnStarts(t, "keep"),
+      Story.runs(t, ["interrupted", "queued:held", "running"]),
+      Story.reconcile("startup"),
+      Story.turnStarts(t),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["interrupted", "queued:held", "cancelled", "completed"]),
+    );
+  });
+
   it.effect("recovers an unread message if the server exits while Stop is in flight", () => {
     const t = Thread.ref("restart-unread");
     return autoContinueStory(

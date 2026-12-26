@@ -69,12 +69,12 @@ fresh start replaced cannot act elsewhere at all. Over a narrower link Home is a
 ordinary linked agent, fenced by the link's origin.
 
 A link reaches only one way, so the environment that ran Home's request cannot
-hand the answer back. Home's side follows the request instead
-(`home/HomeRemoteRequests.ts`): after a send there, the hub records the request
-and the run it started or joined, waits on that run over the link, and delivers
-the run's last reply into Home's thread as a coordination result, as a request
-here is answered. The record survives a restart. The other environment labels
-the message with Home's link and records no request of its own.
+hand the answer back. The hub records the request and its run id, waits on that
+run over the link, and delivers its last reply to Home (`home/HomeRemoteRequests.ts`).
+The record survives a restart. A busy thread queues a linked Home request for
+its own turn even in steer mode. Otherwise the active turn could finish without
+reading the request and Home would take its reply as the answer. The other
+environment labels the message with Home's link and records no request of its own.
 
 An ordinary agent send to Home is saved in Activity without waking Home. A
 structured `homeSignal` identifies a blocker, a user decision or a requested

@@ -353,7 +353,7 @@ const ThreadWaitTool = Tool.make("t3_thread_wait", {
 
 const ThreadInterruptTool = Tool.make("t3_thread_interrupt", {
   description:
-    "Interrupt a top-level thread's active turn. `stop:true` also holds its queue and stops delegates. For delegates: `task_cancel`. Home: any environment.",
+    "Interrupt a top-level thread. `stop:true` ignores `runId`, holds its queue, and stops delegates. For a delegate: `task_cancel`. Home: any environment.",
   parameters: OrchestratorMcpThreadInterruptInput,
   success: OrchestratorMcpThreadInterruptResult,
   failure: OrchestratorMcpFailure,

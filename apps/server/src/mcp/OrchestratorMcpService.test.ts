@@ -80,6 +80,7 @@ import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderRuntimeRecovery from "../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -5108,7 +5109,7 @@ describe("OrchestratorMcpService thread stop", () => {
       }),
   });
 
-  it.effect.each(["busy", "finished", "declined", "failed", "interrupted"] as const)(
+  it.effect.each(["busy", "finished", "declined", "failed", "interrupted", "restart"] as const)(
     "steers requests and accepts their own replies once (recipient %s)",
     (state) =>
       Effect.gen(function* () {
@@ -5183,12 +5184,36 @@ describe("OrchestratorMcpService thread stop", () => {
           });
           if (queued.delivery !== "queued") return assert.fail("expected an explicit queue");
           const a = yield* service.sendToThread(scope(first), { threadId, message: "First" });
+          if (state === "restart") yield* worker.drain();
           const b = yield* service.sendToThread(scope(second), {
             threadId,
             message: "Second",
             mode: "auto",
           });
           assert.deepEqual([a.delivery, b.delivery], ["steered", "steered"]);
+          if (state === "restart") {
+            // This adapter has no read receipts. Only the first request reached it.
+            const reply = yield* service.sendToThread(scope(threadId), {
+              threadId: first,
+              replyToMessageId: a.messageId,
+              message: "One",
+            });
+            assert.equal(reply.delivery, "steered");
+            const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+            yield* recovery.recover;
+            yield* orchestrator.recoverDelegatedTasks;
+            const held = (id: ThreadId) =>
+              orchestrator
+                .getThreadProjection(id)
+                .pipe(
+                  Effect.map(({ runs }) =>
+                    runs.filter((r) => r.queueHeld).map((r) => r.userMessageId),
+                  ),
+                );
+            assert.sameMembers(yield* held(threadId), [queued.messageId, b.messageId]);
+            assert.deepEqual(yield* held(first), [reply.messageId]);
+            return;
+          }
           if (state !== "declined") yield* worker.drain();
           const cutShort = state === "failed" || state === "interrupted";
           if (cutShort) {

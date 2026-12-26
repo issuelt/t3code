@@ -9511,9 +9511,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: schemaProblem,
       });
     }
-    const output = outputSchema === undefined ? {} : { outputSchema };
+    const unreadAfterStopOfRunId = resumeUnread
+      ? command.steerFollowUpOfRunId
+      : (continuedRun ?? accountFallbackSourceRun)?.unreadAfterStopOfRunId;
+    const inherited = {
+      ...(outputSchema === undefined ? {} : { outputSchema }),
+      ...(unreadAfterStopOfRunId === undefined ? {} : { unreadAfterStopOfRunId }),
+    };
+    // A linked Home waits on the returned run id. A shared turn can finish before reading its request.
+    const linkedHomeRequest =
+      command.linkedSender !== undefined &&
+      isHomeThreadId(command.linkedSender.threadId) &&
+      !isHomeThreadId(command.threadId) &&
+      !explicitRestart;
     if (
-      (freshContext || command.outputSchema !== undefined) &&
+      (freshContext || command.outputSchema !== undefined || linkedHomeRequest) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
     ) {
       dispatchMode = { type: "queue_after_active" };
@@ -10150,7 +10162,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
-        ...(resumeUnread ? { unreadAfterStopOfRunId: command.steerFollowUpOfRunId } : {}),
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
         ...(worktreeMissingRun !== undefined ||
         holdFollowUp ||
@@ -10190,7 +10201,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
         startedByUser,
-        ...output,
+        ...inherited,
       };
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
@@ -10694,7 +10705,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...wakeWorkStartedAt(projection, command),
         ...(freshContext ? { freshContext: true } : {}),
         startedByUser,
-        ...output,
+        ...inherited,
       };
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
@@ -11583,7 +11594,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
       ...wakeWorkStartedAt(projection, command),
       startedByUser,
-      ...output,
+      ...inherited,
     };
     const attempt: OrchestrationV2RunAttempt = {
       id: attemptId,

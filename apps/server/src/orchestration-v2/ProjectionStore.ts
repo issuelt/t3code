@@ -628,7 +628,9 @@ export type ProjectionRuntimeRecoveryState = Pick<
   | "runtimeRequests"
   | "messages"
   | "turnItems"
->;
+> & {
+  readonly unclaimedSteers: ReadonlyArray<OrchestrationV2TurnItem>;
+};
 
 export type ProjectionPendingNativeRequests = Pick<
   OrchestrationV2ThreadProjection,
@@ -7875,7 +7877,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND run.status IN ('completed', 'interrupted', 'failed', 'cancelled')
                   AND CASE WHEN json_valid(item.payload_json)
                     THEN (item.type = 'user_message' AND json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer'))
-                      OR (item.type = 'notification' AND json_extract(item.payload_json, '$.source.kind') = 'system' AND json_extract(item.payload_json, '$.source.launchedThreadId') IS NOT NULL)
+                      OR (item.type = 'notification' AND (
+                        json_extract(item.payload_json, '$.source.kind') IN ('background_command', 'command', 'subagent')
+                        OR (json_extract(item.payload_json, '$.source.kind') = 'background_task'
+                            AND json_extract(item.payload_json, '$.source.work') = 'subagent')
+                        OR (json_extract(item.payload_json, '$.source.kind') = 'system'
+                            AND json_extract(item.payload_json, '$.source.launchedThreadId') IS NOT NULL)
+                      ))
                     ELSE 0 END
               `;
             case "delegated-completions":
@@ -9171,6 +9179,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND message.thread_id = ${threadId} AND message.streaming = 1
               ORDER BY message.created_at ASC, message.message_id ASC
             `,
+            unclaimedSteers: sql<PayloadRow>`
+              SELECT item.payload_json FROM orchestration_v2_effect_outbox AS effect
+              CROSS JOIN orchestration_v2_projection_turn_items AS item
+                INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+              WHERE effect.thread_id = ${threadId} AND effect.status = 'pending'
+                AND effect.effect_type = 'provider-turn.steer' AND effect.attempt_count = 0
+                AND json_valid(effect.payload_json)
+                AND item.thread_id = effect.thread_id
+                AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+                AND json_extract(item.payload_json, '$.messageId') = json_extract(effect.payload_json, '$.messageId')
+                AND item.provider_turn_id = json_extract(effect.payload_json, '$.providerTurnId')
+                AND item.type = 'user_message' AND item.status = 'completed'
+            `,
             turnItems: sql<PayloadRow>`
               SELECT item.payload_json FROM orchestration_v2_projection_turn_items AS item
               WHERE item.thread_id = ${threadId}
@@ -9237,6 +9258,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             runtimeRequests,
             messages,
             turnItems,
+            unclaimedSteers,
           ] = yield* Effect.all([
             decodeRows(decodeRunPayload, threadId)(readRows("runs")),
             decodeRows(decodeRunAttemptPayload, threadId)(readRows("attempts")),
@@ -9248,6 +9270,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             decodeRows(decodeRuntimeRequestPayload, threadId)(readRows("runtimeRequests")),
             decodeRows(decodeMessagePayload, threadId)(readRows("messages")),
             decodeRows(decodeTurnItemPayload, threadId)(readRows("turnItems")),
+            decodeRows(decodeTurnItemPayload, threadId)(readRows("unclaimedSteers")),
           ]);
           return {
             thread,
@@ -9261,6 +9284,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             runtimeRequests,
             messages,
             turnItems,
+            unclaimedSteers,
           } satisfies ProjectionRuntimeRecoveryState;
         },
         (effect, threadId) =>

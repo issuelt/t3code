@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, RuntimeRequestId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  RuntimeRequestId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/capabilities";
@@ -134,12 +139,41 @@ describe("Spec: Steering & Completion Races", () => {
     },
   );
 
-  it.effect("a plain interrupt recovers an unread linked Home message once", () => {
+  it.effect.each(["auto", "steer"] as const)(
+    "a linked Home request keeps its own answer run with %s delivery",
+    (deliveryIntent) => {
+      const t = Thread.ref("linked-request");
+      return receipts(
+        Story.runningTurn(t, "other work"),
+        Story.when(
+          Thread.send(t, "request", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            deliveryIntent,
+            linkedSender: {
+              environmentId: EnvironmentId.make("remote"),
+              threadId: ThreadId.make("home:sender"),
+              title: "Home",
+            },
+          }),
+        ),
+        Story.runs(t, ["running", "queued"]),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, /request$/),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.projection(t, ({ runs, messages }) => {
+          assert.equal(messages.find((m) => m.text === "request")?.runId, runs[1]?.id);
+        }),
+      );
+    },
+  );
+
+  it.effect("a plain interrupt recovers an unread linked agent message once", () => {
     const t = Thread.ref("linked-home-receiver");
     const linkedSender = {
       environmentId: EnvironmentId.make("remote"),
-      threadId: Thread.ref("home"),
-      title: "Home",
+      threadId: Thread.ref("sender"),
+      title: "Sender",
     };
     return receipts(
       Story.runningTurn(t, "start"),
