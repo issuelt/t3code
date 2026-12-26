@@ -192,6 +192,35 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
+  it.effect.each([true, false])(
+    "a steer joined during setup resumes only if Stop drops the prompt (%s)",
+    (dropped) => {
+      const thread = Thread.ref("joined-steer-stop");
+      const startup = Story.make({
+        name: "joined-steer-stop",
+        providers: {
+          codex: { driver: "codex", reportsSteerAcceptance: true, scriptOpenSession: true },
+        },
+      });
+      return startup(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "important")),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(thread, "first\n\nimportant"),
+        Story.when(Thread.stop(thread)),
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.turnInterrupted(thread, dropped ? { promptDropped: true } : {})),
+        Story.resumeQueuedRuns(),
+        dropped
+          ? [...Story.turnStarts(thread, /important$/), Story.emit(Provider.turnCompleted(thread))]
+          : Story.runs(thread, ["interrupted", "cancelled"]),
+      );
+    },
+  );
+
   it.effect("retries session-open failures across backoff delays before failing the run", () => {
     const scripted = Story.make({
       name: "provider-turn-start-open-retry",

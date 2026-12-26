@@ -791,7 +791,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
   /** Joins the write that stores the provider's turn, which then waits until the prompt is taken. */
   readonly onPromptAccepted?: Effect.Effect<
-    void,
+    ReadonlyArray<OrchestrationV2TurnItem>,
     EventSink.EventSinkV2Error | IdAllocator.IdAllocatorV2Error | ProjectionStoreV2Error
   >;
   readonly modelSelection: ModelSelection;
@@ -905,6 +905,7 @@ export const layer: Layer.Layer<
         readonly lostToolCalls?: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly handoffTool?: WorktreeHandoffTool;
         readonly restoredHandoffs?: ReadonlyArray<OrchestrationV2ContextHandoff>;
+        readonly joinedSteers?: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly terminal: ProviderTerminalEvent;
         readonly completedAt?: DateTime.Utc;
         readonly failureItemPersisted: boolean;
@@ -1035,6 +1036,24 @@ export const layer: Layer.Layer<
           updatedAt: completedAt,
         };
         const restoredHandoffEvents = yield* buildRestoredHandoffEvents();
+        // A provider can acknowledge startup and still drop the whole prompt on Stop.
+        // Reopen only the steers moved into this attempt, atomically with its terminal write.
+        const unreadSteers: Array<OrchestrationV2DomainEvent> = [];
+        if (input.terminal.promptDropped) {
+          for (const item of input.joinedSteers ?? []) {
+            if (item.type !== "user_message") continue;
+            unreadSteers.push({
+              id: yield* allocateEventId(),
+              type: "turn-item.updated",
+              threadId: input.run.threadId,
+              runId: input.run.id,
+              nodeId: input.rootNode.id,
+              providerInstanceId: input.run.providerInstanceId,
+              occurredAt: completedAt,
+              payload: { ...item, status: "pending", completedAt: null, updatedAt: completedAt },
+            });
+          }
+        }
         // Detaching can interrupt the tool before it can report success. Commit its outcome
         // with the handoff run so a racing Stop rejects both updates together.
         const handoffEvents: Array<OrchestrationV2DomainEvent> = [];
@@ -1232,6 +1251,7 @@ export const layer: Layer.Layer<
               payload: finalizedProviderThread,
             },
             ...restoredHandoffEvents,
+            ...unreadSteers,
           ],
         } satisfies Parameters<typeof eventSink.writeWithEffects>[0];
         if (input.writeIfRunCurrent !== undefined) {
@@ -1524,6 +1544,7 @@ export const layer: Layer.Layer<
         const childSnapshotPendingWork = new Set<ProviderThreadId>();
         let rootTurnOwnershipChecked = false;
         const promptAccepted = yield* Deferred.make<boolean>();
+        let joinedSteers: ReadonlyArray<OrchestrationV2TurnItem> = [];
         const usage = makeTurnUsageCheckpoints();
         // The turn and threshold whose background compaction trigger was last stored at once.
         let compactionTrigger: string | undefined;
@@ -1559,6 +1580,7 @@ export const layer: Layer.Layer<
                   ? yield* input.loadDroppedInlineHandoffs()
                   : undefined;
               return yield* writeFinalRunEvents({
+                joinedSteers,
                 run: input.run,
                 rootNode: input.rootNode,
                 checkpointScope: input.checkpointScope,
@@ -2383,7 +2405,13 @@ export const layer: Layer.Layer<
               onPromptAccepted === undefined
                 ? storeTurn
                 : eventSink.withProviderBatch(
-                    Effect.tap(storeTurn, ([, owned]) => (owned ? onPromptAccepted : Effect.void)),
+                    Effect.tap(storeTurn, ([, owned]) =>
+                      owned
+                        ? Effect.map(onPromptAccepted, (items) => {
+                            joinedSteers = items;
+                          })
+                        : Effect.void,
+                    ),
                   ),
             );
             storedEventCount = stored;
@@ -2687,6 +2715,7 @@ export const layer: Layer.Layer<
                   let nextRetryWarningAt = completedAt;
                   const writeFailedRun = (snapshot: typeof abandonedProviderTurn) =>
                     writeFinalRunEvents({
+                      joinedSteers,
                       run: input.run,
                       rootNode: input.rootNode,
                       checkpointScope: input.checkpointScope,

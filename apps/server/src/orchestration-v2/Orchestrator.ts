@@ -60,7 +60,6 @@ import {
   sameThreadGroup,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
-  idleCompactionOf,
   isSilentRunForShell,
   isCompactionCommandMessage,
   latestResultCompletedAt,
@@ -3194,11 +3193,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
    * the queued start notes it instead, once that run has ended.
    */
   const threadWithLastResult = Effect.fn("Orchestrator.threadWithLastResult")(function* (
-    {
-      thread,
-      runs,
-      messages,
-    }: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
+    { thread, runs }: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
     message: Pick<OrchestrationV2ConversationMessage, "scheduledTaskId" | "idleCompaction">,
   ) {
     const previous = runs.findLast((run) => run.status === "completed");
@@ -3218,15 +3213,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         thread.unsettledAt != null &&
         DateTime.isLessThanOrEqualTo(previous.completedAt, thread.unsettledAt));
     if (putAway) return thread;
-    // Only a check or an idle compaction can end quiet, so any other run needs no read.
-    const prompt = messages.find((candidate) => candidate.id === previous.userMessageId);
-    if (
-      prompt !== undefined &&
-      prompt.scheduledTaskId === undefined &&
-      idleCompactionOf(prompt) === undefined
-    ) {
-      return { ...thread, lastResultAt: previous.completedAt };
-    }
+    // Even a regular turn can end with a comment-only answer.
     const records = yield* projectionStore
       .getThreadRecords(thread.id, ["messages", "turnItems"], {
         messageRunIds: [previous.id],

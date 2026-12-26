@@ -860,6 +860,7 @@ export const layer: Layer.Layer<
       const now = yield* DateTime.now;
       const settled = { status: "cancelled" as const, completedAt: now };
       const events: Array<OrchestrationV2DomainEvent> = [];
+      const joined: Array<OrchestrationV2TurnItem> = [];
       for (const steer of steers) {
         const queued = runs.find(
           (candidate) =>
@@ -897,6 +898,7 @@ export const layer: Layer.Layer<
           messageId: message.id,
           inputIntent: "promoted_queued_to_steer",
         };
+        joined.push(item);
         const cancelled = {
           ...Struct.omit(queued, ["steerWhenReadyRunId"]),
           ...settled,
@@ -918,6 +920,7 @@ export const layer: Layer.Layer<
           });
       }
       if (events.length > 0) yield* eventSink.write({ events });
+      return joined;
     });
 
     /**

@@ -791,6 +791,29 @@ const make = Effect.gen(function* () {
       );
   };
 
+  const readReplyText = Effect.fnUntraced(function* (
+    scope: ThreadScope,
+    remote: OrchestrationV2RemoteTaskChild,
+    reply: OrchestratorMcpThreadTimelineItem,
+  ) {
+    let text = reply.text ?? "";
+    let textOffset = reply.textTruncated ? (reply.nextTextOffset ?? null) : null;
+    while (textOffset !== null) {
+      const rest = yield* forwarding.readThread(scope, remote.environmentId, {
+        threadId: remote.threadId,
+        itemId: reply.itemId,
+        textOffset,
+        maxCharsPerItem: 20_000,
+        runLimit: 1,
+      });
+      const part = rest.items[0];
+      if (part === undefined) break;
+      text += part.text ?? "";
+      textOffset = part.textTruncated ? (part.nextTextOffset ?? null) : null;
+    }
+    return text;
+  });
+
   /**
    * Finds the last reply and error of `runId` on the task's thread there, newest page first.
    * Items are stored in run order, so the read ends at the result or at an earlier run's item.
@@ -806,6 +829,7 @@ const make = Effect.gen(function* () {
     let run: OrchestratorMcpThreadRun | undefined;
     let olderRuns: ReadonlySet<RunId> = new Set();
     let seen = false;
+    let replyRun: RunId | null | undefined;
     let oldest: OrchestratorMcpThreadTimelineItem | undefined;
     let beforePosition = Number.MAX_SAFE_INTEGER;
     while (true) {
@@ -822,6 +846,7 @@ const make = Effect.gen(function* () {
       // Pages overlap by one item. Without it, a late item of an older run moved the positions.
       if (oldest !== undefined && !read.items.some((item) => item.itemId === oldest?.itemId)) {
         reply = undefined;
+        replyRun = undefined;
         seen = false;
         oldest = undefined;
         beforePosition = Number.MAX_SAFE_INTEGER;
@@ -839,9 +864,25 @@ const make = Effect.gen(function* () {
         );
       }
       const own = read.items.filter((item) => runId === null || item.runId === runId);
-      reply ??= own.findLast((item) => item.type === "assistant_message");
       if (failed) error = own.findLast((item) => item.type === "error");
-      if ((failed ? error : reply) !== undefined) break;
+      if (error !== undefined) break;
+      if (reply === undefined) {
+        for (let index = own.length - 1; index >= 0; index--) {
+          const item = own[index];
+          if (item?.type !== "assistant_message") continue;
+          // Without a target run, a silent last answer still fixes which run may answer.
+          if (replyRun === undefined) replyRun = item.runId;
+          if (item.runId !== replyRun) return { reply, error, run };
+          const prefix = item.text ?? "";
+          const refill =
+            item.textTruncated && (prefix.trim() === "" || isSilentAnswer(prefix, true));
+          const text = refill ? yield* readReplyText(scope, remote, item) : prefix;
+          if (isSilentAnswer(text)) continue;
+          reply = refill ? { ...item, text, textTruncated: false, nextTextOffset: null } : item;
+          break;
+        }
+      }
+      if (!failed && reply !== undefined) break;
       // A steer can wait among another run's items, so a user message marks no boundary.
       const placed = read.items.filter(
         (item) => item.runId !== null && item.type !== "user_message",
@@ -962,21 +1003,7 @@ const make = Effect.gen(function* () {
     const reply = error ?? found.reply;
     const executedModel = run?.executedModel ?? undefined;
     if (reply === undefined) return { text: undefined, executedModel };
-    let text = reply.text ?? "";
-    let textOffset = reply.textTruncated ? (reply.nextTextOffset ?? null) : null;
-    while (textOffset !== null) {
-      const rest = yield* forwarding.readThread(scope, remote.environmentId, {
-        threadId: remote.threadId,
-        itemId: reply.itemId,
-        textOffset,
-        maxCharsPerItem: 20_000,
-        runLimit: 1,
-      });
-      const part = rest.items[0];
-      if (part === undefined) break;
-      text += part.text ?? "";
-      textOffset = part.textTruncated ? (part.nextTextOffset ?? null) : null;
-    }
+    const text = yield* readReplyText(scope, remote, reply);
     return {
       text: run === undefined ? text : withExecutedModelNote(text, run.model, run.executedModel),
       executedModel,

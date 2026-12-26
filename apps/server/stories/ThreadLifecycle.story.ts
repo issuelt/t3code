@@ -402,6 +402,15 @@ describe("Spec: Thread Lifecycle (Settle and Archive)", () => {
       Story.when(Thread.send(t1, "check 5", scheduled)),
       ...quietRun(/check 5/),
       lastResultIs(null),
+
+      Story.when(Thread.send(t1, "only speak if needed")),
+      Story.turnStarts(t1, "only speak if needed"),
+      Story.emit(Provider.assistantMessage(t1, "<!-- quiet -->")),
+      Story.advance("1 minute"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.when(Thread.send(t1, "check 6", scheduled)),
+      ...quietRun(/check 6/),
+      lastResultIs(null),
     );
   });
 
