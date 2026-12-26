@@ -20693,6 +20693,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
+    const queuedRunId =
+      command.type === "queued-message.promote-to-steer"
+        ? command.queuedRunId
+        : command.type === "queued-run.edit" ||
+            command.type === "queued-run.cancel" ||
+            command.type === "queued-run.reorder" ||
+            command.type === "queued-run.start"
+          ? command.runId
+          : undefined;
+    if (queuedRunId !== undefined && threadDispatch.offeredSteers.has(queuedRunId)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Run ${queuedRunId} is already being sent.`,
+      });
+    }
+
     // Recheck under the lock; the user may have raised modes since sender preflight.
     const limit = yield* DispatchModeLimit;
     if (limit !== undefined) {

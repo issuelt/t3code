@@ -40,6 +40,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -4037,14 +4038,13 @@ export const layer: Layer.Layer<
       const deliverySession = carriesPendingContext
         ? makeDeliverySession(session, startWithHandoffs)
         : session;
-      // Read last, so a steer edited or cancelled during startup is not sent as it was.
       const alone = { steers: [], promptText: userText, attachments: promptAttachments };
-      const prompt =
+      const readPrompt =
         attempt.reason === "initial" &&
         !manualResume &&
         run.outputSchema === undefined &&
         run.restartContinuationOfRunId === undefined
-          ? yield* joinWaitingSteers({
+          ? joinWaitingSteers({
               run,
               providerMessage,
               promptText: userText,
@@ -4055,7 +4055,8 @@ export const layer: Layer.Layer<
               // The run is already running; left queued, they are steered in once its turn starts.
               Effect.orElseSucceed(() => alone),
             )
-          : alone;
+          : Effect.succeed(alone);
+      const prompt = yield* readPrompt;
       const launch = runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
@@ -4117,7 +4118,18 @@ export const layer: Layer.Layer<
         loadUnsettledWork: runControls.loadUnsettledWork,
         ...(prompt.steers.length === 0
           ? {}
-          : { onPromptAccepted: settleJoinedSteers(run, prompt.steers) }),
+          : {
+              joinedPrompt: {
+                runIds: prompt.steers.map(({ queued }) => queued.id),
+                original: { text: userText, attachments: promptAttachments },
+                isCurrent: readPrompt.pipe(
+                  Effect.map(({ steers }) =>
+                    prompt.steers.every((steer, index) => Equal.equals(steer, steers[index])),
+                  ),
+                ),
+                accepted: settleJoinedSteers(run, prompt.steers),
+              },
+            }),
         message: {
           messageId: message.id,
           text: prompt.promptText,

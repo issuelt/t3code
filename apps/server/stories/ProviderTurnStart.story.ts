@@ -381,6 +381,53 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
+  it.effect.each([
+    { action: "cancel", offered: false },
+    { action: "edit", offered: false },
+    { action: "cancel", offered: true },
+    { action: "edit", offered: true },
+  ])(
+    "a startup steer can change only until the provider offer ($action, offered: $offered)",
+    ({ action, offered }) => {
+      const thread = Thread.ref("change-before-offer");
+      return Story.make({
+        name: "change-before-offer",
+        providers: {
+          codex: {
+            scriptOpenSession: true,
+            offerBeforeStartReply: offered,
+            reportsSteerAcceptance: true,
+          },
+        },
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "original")),
+        Story.succeed(Provider.openSession),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\noriginal" }),
+        Story.when(
+          action === "cancel"
+            ? Thread.cancelQueued(thread)
+            : Thread.editQueued(thread, 0, { text: "edited" }),
+        ),
+        ...(offered ? [Story.rejected("OrchestratorDispatchError", /already being sent/)] : []),
+        Story.succeed(Provider.startTurn),
+        offered ? Story.emit(Provider.turnRunning(thread)) : Story.turnStarts(thread, "first"),
+        ...(!offered && action === "edit"
+          ? [
+              Story.call(Provider.steerTurn, { threadId: thread, text: "edited" }),
+              Story.succeed(Provider.steerTurn),
+              Story.emit(Provider.steerUpdated(thread, { status: "completed" })),
+            ]
+          : []),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.resumeQueuedRuns(),
+        Story.runs(thread, ["completed", "cancelled"]),
+      );
+    },
+  );
+
   it.effect.each([true, false])(
     "Stop before the start reply keeps only unsent messages queued (offered: %s)",
     (offered) => {
