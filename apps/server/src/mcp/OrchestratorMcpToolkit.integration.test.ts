@@ -748,24 +748,25 @@ describe("orchestrator MCP toolkit", () => {
         );
         expect(capabilities.isError).not.toBe(true);
         expect(messageReads).toHaveLength(messageReadsBeforeCapabilities);
-        const callerReads = projectionReads.slice(readsBeforeCapabilities);
+        const reads = projectionReads.slice(readsBeforeCapabilities);
+        expect(reads).toHaveLength(2);
+        const [callerRead, queueRead] = reads;
+        const tables = (query: string) =>
+          Array.from(
+            query.matchAll(/\b(?:FROM|JOIN) orchestration_v2_projection_(\w+)/gi),
+            ([, table]) => table,
+          );
+        expect(tables(callerRead!)).toEqual(["threads"]);
         // The hint follows the tool. Allow one indexed lookup of queued senders, never history.
-        const queueRead = callerReads.pop();
+        expect(tables(queueRead!)).toEqual(["runs", "messages"]);
         expect(queueRead).toContain(
           "INDEXED BY orchestration_v2_projection_runs_thread_status_idx",
         );
-        expect(queueRead).toMatch(/WHERE run\.thread_id = \? AND run\.status = 'queued'/);
+        expect(queueRead).toMatch(/WHERE run\.thread_id = \? AND run\.status = 'queued'\s*$/);
         expect(queueRead).toContain(
           "message.message_id = json_extract(run.payload_json, '$.userMessageId')",
         );
         expect(queueRead).not.toContain("$.text");
-        const callerTables = callerReads.flatMap((query) =>
-          Array.from(
-            query.matchAll(/\b(?:FROM|JOIN) orchestration_v2_projection_(\w+)/gi),
-            ([, table]) => table,
-          ),
-        );
-        expect(new Set(callerTables)).toEqual(new Set(["threads"]));
         const runReadsBeforeStatus = runReads.length;
         const transferReadsBeforeStatus = transferReads.length;
         const threadRecordReadsBeforeStatus = threadRecordReads.length;
