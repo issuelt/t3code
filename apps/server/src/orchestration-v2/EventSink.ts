@@ -760,21 +760,22 @@ const layerBase: Layer.Layer<
             !["completed", "failed", "cancelled", "interrupted"].includes(event.payload.status)
           )
             continue;
-          // Most threads never answer a coordination request; skip the projection reads for them.
+          // A continuation can answer an earlier run's request. Otherwise only this run matters.
+          const restarted = event.payload.restartContinuationOfRunId !== undefined;
           const requests = yield* sql<{ readonly found: number }>`
             SELECT 1 AS found FROM orchestration_v2_projection_messages
             WHERE thread_id = ${event.threadId} AND role = 'user'
+              ${restarted ? sql`` : sql`AND run_id = ${event.payload.id}`}
               AND json_extract(payload_json, '$.coordination.kind') = 'request'
             LIMIT 1
           `;
           if (requests.length === 0) continue;
-          const chain =
-            event.payload.restartContinuationOfRunId === undefined
-              ? { runIds: [event.payload.id] }
-              : restartChain(
-                  (yield* projectionStore.getThreadRecords(event.threadId, ["runs"])).runs,
-                  event.payload.id,
-                );
+          const chain = restarted
+            ? restartChain(
+                (yield* projectionStore.getThreadRecords(event.threadId, ["runs"])).runs,
+                event.payload.id,
+              )
+            : { runIds: [event.payload.id] };
           const { messages } = yield* projectionStore.getThreadRecords(
             event.threadId,
             ["messages"],
