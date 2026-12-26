@@ -13,6 +13,7 @@ import {
   shouldShowInstanceBadge,
 } from "@t3tools/client-runtime/state/provider-instance-display";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { isHomeRollContextHandoffId } from "@t3tools/contracts/home";
 import type {
   OrchestrationV2ModelSwitch,
   OrchestrationV2ProjectedTurnItem,
@@ -202,6 +203,19 @@ const MODEL_SWITCH_NOTE_LAYOUT = { marginRight: 2 } as const;
 
 /** A context handoff row in the feed, showing the models handed off between. */
 export function ThreadHandoffRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+}) {
+  const m = useMessages();
+  const { item } = props.projectedItem;
+  // Home rolls into a fresh session on its own; there is no other thread to show.
+  if (item.type === "handoff" && isHomeRollContextHandoffId(item.contextHandoffId)) {
+    return <ThreadContextDivider icon="arrow.clockwise" label={m(msg("New session"))} />;
+  }
+  return <ThreadResolvedHandoffRow {...props} />;
+}
+
+function ThreadResolvedHandoffRow(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
 }) {

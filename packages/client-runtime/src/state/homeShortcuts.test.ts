@@ -1,16 +1,27 @@
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
 
-import { makeThreadShellFixture } from "../test-fixtures";
 import {
   createHomeShortcutsAtom,
   createListThreadShellsAtom,
   type HomeShortcutEnvironment,
-} from "./home-shortcuts";
+} from "./homeShortcuts.ts";
+
+interface Shell {
+  readonly environmentId: EnvironmentId;
+  readonly id: ThreadId;
+  readonly title: string;
+  readonly archivedAt: string | null;
+}
+
+function makeThreadShellFixture(
+  overrides: Partial<Shell> & Pick<Shell, "environmentId" | "id">,
+): Shell {
+  return { title: "Conversation", archivedAt: null, ...overrides };
+}
 
 const mac = EnvironmentId.make("mac");
 const remote = EnvironmentId.make("remote");
@@ -34,7 +45,7 @@ function harness() {
   );
   const shells = Atom.family((key: string) => {
     const [environmentId, id] = key.split("/");
-    return Atom.make<EnvironmentThreadShell | null>(
+    return Atom.make<Shell | null>(
       makeThreadShellFixture({
         environmentId: EnvironmentId.make(environmentId!),
         id: ThreadId.make(id!),
@@ -62,7 +73,7 @@ function harness() {
   };
 }
 
-describe("mobile Home shortcuts", () => {
+describe("Home shortcuts", () => {
   it("opens the authoritative thread even when its title is not Home", () => {
     using h = harness();
     expect(
@@ -103,7 +114,7 @@ describe("mobile Home shortcuts", () => {
     const thread = (environmentId: EnvironmentId, id: string) =>
       makeThreadShellFixture({ environmentId, id: ThreadId.make(id) });
     const list = createListThreadShellsAtom({
-      threadsAtom: Atom.make<ReadonlyArray<EnvironmentThreadShell>>([
+      threadsAtom: Atom.make<ReadonlyArray<Shell>>([
         thread(mac, homeId),
         thread(mac, "work"),
         thread(mac, "home:superseded"),

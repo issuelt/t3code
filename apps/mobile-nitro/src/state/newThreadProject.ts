@@ -16,6 +16,7 @@ import {
   connectedEnvironmentIdsAtom,
   environmentOperateScopesAtom,
   environmentServerConfigsAtom,
+  newThreadProjectsAtom,
 } from "./threadList.ts";
 import { environmentProjects, environmentThreadShells } from "./threads.ts";
 
@@ -67,7 +68,7 @@ interface NewChatSeed {
 
 /** `seed`, moved to another machine when the project the draft would open on has no provider. */
 export function readNewChatSeed(seed: NewChatSeed): NewChatSeed {
-  const projects = appAtomRegistry.get(environmentProjects.projectsAtom);
+  const projects = appAtomRegistry.get(newThreadProjectsAtom);
   const connectedIds = appAtomRegistry.get(connectedEnvironmentIdsAtom);
   const environmentId =
     seed.environmentId ??

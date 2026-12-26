@@ -17,7 +17,7 @@ import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
-import { createListThreadShellsAtom } from "./home-shortcuts";
+import { createListThreadShellsAtom } from "@t3tools/client-runtime/state/home-shortcuts";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   pendingThreadCreationOutcomesAtom,

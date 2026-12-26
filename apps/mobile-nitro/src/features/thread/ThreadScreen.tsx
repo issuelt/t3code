@@ -116,6 +116,7 @@ import { useCanMoveThreads } from "../../state/peerLinks.ts";
 import { useServerBrowserEnabled, useThreadServerBrowserTabCount } from "../../state/preview.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { homeEnvironment } from "../../state/home.ts";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
 import {
   readEnvironmentScope,
@@ -210,7 +211,9 @@ import {
 } from "./runFoldExpansion.ts";
 import { threadStreamHaptics } from "./threadStreamHaptics.ts";
 import {
+  agentRowId,
   automationRowId,
+  isAgentMessage,
   isAutomationMessage,
   LoadEarlier,
   PendingGuestMessageRow,
@@ -236,6 +239,7 @@ import { resolveWorktreeSetupAnchorIndex } from "./worktreeSetupState.ts";
 const ENTRY_CELL_TYPES = [
   "user-message",
   "automation-message",
+  "agent-message",
   "assistant-message",
   "run-fold",
   "thinking",
@@ -255,10 +259,11 @@ interface JumpAnchor {
   readonly lastUserMessageKey: string | undefined;
 }
 
-function entryCellType(entry: TimelineRow["entry"]): EntryCellType {
+function entryCellType(entry: TimelineRow["entry"], threadId: string): EntryCellType {
   switch (entry.type) {
     case "message":
       if (entry.message.role !== "user") return "assistant-message";
+      if (isAgentMessage(entry.message, threadId)) return "agent-message";
       return isAutomationMessage(entry.message) ? "automation-message" : "user-message";
     case "run-fold":
     case "thinking":
@@ -415,7 +420,9 @@ function expandedIdsForEntry(
   if (expandedRows.size === 0) return NO_EXPANDED_ROWS;
   if (entry.type === "message") {
     const rowId = automationRowId(entry.message.id);
-    return expandedRows.has(rowId) ? [rowId] : NO_EXPANDED_ROWS;
+    if (expandedRows.has(rowId)) return [rowId];
+    const agentId = agentRowId(entry.message.id);
+    return expandedRows.has(agentId) ? [agentId] : NO_EXPANDED_ROWS;
   }
   if (entry.type !== "activity-group") return NO_EXPANDED_ROWS;
   let matchingIds: Array<string> | undefined;
@@ -606,15 +613,23 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const hostPressure = useThreadHostPressureNote(environmentId, threadId);
 
   const { cwd } = useThreadWorkspace(threadRef);
+  const isActiveHomeThread = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.settings.home.threadId === threadId,
+  );
+  // Home has no git pane.
+  const noFilesMode: ThreadInspectorMode = isActiveHomeThread ? "agents" : "git";
   const activeInspectorMode: ThreadInspectorMode = (() => {
     if (chosenInspectorMode !== null) {
-      if (chosenInspectorMode === "files" && cwd === null) return "git";
+      if (chosenInspectorMode === "files" && cwd === null) return noFilesMode;
+      if (chosenInspectorMode === "git" && isActiveHomeThread)
+        return cwd === null ? noFilesMode : "files";
       if (chosenInspectorMode === "preview" && previewTarget === null) {
-        return cwd === null ? "git" : "files";
+        return cwd === null ? noFilesMode : "files";
       }
       return chosenInspectorMode;
     }
-    return cwd === null ? "git" : "files";
+    return cwd === null ? noFilesMode : "files";
   })();
 
   const openInspectorMode = useCallback(
@@ -686,6 +701,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     threadRef,
     projection,
     navigation,
+    statusEnabled: !isActiveHomeThread,
     ...(canUseInspector
       ? {
           ...(canUseInspectorColumn ? { onOpenReview: () => openInspectorMode("review") } : {}),
@@ -696,6 +712,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const terminalMenuItems = useThreadTerminalMenu({
     threadRef,
     navigation,
+    hideProjectScripts: isActiveHomeThread,
     ...(canUseInspectorColumn
       ? {
           onOpenTerminal: (terminalId?: string) => {
@@ -717,6 +734,30 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.availableEditors.includes("devin") === true,
   );
+  const startFreshHome = async () => {
+    if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      homeEnvironment.startFresh,
+      { environmentId, input: { expectedThreadId: threadId } },
+      { reportFailure: false },
+    );
+    if (result._tag === "Failure") {
+      if (isAtomCommandInterrupted(result)) return;
+      const error = squashAtomCommandFailure(result);
+      void showAlert(
+        m(msg("Could not start a fresh Home")),
+        errorDisplayMessage(error, m) ?? m(msg("Try again.")),
+      );
+      return;
+    }
+    navigation.replace("Thread", {
+      environmentId,
+      threadId: result.value.threadId,
+      title: "",
+      subtitle: "",
+    });
+  };
   const worktreePath = useAtomValue(environmentThreadDetails.worktreePathAtom(threadRef));
   // A thread bound for a worktree opens there or not at all, never in the project's own checkout.
   const requiresWorktreePath = useMemo(
@@ -801,10 +842,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       : []),
   ];
 
-  // apps/mobile reaches these from its command palette and the thread row; Nitro has no palette.
-  const threadMenuItems = [
-    ...activityMenuItems,
-    ...(hasDevin && editorCwd !== null
+  const devinMenuItems =
+    hasDevin && editorCwd !== null
       ? [
           {
             id: "thread-open-in-devin",
@@ -815,7 +854,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             onPress: () => void openInDevin(),
           },
         ]
-      : []),
+      : [];
+  // apps/mobile reaches these from its command palette and the thread row; Nitro has no palette.
+  const threadMenuItems = [
+    ...activityMenuItems,
+    ...devinMenuItems,
     ...(hasSubagents
       ? [
           {
@@ -908,7 +951,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     ? null
     : {
         active: activeInspectorMode,
-        revision: `${cwd ?? ""}|${inspectorTerminalId ?? ""}|${previewRevision}`,
+        revision: `${cwd ?? ""}|${inspectorTerminalId ?? ""}|${previewRevision}|${isActiveHomeThread ? "home" : ""}`,
         panes: [
           ...(cwd === null
             ? []
@@ -927,25 +970,29 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                   ),
                 },
               ]),
-          {
-            key: "git",
-            title: m(msg({ context: "screen title" })`Git`),
-            render: () => (
-              <GitOverviewScreen
-                inspector={{
-                  environmentId,
-                  threadId,
-                  onReviewChanges: () => {
-                    if (canUseInspectorColumn) {
-                      openInspectorMode("review");
-                    } else {
-                      navigation.push("ThreadReview", { environmentId, threadId });
-                    }
-                  },
-                }}
-              />
-            ),
-          },
+          ...(isActiveHomeThread
+            ? []
+            : [
+                {
+                  key: "git",
+                  title: m(msg({ context: "screen title" })`Git`),
+                  render: () => (
+                    <GitOverviewScreen
+                      inspector={{
+                        environmentId,
+                        threadId,
+                        onReviewChanges: () => {
+                          if (canUseInspectorColumn) {
+                            openInspectorMode("review");
+                          } else {
+                            navigation.push("ThreadReview", { environmentId, threadId });
+                          }
+                        },
+                      }}
+                    />
+                  ),
+                },
+              ]),
           {
             key: "review",
             title: m(msg({ context: "screen title, thread code review" })`Review`),
@@ -1183,11 +1230,15 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           { id: "files", title: m(msg("Files")), systemImage: "folder" },
           ...(Platform.OS === "android"
             ? [
-                {
-                  id: "git",
-                  title: m(msg({ context: "screen title" })`Git`),
-                  systemImage: "arrow.triangle.branch",
-                },
+                ...(isActiveHomeThread
+                  ? []
+                  : [
+                      {
+                        id: "git",
+                        title: m(msg({ context: "screen title" })`Git`),
+                        systemImage: "arrow.triangle.branch",
+                      },
+                    ]),
                 {
                   id: "terminal",
                   title: m(msg({ context: "screen title" })`Terminal`),
@@ -1388,12 +1439,31 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             ? { menu: { title: m(msg("More actions")), items: activityMenuItems } }
             : {
                 menus: [
-                  {
-                    id: "git",
-                    title: gitMenu.title,
-                    icon: "point.topleft.down.curvedto.point.bottomright.up",
-                    items: [...gitMenu.items, ...threadMenuItems],
-                  },
+                  isActiveHomeThread
+                    ? {
+                        id: "home",
+                        title: m(msg("Home actions")),
+                        icon: "ellipsis.circle",
+                        items: [
+                          {
+                            id: "home-start-fresh",
+                            title: m(msg("Start fresh")),
+                            icon: "arrow.clockwise",
+                            subtitle: m(msg("New Home thread; current stays in history")),
+                            disabled: !canOperate,
+                            onPress: () => void startFreshHome(),
+                          },
+                          // As apps/mobile's Home header: its activity menu stays, thread moves do not.
+                          ...activityMenuItems,
+                          ...devinMenuItems,
+                        ],
+                      }
+                    : {
+                        id: "git",
+                        title: gitMenu.title,
+                        icon: "point.topleft.down.curvedto.point.bottomright.up",
+                        items: [...gitMenu.items, ...threadMenuItems],
+                      },
                   ...(terminalMenuItems.length === 0
                     ? []
                     : [
@@ -1821,7 +1891,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         entry.runId === unsettledRunId &&
         entry.activities[0]?.projectedItem.item.status === "running";
       return {
-        type: entryCellType(entry),
+        type: entryCellType(entry, threadId),
         key: entry.id,
         data: {
           entry,
@@ -1934,7 +2004,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         const { id: key } = step.entry;
         setOpenAnchorKey(null);
         setJumpAnchor((previous) => ({
-          type: entryCellType(step.entry),
+          type: entryCellType(step.entry, threadId),
           key,
           // The list only moves for a changed anchor, so a repeated jump to one row must differ.
           alignment: previous?.key === key && previous.alignment === 0 ? 0.001 : 0,

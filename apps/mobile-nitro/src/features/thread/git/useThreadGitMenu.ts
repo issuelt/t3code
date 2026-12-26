@@ -132,6 +132,8 @@ export function useThreadGitMenu(input: {
   readonly navigation: StackNavigationProp<DetailRoutes>;
   readonly onOpenReview?: () => void;
   readonly onOpenGitOverview?: () => void;
+  /** Home has no git controls, so its menu reads no VCS status. */
+  readonly statusEnabled?: boolean;
 }): {
   readonly title: string;
   readonly items: ReadonlyArray<MenuItem>;
@@ -143,7 +145,7 @@ export function useThreadGitMenu(input: {
 } {
   const { threadRef, projection, navigation } = input;
   const m = useMessages();
-  const git = useThreadGit(threadRef);
+  const git = useThreadGit(threadRef, input.statusEnabled !== false);
   const { status, target, shell } = git;
   const project = useAtomValue(projectAtomOrNone(threadRef.environmentId, shell?.projectId));
   const supportsPullRequestLinks = useAtomValue(

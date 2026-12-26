@@ -79,7 +79,8 @@ const statusRevalidation = createVcsStatusRevalidationAtomFamily({
 });
 
 /** apps/mobile's selected-thread git state: the checkout, its live status and running action. */
-export function useThreadGit(threadRef: ScopedThreadRef) {
+/** `statusEnabled: false` reads no VCS status, for a thread without git controls such as Home. */
+export function useThreadGit(threadRef: ScopedThreadRef, statusEnabled = true) {
   const m = useMessages();
   const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
   const detailWorktreePath = useAtomValue(environmentThreadDetails.worktreePathAtom(threadRef));
@@ -99,7 +100,7 @@ export function useThreadGit(threadRef: ScopedThreadRef) {
           projectId: shell.projectId,
         };
   const statusAtom =
-    cwd === null
+    cwd === null || !statusEnabled
       ? null
       : vcsEnvironment.status({ environmentId: threadRef.environmentId, input: { cwd } });
   const statusResult = useOptionalAtomValue(statusAtom);
@@ -112,7 +113,9 @@ export function useThreadGit(threadRef: ScopedThreadRef) {
       ? formatQueryError(statusResult.cause)
       : null;
   useAtomMount(
-    statusRevalidation(cwd === null ? null : { environmentId: threadRef.environmentId, cwd }),
+    statusRevalidation(
+      cwd === null || !statusEnabled ? null : { environmentId: threadRef.environmentId, cwd },
+    ),
   );
   const actionState = useAtomValue(
     vcsActionManager.stateAtom({ environmentId: threadRef.environmentId, cwd }),
