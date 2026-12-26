@@ -591,7 +591,7 @@ describe("orchestrator MCP toolkit", () => {
         const transferReads: Array<string> = [];
         const messageReads: Array<string> = [];
         const runReads: Array<string> = [];
-        const projectionTableReads: Array<string> = [];
+        const projectionReads: Array<string> = [];
         const acknowledgementReads: Array<string> = [];
         const tracer = Tracer.make({
           span(options) {
@@ -611,8 +611,8 @@ describe("orchestrator MCP toolkit", () => {
                 }
                 parent = Option.getOrUndefined(parent.parent);
               }
-              for (const [, table] of query.matchAll(/FROM orchestration_v2_projection_(\w+)/gi)) {
-                projectionTableReads.push(table!);
+              if (/\b(?:FROM|JOIN) orchestration_v2_projection_/i.test(query)) {
+                projectionReads.push(query);
               }
               if (/SELECT[\s\S]*FROM orchestration_v2_projection_context_transfers/i.test(query)) {
                 transferReads.push(query);
@@ -742,16 +742,30 @@ describe("orchestrator MCP toolkit", () => {
         ).toBe("acknowledged");
 
         const messageReadsBeforeCapabilities = messageReads.length;
-        const tableReadsBeforeCapabilities = projectionTableReads.length;
+        const readsBeforeCapabilities = projectionReads.length;
         const capabilities = yield* invoke("orchestrator_capabilities", {}).pipe(
           Effect.withTracer(tracer),
         );
         expect(capabilities.isError).not.toBe(true);
         expect(messageReads).toHaveLength(messageReadsBeforeCapabilities);
-        // The caller check reads only the thread row, never its history.
-        expect(new Set(projectionTableReads.slice(tableReadsBeforeCapabilities))).toEqual(
-          new Set(["threads"]),
+        const callerReads = projectionReads.slice(readsBeforeCapabilities);
+        // The hint follows the tool. Allow one indexed lookup of queued senders, never history.
+        const queueRead = callerReads.pop();
+        expect(queueRead).toContain(
+          "INDEXED BY orchestration_v2_projection_runs_thread_status_idx",
         );
+        expect(queueRead).toMatch(/WHERE run\.thread_id = \? AND run\.status = 'queued'/);
+        expect(queueRead).toContain(
+          "message.message_id = json_extract(run.payload_json, '$.userMessageId')",
+        );
+        expect(queueRead).not.toContain("$.text");
+        const callerTables = callerReads.flatMap((query) =>
+          Array.from(
+            query.matchAll(/\b(?:FROM|JOIN) orchestration_v2_projection_(\w+)/gi),
+            ([, table]) => table,
+          ),
+        );
+        expect(new Set(callerTables)).toEqual(new Set(["threads"]));
         const runReadsBeforeStatus = runReads.length;
         const transferReadsBeforeStatus = transferReads.length;
         const threadRecordReadsBeforeStatus = threadRecordReads.length;
