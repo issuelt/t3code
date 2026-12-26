@@ -1,4 +1,8 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpCapabilitiesResult,
+  type OrchestratorMcpCapabilitiesInput,
+} from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -28,13 +32,49 @@ const UNMATCHED_WAIT_CODES = {
   foreground_subagent: "task_owned_by_foreground_subagent",
 } as const;
 
+function capabilitiesFor(
+  scope: McpInvocationContext.McpInvocationScope,
+  input: OrchestratorMcpCapabilitiesInput,
+  result: OrchestratorMcpCapabilitiesResult,
+): OrchestratorMcpCapabilitiesResult {
+  if (scope.thread === undefined || input.full || input.search) return result;
+  const note =
+    "optionsFrom names a model on this provider with identical options. Repeat orchestrator_capabilities with full:true to expand.";
+  let savings = 0;
+  const providers = result.providers.map((provider) => {
+    const byOptions = new Map<string, string>();
+    const models = provider.models.map((model) => {
+      if (!model.options?.length) return model;
+      const { options, ...rest } = model;
+      const key = JSON.stringify(options);
+      const optionsFrom = byOptions.get(key);
+      if (optionsFrom === undefined) {
+        byOptions.set(key, model.id);
+        return model;
+      }
+      const saved = key.length - JSON.stringify(optionsFrom).length - "From".length;
+      if (saved <= 0) return model;
+      savings += saved;
+      return { ...rest, optionsFrom };
+    });
+    return { ...provider, models };
+  });
+  return savings > note.length + ',"note":""'.length ? { ...result, providers, note } : result;
+}
+
 const handlers = {
-  orchestrator_capabilities: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.capabilities(scope, input);
-    }),
+  orchestrator_capabilities: McpToolAccess.afterForwarding(
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return capabilitiesFor(scope, input, yield* service.capabilities(scope, input));
+      }),
+    ),
+    (input, _environmentId, result) =>
+      Effect.map(McpInvocationContext.McpInvocationContext, (scope) =>
+        capabilitiesFor(scope, input, result),
+      ),
   ),
   delegate_task: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
@@ -203,21 +243,26 @@ const handlers = {
   t3_thread_list: McpToolAccess.afterForwarding(
     McpToolAccess.readsHistory((input) =>
       Effect.gen(function* () {
-        const routed = yield* routeHome("threads.list", input);
-        if (Option.isSome(routed)) return routed.value;
         const scope = yield* McpInvocationContext.McpInvocationContext;
+        const routed = yield* routeHome("threads.list", input);
+        if (Option.isSome(routed)) {
+          return OrchestratorMcpService.threadListPageFor(scope, input, routed.value);
+        }
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         return yield* service.listThreads(scope, input);
       }),
     ),
-    (_input, _environmentId, listed) =>
-      Effect.map(McpInvocationContext.McpInvocationContext, (scope) => ({
-        ...listed,
-        threads: listed.threads.map((thread) => {
-          const row = OrchestratorMcpService.threadListRowFor(scope, listed.projectId, thread);
-          return scope.threadGroups === true ? row : withoutGroup(row);
-        }),
-      })),
+    (input, environmentId, listed) =>
+      Effect.map(McpInvocationContext.McpInvocationContext, (scope) => {
+        const page = OrchestratorMcpService.threadListPageFor(
+          { ...scope, environmentId },
+          input,
+          listed,
+        );
+        return scope.threadGroups === true
+          ? page
+          : { ...page, threads: page.threads.map(withoutGroup) };
+      }),
   ),
   t3_thread_read: McpToolAccess.afterForwarding(
     McpToolAccess.readsHistory((rawInput) =>

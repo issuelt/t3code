@@ -1269,7 +1269,7 @@ export function listItemFromShell(
     link,
     nowMs,
     threadGroups = false,
-  }: { readonly link: string; readonly nowMs: number; readonly threadGroups?: boolean },
+  }: { readonly link?: string; readonly nowMs: number; readonly threadGroups?: boolean },
 ): OrchestratorMcpThreadListItem {
   return {
     threadId: shell.id,
@@ -1316,50 +1316,47 @@ const withoutUnset = <T extends object>(fields: T) =>
     ),
   ) as Partial<T>;
 
-/**
- * A listed thread for the caller. Only a thread's agent gets the short row: the CLI and linked
- * environments can run an older version, whose schema needs every field.
- */
-export function threadListRowFor(
-  scope: Pick<McpInvocationScope, "thread">,
-  listedProjectId: ProjectId | null,
-  item: OrchestratorMcpThreadListRow,
-): OrchestratorMcpThreadListRow {
-  if (scope.thread === undefined) return item;
-  const {
-    projectId,
-    latestRunId: _latestRunId,
-    interactionMode,
-    linkedPullRequest,
-    pullRequests,
-    pullRequestCount,
-    openPullRequestCount,
-    settled: _settled,
-    snoozed: _snoozed,
-    pinned,
-    blockedOnThreadWait,
-    pendingBackgroundTasks,
-    waitingForInput,
-    parentThreadId,
-    relationshipToParent,
-    ...row
-  } = item;
+/** The CLI, Home watcher and peer transport need full rows, even across server versions. */
+export function threadListPageFor(
+  scope: Pick<McpInvocationScope, "thread" | "environmentId">,
+  input: OrchestratorMcpThreadListInput,
+  listed: OrchestratorMcpThreadListResult,
+): OrchestratorMcpThreadListResult {
+  if (scope.thread === undefined || input.full || listed.threads.length === 0) return listed;
   return {
-    ...row,
-    ...(projectId === listedProjectId ? {} : { projectId }),
-    ...(interactionMode === "default" ? {} : { interactionMode }),
-    ...withoutUnset({
-      linkedPullRequest,
-      pullRequests,
-      pullRequestCount,
-      openPullRequestCount,
-      pinned,
-      blockedOnThreadWait,
-      pendingBackgroundTasks,
-      waitingForInput,
-      parentThreadId,
-      relationshipToParent,
-    }),
+    ...listed,
+    note: "Repeat t3_thread_list with full:true for complete titles, run details and metadata.",
+    threads: listed.threads.map((item) => ({
+      threadId: item.threadId,
+      ...(item.projectId === listed.projectId ? {} : { projectId: item.projectId }),
+      title: item.title.length > 96 ? graphemePrefix(item.title, 93).trimEnd() + "..." : item.title,
+      link: formatThreadLink({ environmentId: scope.environmentId, threadId: item.threadId }),
+      status: item.status,
+      providerInstanceId: item.providerInstanceId,
+      model: item.model,
+      runtimeMode: item.runtimeMode,
+      ...(item.interactionMode === "default" ? {} : { interactionMode: item.interactionMode }),
+      updatedAt: item.updatedAt,
+      ...withoutUnset({
+        settled: item.settledAt == null && item.settled,
+        settledAt: item.settledAt,
+        snoozedUntil: item.snoozedUntil,
+        pinned: item.pinned,
+        group: item.group,
+        pullRequestCount: item.pullRequestCount,
+        openPullRequestCount: item.openPullRequestCount,
+        blockedOnThreadWait: item.blockedOnThreadWait,
+        pendingBackgroundTasks: item.pendingBackgroundTasks,
+        waitingForInput: item.waitingForInput,
+        parentThreadId: item.parentThreadId,
+        relationshipToParent: item.relationshipToParent,
+        sideChat: item.sideChat,
+        readOnly: item.readOnly,
+        movedTo: item.movedTo,
+        delegatedFrom: item.delegatedFrom,
+        archivedAt: item.archivedAt,
+      }),
+    })),
   };
 }
 
@@ -1390,7 +1387,7 @@ function agentReadItem(
 }
 
 /**
- * A thread read for the caller. As for {@link threadListRowFor}, only a thread's agent gets the
+ * A thread read for the caller. As for {@link threadListPageFor}, only a thread's agent gets the
  * short one. A forward read that reaches the end keeps the thread's details: agents catch up on a
  * running thread that way.
  */
@@ -4678,32 +4675,30 @@ const make = Effect.gen(function* () {
           counted = page;
         }
       }
-      const currentThreadId = parent?.thread.id ?? null;
-      const rows = page.map((shell) =>
-        threadListRowFor(
-          scope,
-          projectId,
+      const listed = threadListPageFor(scope, input, {
+        projectId,
+        currentThreadId: parent?.thread.id ?? null,
+        total,
+        nextCursor: cursor + limit < total ? cursor + limit : null,
+        threads: page.map((shell) =>
           listItemFromShell(shell, {
-            link: threadLinkFor(scope, shell.id, shell.title),
+            ...(scope.thread === undefined || input.full
+              ? { link: threadLinkFor(scope, shell.id, shell.title) }
+              : {}),
             nowMs,
             threadGroups: scope.threadGroups === true,
           }),
         ),
-      );
-      const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
-      // A page cut short for size resumes at the first thread left out.
+      });
+      const kept = threadListRowsWithinBudget(listed, listed.threads);
       const leftOut = page.at(kept);
-      const resumeAt =
-        leftOut === undefined
-          ? cursor + limit
-          : cursor + counted.findIndex(({ id }) => id === leftOut.id);
+      if (leftOut === undefined) return listed;
+      // A missing shell still counts toward the cursor.
       return {
-        projectId,
-        currentThreadId,
-        threads: rows.slice(0, kept),
-        nextCursor: resumeAt < total ? resumeAt : null,
-        total,
-      } satisfies OrchestratorMcpThreadListResult;
+        ...listed,
+        threads: listed.threads.slice(0, kept),
+        nextCursor: cursor + counted.findIndex(({ id }) => id === leftOut.id),
+      };
     }),
     readThread: Effect.fn("OrchestratorMcpService.readThread")(function* (scope, input) {
       const { threadId } = input;

@@ -24,6 +24,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { SourceControlCloneRepositoryInput } from "@t3tools/contracts/sourceControl";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { expect, it } from "@effect/vitest";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -655,9 +656,7 @@ it.effect("an agent here works on a linked environment's threads within its own 
           {
             threadId: boxThread,
             runtimeMode: "auto",
-            link: expect.any(String),
-            settledAt: null,
-            snoozedUntil: null,
+            link: formatThreadLink({ environmentId: box.environmentId, threadId: boxThread }),
           },
         ],
       });
@@ -669,7 +668,7 @@ it.effect("an agent here works on a linked environment's threads within its own 
         nextCursor: null,
       });
       expect(JSON.stringify(threads.structuredContent)).not.toMatch(
-        /"(latestRunId|settled|snoozed|pinned)"/,
+        /"(latestRunId|settled|settledAt|snoozed|snoozedUntil|pinned)"/,
       );
 
       // An older version there or here refuses a row without every field, so the link carries them.
@@ -686,6 +685,12 @@ it.effect("an agent here works on a linked environment's threads within its own 
         Schema.Struct({ threads: Schema.Array(OrchestratorMcpThreadListItem) }),
       );
       expect(full.threads).toMatchObject([{ threadId: boxThread, snoozed: false, pinned: false }]);
+      const expanded = yield* a.call("thread:laptop-full", "t3_thread_list", {
+        environmentId: box.environmentId,
+        projectId: boxProject,
+        full: true,
+      });
+      expect(expanded.structuredContent).toMatchObject(full);
       yield* overLink("t3_project_list", Schema.Struct({ projects: Schema.Array(Project) }));
 
       // A full-access agent here is held to the link's `auto` there, which
