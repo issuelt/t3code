@@ -18,6 +18,7 @@ import {
   Persistence,
   ThreadTriageOutboxStore,
   decodeStoredShellRows,
+  indexStoredShellRows,
   makeServerConfigReuse,
   makeStoredShellSnapshotEncoder,
   decodeStoredThreadSnapshot,
@@ -104,8 +105,12 @@ const encodeConnectionCatalogDocument = Schema.encodeEffect(ConnectionCatalogDoc
 const decodeConnectionCatalogDocumentSync = Schema.decodeUnknownSync(ConnectionCatalogDocumentJson);
 const encodeConnectionCatalogDocumentSync = Schema.encodeSync(ConnectionCatalogDocumentJson);
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
-const decodeStoredShellSnapshot = (raw: string) =>
-  decodeJson(raw).pipe(Effect.flatMap(decodeStoredShellRows));
+const decodeStoredShellSnapshot = Effect.fnUntraced(function* (records: readonly unknown[]) {
+  const base = yield* decodeJson(records[0]);
+  return records.length === 1
+    ? yield* decodeStoredShellRows(base)
+    : yield* decodeStoredShellRows(yield* decodeJson(records[1]), base);
+});
 const decodeStoredServerConfig = Schema.decodeUnknownEffect(StoredServerConfigJson);
 const encodeStoredServerConfig = Schema.encodeEffect(StoredServerConfigJson);
 const decodeStoredVcsRefs = Schema.decodeUnknownEffect(StoredVcsRefsJson);
@@ -301,6 +306,39 @@ function withDatabase<A>(
       () => Effect.flatMap(database.get, use),
     ),
   );
+}
+
+// [environment, 0, id] holds a full list. [environment, 1] holds the latest update,
+// including its cursor. A single getAll reads both in that order, even across tabs.
+const shellRange = (environmentId: EnvironmentId) =>
+  IDBKeyRange.bound([environmentId], [environmentId, []]);
+
+function shellTransaction<A>(
+  database: DatabaseHandle,
+  mode: "readonly" | "readwrite",
+  run: (store: IDBObjectStore) => A,
+) {
+  return withDatabase(database, (opened) =>
+    Effect.callback<A, ConnectionTransientError>((resume) => {
+      const operation = mode === "readonly" ? "read" : "write";
+      let transaction: IDBTransaction | undefined;
+      try {
+        transaction = opened.transaction(SHELL_STORE_NAME, mode);
+        const result = run(transaction.objectStore(SHELL_STORE_NAME));
+        transaction.oncomplete = () => resume(Effect.succeed(result));
+        transaction.onabort = () =>
+          resume(Effect.fail(catalogError(operation, transaction?.error)));
+      } catch (cause) {
+        transaction?.abort();
+        resume(Effect.fail(catalogError(operation, cause)));
+      }
+    }),
+  );
+}
+
+function clearShell(store: IDBObjectStore, environmentId: EnvironmentId) {
+  store.delete(environmentId); // The previous format used the environment id alone.
+  store.delete(shellRange(environmentId));
 }
 
 function readDatabaseValueOnConnection(database: IDBDatabase, storeName: string, key: IDBValidKey) {
@@ -887,6 +925,18 @@ export const layer = Layer.effectContext(
     const encodeStoredShellSnapshot = makeStoredShellSnapshotEncoder({
       yieldToHost: yieldToBrowserTask,
     });
+    const shellBases = new Map<
+      EnvironmentId,
+      {
+        key: IDBValidKey;
+        index: ReturnType<typeof indexStoredShellRows>;
+      }
+    >();
+    const removeShell = (environmentId: EnvironmentId) =>
+      shellTransaction(database, "readwrite", (store) => {
+        shellBases.delete(environmentId);
+        clearShell(store, environmentId);
+      });
     const encodeThreadText = makeStoredThreadSnapshotEncoder({
       format: "full",
       yieldToHost: yieldToBrowserTask,
@@ -1043,15 +1093,18 @@ export const layer = Layer.effectContext(
     const serverConfigReuse = makeServerConfigReuse();
     const cacheStore = Persistence.EnvironmentCacheStore.of({
       loadShell: Effect.fn("Persistence.EnvironmentCacheStore.loadShell")(function (environmentId) {
-        return readDatabaseValue(database, SHELL_STORE_NAME, environmentId).pipe(
+        return shellTransaction(database, "readonly", (store) => ({
+          current: store.getAll(shellRange(environmentId)),
+          legacy: store.get(environmentId),
+        })).pipe(
           Effect.tap(() => Effect.promise(() => projectFaviconCache.hydrate())),
-          Effect.flatMap((raw) => {
-            if (typeof raw !== "string") {
-              return Effect.succeedNone;
-            }
+          Effect.flatMap(({ current, legacy }) => {
+            const records: readonly unknown[] = current.result.length
+              ? current.result
+              : [legacy.result];
+            if (records[0] === undefined) return Effect.succeedNone;
             return decodeOrDiscardOrchestrationCache(
-              decodeStoredShellSnapshot(raw).pipe(
-                Effect.mapError((cause) => persistenceError("load-shell", cause)),
+              decodeStoredShellSnapshot(records).pipe(
                 Effect.map((stored) =>
                   stored.environmentId === environmentId
                     ? Option.some(
@@ -1062,7 +1115,7 @@ export const layer = Layer.effectContext(
                     : Option.none(),
                 ),
               ),
-              removeDatabaseValue(database, SHELL_STORE_NAME, environmentId),
+              removeShell(environmentId),
             );
           }),
           Effect.mapError((cause) => persistenceError("load-shell", cause)),
@@ -1070,19 +1123,35 @@ export const layer = Layer.effectContext(
       }),
       saveShell: Effect.fn("storage.saveShell")(
         function* (environmentId, snapshot, origin) {
-          const encoded = yield* encodeStoredShellSnapshot({
+          const stored = {
             schemaVersion: ORCHESTRATION_CACHE_SCHEMA_VERSION,
             environmentId,
             snapshot,
             ...(origin === undefined ? {} : { origin }),
-          }).pipe(Effect.mapError((cause) => persistenceError("save-shell", cause)));
-          yield* writeDatabaseValue(database, SHELL_STORE_NAME, environmentId, encoded);
+          } as const;
+          const base = shellBases.get(environmentId);
+          const index = base?.index(snapshot);
+          if (base && index) {
+            const update = yield* encodeStoredShellSnapshot(stored, index);
+            // Another tab may have replaced the base. Check its key without reading its rows.
+            const check = yield* shellTransaction(database, "readwrite", (store) => {
+              const request = store.getKey(base.key);
+              request.onsuccess = () => {
+                if (request.result !== undefined) store.put(update, [environmentId, 1]);
+              };
+              return request;
+            });
+            if (check.result !== undefined) return;
+          }
+          const encoded = yield* encodeStoredShellSnapshot(stored);
+          const key = [environmentId, 0, crypto.getRandomValues(new Uint8Array(16))];
+          yield* shellTransaction(database, "readwrite", (store) => {
+            clearShell(store, environmentId);
+            store.put(encoded, key);
+          });
+          shellBases.set(environmentId, { key, index: indexStoredShellRows(snapshot) });
         },
-        Effect.mapError((cause) =>
-          cause._tag === "ConnectionPersistenceError"
-            ? cause
-            : persistenceError("save-shell", cause),
-        ),
+        Effect.mapError((cause) => persistenceError("save-shell", cause)),
       ),
       loadServerConfig: Effect.fn("Persistence.EnvironmentCacheStore.loadServerConfig")(
         function (environmentId) {
@@ -1295,7 +1364,7 @@ export const layer = Layer.effectContext(
         return Effect.all(
           [
             Effect.promise(() => projectFaviconCache.clearEnvironment(environmentId)),
-            removeDatabaseValue(database, SHELL_STORE_NAME, environmentId),
+            removeShell(environmentId),
             removeDatabaseValuesInRange(
               database,
               THREAD_STORE_NAME,

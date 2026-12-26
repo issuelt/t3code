@@ -44,15 +44,23 @@ function memoize(decode: (value: unknown) => Option.Option<unknown>) {
  * Decodes a parsed stored shell exactly like `StoredOrchestrationShellSnapshot`, but runs the row
  * codec only for rows that are not in the form this app encodes.
  */
-export const decodeStoredShellRows = Effect.fnUntraced(function* (parsed: unknown) {
+export const decodeStoredShellRows = Effect.fnUntraced(function* (parsed: unknown, base?: unknown) {
   const envelope = yield* decodeEnvelope(parsed);
+  const previous = base === undefined ? undefined : yield* decodeEnvelope(base);
+  const indexed =
+    previous?.environmentId === envelope.environmentId
+      ? previous.snapshot.threads.concat(previous.snapshot.archivedThreads)
+      : undefined;
   const readRow = makeJsonRowReader(
     OrchestrationV2ThreadShellJson,
     Object.fromEntries(fieldDecoders.map(([name, decode]) => [name, memoize(decode)])),
   );
   const decodeRows = Effect.fnUntraced(function* (rows: ReadonlyArray<unknown>) {
     const decoded: Array<OrchestrationV2ThreadShellJson> = [];
-    for (const row of rows) decoded.push(readRow(row) ?? (yield* decodeRow(row)));
+    for (const entry of rows) {
+      const row = typeof entry === "number" ? indexed?.[entry] : entry;
+      decoded.push(readRow(row) ?? (yield* decodeRow(row)));
+    }
     return decoded;
   });
   const threads = yield* decodeRows(envelope.snapshot.threads);

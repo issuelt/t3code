@@ -18,7 +18,7 @@ import {
   StoredOrchestrationShellSnapshot,
 } from "./orchestrationCache.ts";
 import { decodeStoredShellRows } from "./shellCacheDecoding.ts";
-import { makeStoredShellSnapshotEncoder } from "./shellCacheEncoding.ts";
+import { indexStoredShellRows, makeStoredShellSnapshotEncoder } from "./shellCacheEncoding.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 const PROJECT_ID = ProjectId.make("project-1");
@@ -152,7 +152,7 @@ describe("cooperative shell cache encoding", () => {
   it.effect("encodes replaced, added, and moved-to-archive rows on a warm encoder", () =>
     Effect.gen(function* () {
       const encode = makeStoredShellSnapshotEncoder();
-      yield* encode(stored);
+      const base = JSON.parse(yield* encode(stored));
       const [first, second, ...rest] = stored.snapshot.threads;
       const next = {
         ...stored,
@@ -175,6 +175,14 @@ describe("cooperative shell cache encoding", () => {
       expect(parsed.snapshot.threads[0].title).toBe("Renamed");
       expect(parsed.snapshot.threads.at(-1).branch).toBe("feature");
       expect(parsed.snapshot.archivedThreads).toHaveLength(2);
+
+      const index = indexStoredShellRows(stored.snapshot)(next.snapshot);
+      const update = JSON.parse(yield* encode(next, index));
+      expect(yield* decodeStoredShellRows(update, base)).toEqual(
+        yield* decodeStoredShellRows(parsed),
+      );
+      // An incomplete pair must not resume from the update's cursor.
+      expect(yield* decodeStoredShellRows(update).pipe(Effect.option)).toEqual(Option.none());
     }),
   );
 });
