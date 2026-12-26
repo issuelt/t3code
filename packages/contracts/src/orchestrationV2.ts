@@ -2429,6 +2429,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       ...base,
       type: Schema.Literal("run_interrupt_request"),
       message: Schema.String,
+      /** A pending steer can join the queue after Stop has already held its other messages. */
+      holdQueue: Schema.optionalKey(Schema.Boolean),
       /** The thread whose agent asked for the stop, when a person did not. */
       stoppedBy: Schema.optional(OrchestrationV2ThreadReference),
       /** Set when the provider did not confirm the stop in time; clients then offer Force stop. */

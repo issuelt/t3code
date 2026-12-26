@@ -132,6 +132,25 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
     },
   );
 
+  it.effect("recovers an unread message if the server exits while Stop is in flight", () => {
+    const t = Thread.ref("restart-unread");
+    return autoContinueStory(
+      Story.runningTurn(t, "start"),
+      Story.when(Thread.steer(t, "keep")),
+      Story.call(Provider.steerTurn, { threadId: t }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(t, { status: "pending" })),
+      Story.when(Thread.stop(t)),
+      Story.call(Provider.interruptTurn, { threadId: t }),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.runs(t, ["cancelled", "queued:held"]),
+      Story.when(Thread.resumeQueue(t)),
+      Story.turnStarts(t, "keep"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["cancelled", "completed"]),
+    );
+  });
+
   it.effect("does not continue a run the user already asked to stop before the restart", () => {
     const t1 = Thread.ref("restart-after-stop");
     return autoContinueStory(
@@ -318,15 +337,21 @@ describe("Spec: Provider Runtime Recovery", () => {
     const t1 = Thread.ref("recovery-queued-hold");
     return story(
       Story.runningTurn(t1, "active"),
+      Story.when(Thread.steer(t1, "unread-before-crash")),
+      Story.call(Provider.steerTurn, { threadId: t1 }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(t1, { status: "pending" })),
       Story.when(Thread.queue(t1, "queued-after-crash")),
 
       Story.reconcile("startup"),
-      Story.runs(t1, ["cancelled", "queued:held"]),
+      Story.runs(t1, ["cancelled", "queued:held", "queued:held"]),
 
       Story.when(Thread.resumeQueue(t1)),
+      Story.turnStarts(t1, "unread-before-crash"),
+      Story.emit(Provider.turnCompleted(t1)),
       Story.turnStarts(t1, "queued-after-crash"),
       Story.emit(Provider.turnCompleted(t1)),
-      Story.runs(t1, ["cancelled", "completed"]),
+      Story.runs(t1, ["cancelled", "completed", "completed"]),
     );
   });
 

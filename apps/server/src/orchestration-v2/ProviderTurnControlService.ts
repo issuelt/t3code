@@ -21,7 +21,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
-import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
+import { isLaunchCompletion, isUserSteer, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { withSenderNoteFor } from "@t3tools/provider-core/server/agentMessageLabel";
@@ -166,6 +166,10 @@ export const layer: Layer.Layer<
             operation: "steer",
             providerTurnId: input.providerTurnId,
             turnCompleted: providerTurn.status === "completed",
+            steerDeclined:
+              providerTurn.status === "interrupted" &&
+              context.message !== undefined &&
+              isUserSteer(context.message),
             cause: "The provider turn ended before the steering message was delivered.",
           });
         }
@@ -422,6 +426,7 @@ export const layer: Layer.Layer<
           }
           const loaded = yield* load({ ...input, operation: "steer" });
           if (Option.isNone(loaded.session)) return;
+          const session = loaded.session.value;
           const { message: storedMessage, run } = loaded.context;
           if (storedMessage === undefined || run === undefined) {
             return yield* new ProviderTurnControlError({
@@ -431,12 +436,12 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
-          const message = withMessageReferences(storedMessage, loaded.session.value, false);
+          const message = withMessageReferences(storedMessage, session, false);
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,
           );
-          yield* loaded.session.value
+          yield* session
             .steerTurn({
               threadId: input.threadId,
               runId: run.id,
@@ -446,7 +451,9 @@ export const layer: Layer.Layer<
                 ? {}
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
-              ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
+              ...(isUserSteer(storedMessage) || isLaunchCompletion(storedMessage)
+                ? { requeuedIfUnread: true }
+                : {}),
               message: {
                 messageId: message.id,
                 text: withSenderNoteFor(
@@ -500,6 +507,10 @@ export const layer: Layer.Layer<
                     operation: "steer",
                     providerTurnId: input.providerTurnId,
                     turnCompleted: status === "completed",
+                    steerDeclined:
+                      status === "interrupted" &&
+                      !session.reportsSteerAcceptance &&
+                      isUserSteer(storedMessage),
                     cause,
                   });
                 }),

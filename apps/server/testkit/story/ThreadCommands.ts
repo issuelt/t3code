@@ -9,6 +9,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2Command,
@@ -110,6 +111,7 @@ const delegatedTask = (
   );
 
 interface SendOptions {
+  readonly context?: OrchestrationMessageContext;
   readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly createdBy?: "user" | "agent";
@@ -141,6 +143,7 @@ const dispatchMessage = (
   messageId: ctx.nextMessageId(prefix),
   text,
   attachments: [...(options.attachments ?? [])],
+  ...(options.context === undefined ? {} : { context: options.context }),
   ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
   ...(options.senderThreadId === undefined ? {} : { senderThreadId: options.senderThreadId }),
   ...(options.linkedSender === undefined ? {} : { linkedSender: options.linkedSender }),

@@ -4470,27 +4470,24 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  // regression: #15708, #54965 Stop must warn about an unread steer, and foreground commands move to background when unread
+  // regression: #15708, #54965 Only steers without a follow-up need a warning.
   it.effect.each([
     {
       readBy: "none",
-      title: "warns that a steer Claude never read before Stop was not delivered",
+      requeuedIfUnread: true,
+      title: "leaves a user's unread steer to the queue without a resend notice",
     },
     {
       // A person's answer to a retained question is sent by the server on their behalf.
       readBy: "none",
       creationSource: "server",
-      title: "warns about an unread answer the server sent for a person",
+      requeuedIfUnread: true,
+      title: "requeues an unread answer the server sent for a person",
     },
     {
       readBy: "none",
       scheduledTaskId: ScheduledTaskId.make("scheduled-task:web"),
       title: "keeps the grace period for a scheduled steer created on the web",
-    },
-    {
-      readBy: "none",
-      requeuedIfUnread: true,
-      title: "asks nobody to resend an unread steer the orchestrator requeues",
     },
     {
       readBy: "started",
@@ -4534,21 +4531,24 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       yield* h.steerTurn(turn, "Codeword: PELICAN. Remember it, I will ask for it later.", {
         ...("creationSource" in row ? { creationSource: row.creationSource } : {}),
         ...("scheduledTaskId" in row ? { scheduledTaskId: row.scheduledTaskId } : {}),
-        ...(requeued ? { requeuedIfUnread: true, creationSource: "server" as const } : {}),
+        ...(requeued ? { requeuedIfUnread: true } : {}),
       });
       const steerUuid = h.claude.promptUuid(1);
       assert.equal(h.claude.offers()[1]?.priority, "next");
       if ("creationSource" in row || "scheduledTaskId" in row) {
         yield* TestClock.adjust("1 second");
         assert.deepEqual(moves, []);
-        yield* h.steerTurn(turn, "Please answer now.", { creationSource: "mobile" });
+        yield* h.steerTurn(turn, "Please answer now.", {
+          creationSource: "mobile",
+          requeuedIfUnread: true,
+        });
       }
       if (readBy === "assistant") {
         yield* TestClock.adjust(0);
         assert.deepEqual(moves, []);
         yield* h.claude.emitAndWait(F.streamDelta({ type: "message_stop" }));
       }
-      yield* TestClock.adjust(requeued ? "3 seconds" : 0);
+      yield* TestClock.adjust(0);
       assert.deepEqual(moves, [toolUseId]);
       if (readBy === "started") {
         yield* h.claude.emitAndWait(F.commandLifecycle(steerUuid, "started"));
@@ -4595,7 +4595,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       );
       if (readBy !== "none" || requeued) {
         assert.isUndefined(undelivered);
-        // The orchestrator requeues the unread notice from this receipt.
+        // The orchestrator requeues the unread message from this receipt.
         if (requeued) assert.equal(h.harness.eventsOf("steer.updated").at(-1)?.status, "cancelled");
         return;
       }

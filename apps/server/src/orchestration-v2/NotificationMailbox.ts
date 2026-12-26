@@ -60,6 +60,12 @@ export function withMessageReferences<Message extends PromptMessage>(
   return text.length < message.text.length ? { ...message, text } : message;
 }
 
+export function isUserSteer(
+  message: Pick<OrchestrationV2ConversationMessage, "createdBy" | "scheduledTaskId">,
+) {
+  return message.createdBy === "user" && message.scheduledTaskId === undefined;
+}
+
 export function isLaunchCompletion(
   message: Pick<OrchestrationV2ConversationMessage, "creationSource" | "notification">,
 ) {

@@ -1,5 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, RuntimeRequestId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
+import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
@@ -26,6 +28,110 @@ describe("Spec: Steering & Completion Races", () => {
     name: "launch-receipts",
     providers: { codex: { driver: "codex", reportsSteerAcceptance: true } },
   });
+
+  it.effect("an interrupt runs each unread message once, in order, ahead of later sends", () => {
+    const t = Thread.ref("interrupt-unread");
+    const steer = (text: string) => [
+      Story.when(Thread.steer(t, text)),
+      Story.call(Provider.steerTurn, { threadId: t, text, requeuedIfUnread: true }),
+      Story.succeed(Provider.steerTurn),
+    ];
+    return receipts(
+      Story.runningTurn(t, "start"),
+      ...steer("read"),
+      Story.emit(Provider.steerUpdated(t, { status: "completed", atPromptStart: true })),
+      ...steer("one"),
+      ...steer("two"),
+      ...steer("three"),
+      Story.when(Thread.queue(t, "later")),
+      Story.when(Thread.interrupt(t)),
+      Story.turnInterrupts(t),
+      Story.turnStarts(t, "one"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "two"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "three"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "later"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["interrupted", "completed", "completed", "completed", "completed"]),
+    );
+  });
+
+  it.effect(
+    "Stop holds even a lone dropped steer, with its files and context, until Resume",
+    () => {
+      const t = Thread.ref("stop-unread");
+      const image = ChatImageAttachment.make({
+        type: "image",
+        id: "shot",
+        name: "shot.png",
+        mimeType: "image/png",
+        sizeBytes: 123,
+      });
+      return receipts(
+        Story.runningTurn(t, "start"),
+        Story.when(
+          Thread.steer(t, "Check [log](t3-context://v1/terminal/log)", {
+            attachments: [image],
+            context: {
+              version: 1,
+              records: [
+                {
+                  version: 1,
+                  kind: "terminal",
+                  contextId: ComposerContextId.make("log"),
+                  label: "log",
+                  terminalId: "terminal",
+                  terminalLabel: "terminal",
+                  lineStart: 1,
+                  lineEnd: 1,
+                  text: "retained output",
+                },
+              ],
+            },
+          }),
+        ),
+        Story.call(Provider.steerTurn, { threadId: t, requeuedIfUnread: true }),
+        Story.succeed(Provider.steerTurn),
+        Story.when(Thread.stop(t)),
+        Story.call(Provider.interruptTurn, { threadId: t }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.steerUpdated(t, { status: "cancelled" })),
+        Story.emit(Provider.turnInterrupted(t)),
+        Story.when(Thread.stop(t)),
+        Story.runs(t, ["interrupted", "queued:held"]),
+        Story.projection(t, (p) => {
+          assert.isFalse(p.turnItems.some((item) => item.title === "Steer delivery not confirmed"));
+          assert.isTrue(
+            p.turnItems.some(
+              (item) =>
+                item.type === "user_message" &&
+                item.inputIntent === "queued_turn" &&
+                item.status === "pending" &&
+                item.runId === p.runs[1]?.id,
+            ),
+          );
+        }),
+        Story.when(
+          Thread.setModel(t, { instanceId: ProviderInstanceId.make("codex"), model: "next-model" }),
+        ),
+        Story.when(Thread.resumeQueue(t)),
+        Story.call(Provider.startTurn, {
+          threadId: t,
+          model: "next-model",
+          text: /retained output/,
+          attachments: ["shot.png"],
+        }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(t)),
+        Story.when(Thread.stop(t)),
+        Story.turnInterrupts(t),
+        Story.resumeQueuedRuns(),
+        Story.runs(t, ["interrupted", "interrupted"]),
+      );
+    },
+  );
 
   it.effect("[#59277] steers launch completions while other system notices stay queued", () =>
     receipts(
@@ -170,21 +276,30 @@ describe("Spec: Steering & Completion Races", () => {
     );
   });
 
-  it.effect("keeps the queue held when a steer fails after Stop and provider completion", () => {
-    const t1 = Thread.ref("stop-before-steer-failure");
-    return story(
-      Story.runningTurn(t1, "first"),
-      Story.when(Thread.queue(t1, "later")),
-      Story.when(Thread.steer(t1, "redirect")),
-      Story.call(Provider.steerTurn, { threadId: t1 }),
-      Story.when(Thread.stop(t1)),
-      Story.call(Provider.interruptTurn, { threadId: t1 }),
-      Story.succeed(Provider.interruptTurn),
-      Story.emit(Provider.turnCompleted(t1)),
-      Story.fail(Provider.steerTurn, Provider.steerError("turn already completed")),
-      Story.runs(t1, ["interrupted", "queued:held"]),
-    );
-  });
+  it.effect.each(["completed", "interrupted"] as const)(
+    "keeps the queue held when a steer fails after Stop and the provider reports %s",
+    (status) => {
+      const t1 = Thread.ref("stop-before-steer-failure");
+      return story(
+        Story.runningTurn(t1, "first"),
+        Story.when(Thread.queue(t1, "later")),
+        Story.when(Thread.steer(t1, "redirect")),
+        Story.call(Provider.steerTurn, { threadId: t1 }),
+        Story.when(Thread.stop(t1)),
+        Story.call(Provider.interruptTurn, { threadId: t1 }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(
+          status === "completed" ? Provider.turnCompleted(t1) : Provider.turnInterrupted(t1),
+        ),
+        Story.fail(Provider.steerTurn, Provider.steerError("turn ended")),
+        Story.runs(t1, ["interrupted", "queued:held", "queued:held"]),
+        Story.when(Thread.resumeQueue(t1)),
+        Story.turnStarts(t1, "later"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, "redirect"),
+      );
+    },
+  );
 
   it.effect(
     "queues a steering message until turn completion when the provider declines steering",

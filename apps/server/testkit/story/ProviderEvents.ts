@@ -25,6 +25,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import { isUserSteer } from "../../src/orchestration-v2/NotificationMailbox.ts";
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import { clip } from "./Match.ts";
 import { StepFailed } from "./Report.ts";
@@ -1100,9 +1101,11 @@ export const ProviderEvents = {
               ...(input.atPromptStart === undefined ? {} : { atPromptStart: input.atPromptStart }),
             },
           ],
-          // A repeated status, or a launch notice dropped unread, changes nothing.
+          // Dropped user messages and launch notices stay pending for the queue.
           ...(steer.status === input.status ||
-          (steer.type === "notification" && input.status === "cancelled")
+          (input.status === "cancelled" &&
+            (steer.type === "notification" ||
+              (steer.type === "user_message" && isUserSteer(steer))))
             ? {}
             : {
                 ingested: (event: OrchestrationV2DomainEvent) =>
