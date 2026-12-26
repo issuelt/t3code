@@ -1215,6 +1215,7 @@ export const make = Effect.gen(function* () {
           projections.getThreadRecords,
           noteRun,
           work,
+          cutRunIds,
         ).pipe(
           Effect.mapError(
             (cause) =>

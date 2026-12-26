@@ -29,6 +29,29 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
     },
   );
 
+  it.effect("names an active turn's awaited command once in the restart prompt", () => {
+    const thread = Thread.ref("restart-wait");
+    return autoContinueStory(
+      Story.runningTurn(thread, "run the tests"),
+      Story.emit(Provider.commandItem(thread, { id: "build", command: "npm test" })),
+      Story.emit(
+        Provider.backgroundTasks(thread, [
+          { kind: "command", taskId: "build", description: "npm test", awaited: true },
+          { kind: "command", taskId: "server", description: "npm start" },
+        ]),
+      ),
+      Story.reconcile("startup"),
+      Story.turnStarts(
+        thread,
+        /^.*server restarted.*cancelled before it finished.*\n- shell: npm test \(id build\)\n\nContinue where you left off/,
+      ),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.when(Thread.send(thread, "next task")),
+      Story.turnStarts(thread, "next task"),
+      Story.emit(Provider.turnCompleted(thread)),
+    );
+  });
+
   // regression: #63041 the scheduled retry was refused because the dropped turn had ended
   it.effect(
     "starts a continuation again after its provider turn failed with a dropped prompt",
@@ -181,6 +204,9 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
     const t1 = Thread.ref("restart-after-stop");
     return autoContinueStory(
       Story.runningTurn(t1, "stop me before restart"),
+      Story.emit(
+        Provider.backgroundTasks(t1, [{ kind: "command", taskId: "test", awaited: true }]),
+      ),
       Story.when(Thread.stop(t1)),
       Story.call(Provider.interruptTurn, { threadId: t1 }),
 
@@ -189,6 +215,7 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
       Story.projection(t1, (p) => {
         assert.equal(p.runs.length, 1);
         assert.notEqual(p.runs[0]?.status, "running");
+        assert.isUndefined(p.runs[0]?.restartCancelledBackgroundWork);
       }),
     );
   });

@@ -36,8 +36,10 @@ import * as McpServer from "effect/ai/McpServer";
 
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
 import {
+  makeMessage,
   makeRun,
   makeTurnItem,
+  messageUpdatedEvent,
   runEvent,
   threadCreatedEvent,
 } from "../../../testkit/PersistenceFixtures.ts";
@@ -237,6 +239,116 @@ it.effect("checks capability through the production registration", () =>
       layerThreadServer({ seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)] }),
     ),
   ),
+);
+
+it.effect(
+  "reports only changes to the caller's queue across toolkits and skips Home reports",
+  () => {
+    const home = ThreadId.make("home:current");
+    const caller = McpToolAccessTestkit.liveThreadShell(threadId);
+    const now = caller.createdAt;
+    return Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const server = yield* McpServer.McpServer;
+      const call = (invocation = scope, name = "t3_thread_transfer") =>
+        server
+          .callTool({
+            name,
+            arguments: name === "t3_thread_transfer" ? { threadId: home, action: "status" } : {},
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+            Effect.provideService(McpSchema.McpServerClient, client),
+            Effect.map((result) => {
+              expect(result.isError).toBe(false);
+              return result.content.slice(1);
+            }),
+          );
+      const queue = (id: ThreadId, ordinal: number, senderThreadId?: ThreadId) => {
+        const run = makeRun(id, RunId.make(`run:${id}:${ordinal}`), now, {
+          ordinal,
+          status: "queued",
+        });
+        const message = makeMessage(id, run.userMessageId, now, {
+          runId: run.id,
+          role: "user",
+          text: "private text",
+          ...(senderThreadId === undefined
+            ? {}
+            : { createdBy: "agent", creationSource: "mcp", senderThreadId }),
+        });
+        return sink
+          .write({
+            events: [
+              runEvent(run.id, "run.created", run),
+              messageUpdatedEvent(message.id, message),
+            ],
+          })
+          .pipe(Effect.as(run));
+      };
+      const cancel = (run: ReturnType<typeof makeRun>) =>
+        sink.write({
+          events: [runEvent(`end:${run.id}`, "run.updated", { ...run, status: "cancelled" })],
+        });
+      const homeScope = {
+        ...scope,
+        thread: { ...scope.thread!, threadId: home, providerSessionId: "home" },
+      };
+      yield* queue(home, 2, threadId);
+      expect(yield* call(homeScope)).toEqual([]);
+      const user = yield* queue(threadId, 2);
+      expect(yield* call(clientScope("read-only"))).toEqual([]);
+      expect(yield* call(homeScope)).toEqual([]);
+      const one = [
+        {
+          type: "text",
+          text: '1 queued message from the user. Read with t3_queue(action="list").',
+        },
+      ];
+      const concurrent = yield* Effect.all(
+        [call(), call({ ...scope }, "orchestrator_capabilities")],
+        { concurrency: 2 },
+      );
+      expect(concurrent.flat()).toEqual(one);
+      const agent = yield* queue(threadId, 3, ThreadId.make("review"));
+      expect(yield* call(scope, "orchestrator_capabilities")).toEqual([
+        {
+          type: "text",
+          text: '2 queued messages from the user and agent review. Read with t3_queue(action="list").',
+        },
+      ]);
+      yield* cancel(user);
+      expect(yield* call()).toEqual([
+        {
+          type: "text",
+          text: '1 queued message from agent review. Read with t3_queue(action="list").',
+        },
+      ]);
+      const replacement = yield* queue(threadId, 4);
+      yield* cancel(agent);
+      expect(yield* call()).toEqual([]);
+      yield* cancel(replacement);
+      expect(yield* call()).toEqual([]);
+      yield* queue(threadId, 5);
+      expect(yield* call()).toEqual(one);
+      yield* queue(home, 3);
+      expect(yield* call(homeScope)).toEqual(one);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(McpHttpServer.layerThreadToolkit, McpHttpServer.layerOrchestratorToolkit).pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provideMerge(
+            layerCoreSupport({
+              seedThreads: [
+                caller,
+                McpToolAccessTestkit.liveThreadShell(home, { activeRunId: RunId.make("home:run") }),
+              ],
+            }),
+          ),
+        ),
+      ),
+    );
+  },
 );
 
 it("bounds public command rejections and redacts internal dispatch causes", () => {

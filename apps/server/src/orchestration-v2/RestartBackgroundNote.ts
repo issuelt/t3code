@@ -189,6 +189,7 @@ export const reportableBackgroundWork = Effect.fn("RestartBackgroundNote.reporta
     getThreadRecords: ProjectionStoreV2Shape["getThreadRecords"],
     source: OrchestrationV2Run,
     work: ReadonlyArray<Work>,
+    cutRunIds?: ReadonlySet<RunId>,
   ) {
     const isCommand = (entry: Work) => entry.kind === "shell" || entry.kind === "monitor";
     if (!work.some(isCommand)) return work;
@@ -201,15 +202,18 @@ export const reportableBackgroundWork = Effect.fn("RestartBackgroundNote.reporta
       turnItemRunIds: [source.id, ...runIds],
     });
     const stopped = new Set(turnItems.map((item) => item.runId));
-    const finished = new Set(
-      runs
-        .filter((run) => run.status === "completed" || run.status === "waiting")
-        .map((run) => run.id),
-    );
+    const owners = new Map(runs.map((run) => [run.id, run.status]));
     return work.filter((entry) => {
       if (!isCommand(entry)) return true;
       const owner = entry.runId ?? source.id;
-      return finished.has(owner) && !stopped.has(source.id) && !stopped.has(owner);
+      if (stopped.has(source.id) || stopped.has(owner)) return false;
+      const status = owners.get(owner);
+      // Recovery reads the owner before committing its cancellation. Only the roster proves a wait.
+      return (
+        status === "completed" ||
+        status === "waiting" ||
+        (status === "running" && entry.awaited === true && cutRunIds?.has(owner) === true)
+      );
     });
   },
 );

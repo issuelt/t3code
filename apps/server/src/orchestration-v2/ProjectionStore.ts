@@ -18,6 +18,7 @@ import {
   ProjectId,
 } from "@t3tools/contracts/baseSchemas";
 import { pendingGuestMessageCount } from "@t3tools/contracts/guestShare";
+import { isHomeDeliveredMessage } from "@t3tools/contracts/home";
 import {
   isIntermediateCheckpointBaseline,
   isOrchestrationV2WorkActive,
@@ -911,6 +912,11 @@ export interface OlderSettledThreadsListing {
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
+export interface QueuedMessageSender {
+  readonly createdBy: OrchestrationV2ConversationMessage["createdBy"];
+  readonly senderThreadId: string | null;
+}
+
 export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -1367,6 +1373,9 @@ export interface ProjectionStoreV2Shape {
   readonly canStartQueuedRun: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  readonly getQueuedMessageSenders: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<QueuedMessageSender>, ProjectionStoreV2Error>;
   readonly getHeldQueuedRuns: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2Run>, ProjectionStoreV2Error>;
@@ -10210,6 +10219,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
+    // MCP reads this after every tool. Seek the queue first, then each input by primary key.
+    const getQueuedMessageSenders: ProjectionStoreV2Shape["getQueuedMessageSenders"] = (threadId) =>
+      sql<QueuedMessageSender & { readonly automatic: number }>`
+        SELECT json_extract(message.payload_json, '$.createdBy') AS createdBy,
+          coalesce(json_extract(message.payload_json, '$.senderThreadId'),
+                   json_extract(message.payload_json, '$.linkedSender.threadId')) AS senderThreadId,
+          (json_type(message.payload_json, '$.scheduledTaskId') IS NOT NULL OR
+           json_type(message.payload_json, '$.idleCompaction') IS NOT NULL) AS automatic
+        FROM orchestration_v2_projection_runs AS run
+          INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+        CROSS JOIN orchestration_v2_projection_messages AS message
+          ON message.message_id = json_extract(run.payload_json, '$.userMessageId')
+          AND +message.thread_id = run.thread_id
+        WHERE run.thread_id = ${threadId} AND run.status = 'queued'
+      `.pipe(
+        Effect.map((rows) =>
+          rows.flatMap<QueuedMessageSender>((row) => {
+            if (row.automatic) return [{ createdBy: "system", senderThreadId: null }];
+            return isHomeDeliveredMessage(threadId, row) ? [] : [row];
+          }),
+        ),
+        Effect.mapError(controlReadError(threadId)),
+      );
+
     const getHeldQueuedRuns: ProjectionStoreV2Shape["getHeldQueuedRuns"] = (threadId) =>
       sql<PayloadRow>`
         SELECT payload_json FROM orchestration_v2_projection_runs
@@ -15322,6 +15355,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRun: readOnReader(getRun),
       hasRunForDelegatedTask: readOnReader(hasRunForDelegatedTask),
       canStartQueuedRun: readOnReader(canStartQueuedRun),
+      getQueuedMessageSenders: readOnReader(getQueuedMessageSenders),
       getHeldQueuedRuns: readOnReader(getHeldQueuedRuns),
       getPendingNativeRequests: readOnReader(getPendingNativeRequests),
       hasUnpairedRunInterruptRequest: readOnReader(hasUnpairedRunInterruptRequest),
