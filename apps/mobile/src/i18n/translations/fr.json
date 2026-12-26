@@ -6113,7 +6113,6 @@
   "5b60debdda719afc": "Ne répond pas pour le moment.",
   "03620c7b7897054d": [["count", "plural", { "one": ["Expire dans ", ["count"], " jour"], "other": ["Expire dans ", ["count"], " jours"] }]],
   "b76bd86598f18228": "Joignable",
-  "c9f816d7067918ca": "Associer plusieurs machines",
   "42cf08870f863dd3": "Les agents d’ici pourront alors lancer des fils sur chaque machine choisie, leur envoyer des messages et les attendre. Chaque association apparaît sous Clients autorisés dans Partage et accès de la machine concernée, où elle peut être révoquée.",
   "45e0fd69c84703af": "Cette app ne connaît aucune autre machine. Ajoutez-les d’abord dans Environnements.",
   "4c6b2d924da2c94d": "Aucun environnement connecté pour l’instant.",

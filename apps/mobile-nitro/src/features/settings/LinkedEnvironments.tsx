@@ -154,7 +154,7 @@ export function LinkedEnvironmentsSection(props: {
       {offersBatch ? (
         <GroupedRow
           icon="link"
-          title={m(msg("Link several machines"))}
+          title={m(msg("Link several environments"))}
           chevron
           onPress={() =>
             navigation.push("LinkEnvironments", { environmentId: props.environmentId })

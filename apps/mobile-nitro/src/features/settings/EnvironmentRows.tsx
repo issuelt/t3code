@@ -466,7 +466,7 @@ export function ConnectionEnvironmentRow(props: {
           onPress={() =>
             navigation.push("AddEnvironment", {
               mode: "direct",
-              pairAgainHost: status.pairAgainHost ?? "",
+              pairAgain: { host: status.pairAgainHost ?? "", environmentId },
             })
           }
         />

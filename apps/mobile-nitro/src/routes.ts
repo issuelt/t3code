@@ -335,11 +335,15 @@ export type SettingsRoutes = {
   /** Links several of this app's other machines to `environmentId` at once. */
   LinkEnvironments: { readonly environmentId: EnvironmentId };
   /**
-   * `pairingUrl` (from a pairing link) fills in the address and code. `pairAgainHost` fills in the
-   * address of a computer that refused this device's saved login.
+   * `pairingUrl` (from a pairing link) fills in the address and code. `pairAgain` fills in the
+   * address of a computer that refused this device's saved login, and pairs only with that one.
    */
   AddEnvironment:
-    | { readonly pairingUrl?: string; readonly mode?: "direct"; readonly pairAgainHost?: string }
+    | {
+        readonly pairingUrl?: string;
+        readonly mode?: "direct";
+        readonly pairAgain?: { readonly host: string; readonly environmentId: EnvironmentId };
+      }
     | undefined;
   Notifications: undefined;
   General: undefined;

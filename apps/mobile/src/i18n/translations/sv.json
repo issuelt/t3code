@@ -5855,7 +5855,6 @@
   "5b60debdda719afc": "Svarar inte just nu.",
   "03620c7b7897054d": [["count", "plural", { "one": ["Går ut om ", ["count"], " dag"], "other": ["Går ut om ", ["count"], " dagar"] }]],
   "b76bd86598f18228": "Nåbar",
-  "c9f816d7067918ca": "Länka flera datorer",
   "42cf08870f863dd3": "Agenter här kan sedan starta, skicka meddelanden till och vänta på trådar på varje dator du väljer. Varje länk visas under Auktoriserade klienter i den datorns Delning och åtkomst, där den kan återkallas.",
   "45e0fd69c84703af": "Den här appen känner inte till några andra datorer. Lägg först till dem under Miljöer.",
   "4c6b2d924da2c94d": "Inga miljöer anslutna än.",

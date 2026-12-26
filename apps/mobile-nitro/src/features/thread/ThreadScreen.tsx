@@ -98,6 +98,7 @@ import {
   View,
   type ViewRef,
 } from "nitro-ui-renderer";
+import { readerRunInView } from "@t3tools/client-runtime/work-log/scroll-anchor";
 
 import { type MessageResolver, m as mNow, useLocale, useMessages } from "../../i18n/messages.ts";
 import { useIsFocused } from "../../lib/screenState.ts";
@@ -209,7 +210,6 @@ import {
   createRunFoldExpansionController,
   INITIAL_RUN_FOLD_EXPANSION_STATE,
   isRunFoldLoadFailed,
-  readerRunInView,
 } from "./runFoldExpansion.ts";
 import { threadStreamHaptics } from "./threadStreamHaptics.ts";
 import {

@@ -354,16 +354,20 @@ def nitro_fork_feature_checks():
     record("limited", "n1-limited", row is not None and limited is not None,
            f"row={'found' if row is not None else 'missing'}; Limited={'shown' if limited is not None else 'missing'}; texts={all_texts()[:25]}")
 
-    # A queued agent message offers Discard, and discarding cancels its run.
+    # A queued agent message folds to its sender's row, which offers Discard; discarding cancels its run.
     queued = find(re.escape(QUEUED_TITLE))
     discard = None
+    sender = None
     if queued is not None:
         tap(queued)
         wait_for(QUEUED_TEXT, 45)
         discard = wait_for(r"^Discard$", 20, exact=False)
+        # A plain user bubble never names a sender; the agent row's label is the sender's title.
+        sender = find(re.escape(THREAD_TITLE))
         time.sleep(2)
-    record("discard", "n2-discard", discard is not None,
-           f"message={'shown' if find(QUEUED_TEXT) is not None else 'missing'}; Discard={'shown' if discard is not None else 'missing'}; texts={all_texts()[:25]}")
+    record("discard", "n2-discard", discard is not None and sender is not None,
+           f"message={'shown' if find(QUEUED_TEXT) is not None else 'missing'}; agent row sender={'shown' if sender is not None else 'missing'}; "
+           f"Discard={'shown' if discard is not None else 'missing'}; texts={all_texts()[:25]}")
     gone = None
     if discard is not None:
         tap(discard)

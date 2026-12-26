@@ -6515,7 +6515,6 @@
   "5b60debdda719afc": "Nie odpowiada w tej chwili.",
   "03620c7b7897054d": [["count", "plural", { "one": ["Wygasa za ", ["count"], " dzień"], "other": ["Wygasa za ", ["count"], " dni"] }]],
   "b76bd86598f18228": "Osiągalna",
-  "c9f816d7067918ca": "Połącz kilka maszyn",
   "42cf08870f863dd3": "Agenci tutaj będą mogli wtedy uruchamiać, wysyłać wiadomości i czekać na wątki na każdej maszynie, którą wybierzesz. Każdy pojawia się w Autoryzowanych klientach w Udostępnianiu i dostępie tej maszyny, gdzie można go cofnąć.",
   "45e0fd69c84703af": "Ta aplikacja nie zna innych maszyn. Najpierw dodaj je w Środowiskach.",
   "4c6b2d924da2c94d": "Nie połączono jeszcze żadnych środowisk.",

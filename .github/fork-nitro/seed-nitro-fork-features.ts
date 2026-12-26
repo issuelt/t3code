@@ -9,6 +9,8 @@ import type * as NodeSqlite from "node:sqlite";
 export const QUEUED_THREAD_TITLE = "Polish the fixture release notes";
 export const LIMITED_THREAD_TITLE = "Retry the fixture nightly upload";
 export const LINKED_ENVIRONMENT_LABEL = "Fixture lab bench";
+/** The queued agent message's sender, whose title labels the folded agent row. */
+const SENDER_THREAD_TITLE = "Make remote coding feel local";
 
 interface SeedInput {
   readonly database: NodeSqlite.DatabaseSync;
@@ -23,8 +25,9 @@ export function seedNitroForkFeatures(input: SeedInput) {
   const now = Date.now();
   const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
   const sender = database
-    .prepare("SELECT thread_id FROM projection_threads ORDER BY updated_at DESC LIMIT 1")
-    .get() as { readonly thread_id: string } | undefined;
+    .prepare("SELECT thread_id FROM projection_threads WHERE title LIKE ? LIMIT 1")
+    .get(`${SENDER_THREAD_TITLE}%`) as { readonly thread_id: string } | undefined;
+  if (sender === undefined) throw new Error(`No seeded thread named ${SENDER_THREAD_TITLE}.`);
 
   const queuedRunId = "run:fixture-queued-agent";
   const queuedMessageId = "fixture-queued-agent";
@@ -53,7 +56,7 @@ export function seedNitroForkFeatures(input: SeedInput) {
     attribution: {
       createdBy: "agent",
       creationSource: "mcp",
-      ...(sender === undefined ? {} : { senderThreadId: sender.thread_id }),
+      senderThreadId: sender.thread_id,
     },
     text: "The release notes still name last week's build. Please update them before the nightly.",
   });

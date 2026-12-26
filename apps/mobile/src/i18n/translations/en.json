@@ -5603,7 +5603,6 @@
   "5b60debdda719afc": "Not answering right now.",
   "03620c7b7897054d": [["count", "plural", { "one": ["Expires in ", ["count"], " day"], "other": ["Expires in ", ["count"], " days"] }]],
   "b76bd86598f18228": "Reachable",
-  "c9f816d7067918ca": "Link several machines",
   "42cf08870f863dd3": "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Authorized clients in that machine's Sharing & access, where it can be revoked.",
   "45e0fd69c84703af": "This app knows no other machines. Add them under Environments first.",
   "4c6b2d924da2c94d": "No environments connected yet.",

@@ -6227,7 +6227,6 @@
   "5b60debdda719afc": "Antwortet gerade nicht.",
   "03620c7b7897054d": [["count", "plural", { "one": ["Läuft in ", ["count"], " Tag ab"], "other": ["Läuft in ", ["count"], " Tagen ab"] }]],
   "b76bd86598f18228": "Erreichbar",
-  "c9f816d7067918ca": "Mehrere Rechner verknüpfen",
   "42cf08870f863dd3": "Agenten hier können dann auf jedem ausgewählten Rechner Threads starten, ihnen Nachrichten senden und auf sie warten. Jede Verknüpfung erscheint unter „Autorisierte Clients“ in „Freigabe & Zugriff“ des jeweiligen Rechners und kann dort widerrufen werden.",
   "45e0fd69c84703af": "Diese App kennt keine anderen Rechner. Füge sie zuerst unter „Umgebungen“ hinzu.",
   "4c6b2d924da2c94d": "Noch keine Umgebungen verbunden.",
