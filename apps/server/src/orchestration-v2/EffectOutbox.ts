@@ -318,6 +318,10 @@ export interface EffectOutboxV2Shape {
   readonly hasUnsettledCheckpointCapture: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly hasUnclaimedTurnStart: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly hasPendingRestartContinuation: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
@@ -656,6 +660,25 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             Effect.mapError(
               (cause) =>
                 new EffectOutboxError({ operation: "has-unsettled-checkpoint-capture", cause }),
+            ),
+          ),
+      ),
+      hasUnclaimedTurnStart: Effect.fn("EffectOutbox.hasUnclaimedTurnStart")(
+        (threadId, runId) =>
+          sql`
+            SELECT 1 FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status = 'pending' AND effect_type = 'provider-turn.start'
+              AND attempt_count = 0
+              AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.runId') = ${runId} END
+            LIMIT 1
+          `,
+        (effect) =>
+          effect.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.map((rows) => rows.length > 0),
+            Effect.mapError(
+              (cause) => new EffectOutboxError({ operation: "has-unclaimed-turn-start", cause }),
             ),
           ),
       ),

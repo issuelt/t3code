@@ -67,7 +67,7 @@ export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRun
 const isProviderRuntimeRecoveryError = Schema.is(ProviderRuntimeRecoveryError);
 
 const MAX_RESENDS = 3;
-// Planned Desktop/service update restarts finish within a minute; older shutdown resends come from a normal quit.
+// Do not send an old prompt when the user opens the app again after a long absence.
 const MAX_USER_RESEND_AGE_MS = 5 * 60 * 1_000;
 
 export interface ProviderRuntimeRecoverySummary {
@@ -484,9 +484,8 @@ export const make = Effect.gen(function* () {
         ? unstartedRuns.filter((run) => {
             if (run.status === "preparing") return false;
             if (retryableMessageIds.has(run.userMessageId)) {
-              // Only the first send, before even a speculative start that recovery rewound.
+              // A speculative start that recovery rewound is not proof of non-delivery.
               return (
-                run.ordinal === 1 &&
                 stored.runs.length === 1 &&
                 stored.runs[0]?.status === "starting" &&
                 stored.runs[0].startedAt === null &&
@@ -525,29 +524,38 @@ export const make = Effect.gen(function* () {
         )
           continue;
         const resendCommandId = CommandId.make(`command:restart-resend:${run.id}`);
-        const earlierResends = yield* outbox.listByCommandId(resendCommandId).pipe(
-          Effect.mapError(
-            (cause) =>
-              new ProviderRuntimeRecoveryError({
-                operation: "reconcile",
-                threadId: projection.thread.id,
-                cause,
-              }),
-          ),
+        const reconcileError = Effect.mapError(
+          (cause: EffectOutbox.EffectOutboxError) =>
+            new ProviderRuntimeRecoveryError({
+              operation: "reconcile",
+              threadId: projection.thread.id,
+              cause,
+            }),
         );
-        // Shutdown leaves a recent unclaimed resend after the worker stops. Without that intent,
-        // startup is recovering a crash or a stale quit and a user prompt still needs explicit review.
-        if (
-          trigger === "startup" &&
-          retryableMessageIds.has(run.userMessageId) &&
-          !earlierResends.some(
+        const earlierResends = yield* outbox.listByCommandId(resendCommandId).pipe(reconcileError);
+        if (retryableMessageIds.has(run.userMessageId)) {
+          const nowMs = DateTime.toEpochMillis(now);
+          const plannedFirstSend = trigger === "shutdown" && run.ordinal === 1;
+          const recentIntent = earlierResends.some(
             (effect) =>
               effect.status === "pending" &&
               effect.attemptCount === 0 &&
-              DateTime.toEpochMillis(now) - Date.parse(effect.createdAt) <= MAX_USER_RESEND_AGE_MS,
-          )
-        )
-          continue;
+              nowMs - Date.parse(effect.createdAt) <= MAX_USER_RESEND_AGE_MS,
+          );
+          // Without shutdown intent, only a recent, never-claimed start proves non-delivery.
+          // claimNext increments attempt_count before the worker can touch the provider.
+          if (!plannedFirstSend && !recentIntent) {
+            if (
+              earlierResends.length > 0 ||
+              nowMs - DateTime.toEpochMillis(run.requestedAt) > MAX_USER_RESEND_AGE_MS
+            )
+              continue;
+            const unclaimed = yield* outbox
+              .hasUnclaimedTurnStart(projection.thread.id, run.id)
+              .pipe(reconcileError);
+            if (!unclaimed) continue;
+          }
+        }
         // A prompt whose start keeps crashing the server would otherwise be sent forever.
         if (earlierResends.filter((effect) => effect.attemptCount > 0).length >= MAX_RESENDS) {
           yield* Effect.logWarning("Not resending a prompt that restarts cut too many times", {
