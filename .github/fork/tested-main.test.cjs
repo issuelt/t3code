@@ -34,8 +34,9 @@ const suite = () => [
     "Upload client wire benchmark result",
   ]),
   job("Test Mobile", ["Test"]),
+  job("Test Packages", ["Test"]),
   ...[1, 2, 3, 4].map((n) => job(`Test Web ${n}`, ["Test", "Require a passing Web report"])),
-  ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) =>
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) =>
     job(`Test Server ${n}`, [
       "Test",
       "Detect transfer measurements",
@@ -148,12 +149,13 @@ test("main tests again after a squash or a direct push", async () => {
 });
 
 test("the full suite reruns when any of its jobs is missing, failed or skipped", async () => {
-  assert.equal(await reuse("full", { runs: full(suite().slice(1)) }), false);
-  for (const conclusion of ["failure", "cancelled", "skipped"]) {
-    const jobs = suite().map((item) =>
-      item.name === "Test Mobile" ? { ...item, conclusion } : item,
-    );
-    assert.equal(await reuse("full", { runs: full(jobs) }), false, conclusion);
+  for (const name of ["Select", "Test Mobile", "Test Packages", "Test Server 9"]) {
+    const missing = suite().filter((item) => item.name !== name);
+    assert.equal(await reuse("full", { runs: full(missing) }), false, name);
+    for (const conclusion of ["failure", "cancelled", "skipped"]) {
+      const jobs = suite().map((item) => (item.name === name ? { ...item, conclusion } : item));
+      assert.equal(await reuse("full", { runs: full(jobs) }), false, `${name}: ${conclusion}`);
+    }
   }
 });
 

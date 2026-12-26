@@ -67,7 +67,7 @@ async function evidence(github, repo, run, file, sha, event, partial = false) {
 }
 
 function requireSuite(jobs, revision) {
-  assert.equal(jobs.length, 17, "Unexpected suite inventory");
+  assert.equal(jobs.length, 19, "Unexpected suite inventory");
   requireJob(jobs, "Select", [`Select suite ${revision}`]);
   requireJob(jobs, "Test", [
     "Test preview artifact validation",
@@ -76,11 +76,12 @@ function requireSuite(jobs, revision) {
     "Upload client wire benchmark result",
   ]);
   requireJob(jobs, "Test Mobile", ["Test"]);
+  requireJob(jobs, "Test Packages", ["Test"]);
   for (let shard = 1; shard <= 4; shard++) {
     requireJob(jobs, `Test Web ${shard}`, ["Test", "Require a passing Web report"]);
   }
   const servers = [];
-  for (let shard = 1; shard <= 8; shard++) {
+  for (let shard = 1; shard <= 9; shard++) {
     const steps = ["Test", "Detect transfer measurements"];
     servers.push(requireJob(jobs, `Test Server ${shard}`, steps));
   }
