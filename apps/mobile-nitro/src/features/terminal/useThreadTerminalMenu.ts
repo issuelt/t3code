@@ -49,6 +49,8 @@ export function useThreadTerminalMenu(input: {
   readonly threadRef: ScopedThreadRef;
   readonly navigation: StackNavigationProp<DetailRoutes>;
   readonly onOpenTerminal?: (terminalId?: string) => void;
+  /** Home's folder is not a project to run scripts in. */
+  readonly hideProjectScripts?: boolean;
 }): ReadonlyArray<MenuItem> {
   const { threadRef, navigation } = input;
   const { environmentId, threadId } = threadRef;
@@ -114,7 +116,10 @@ export function useThreadTerminalMenu(input: {
     open(terminalId);
   };
 
-  const scripts = settings === undefined ? [] : resolveProjectScripts(settings, project);
+  const scripts =
+    settings === undefined || input.hideProjectScripts === true
+      ? []
+      : resolveProjectScripts(settings, project);
   return [
     ...menuSessions.map((session) => ({
       id: `terminal-session:${session.terminalId}`,

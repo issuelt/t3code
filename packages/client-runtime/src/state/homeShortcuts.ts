@@ -1,21 +1,28 @@
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentConnectionSummary } from "@t3tools/client-runtime/state/presentation";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Atom from "effect/reactivity/Atom";
+
+import type { EnvironmentConnectionSummary } from "./presentation.ts";
 
 export type HomeShortcutEnvironment = Pick<
   EnvironmentConnectionSummary,
   "environmentId" | "environmentLabel" | "isEnabled" | "connectionState"
 >;
 
-export function createHomeShortcutsAtom(input: {
+interface HomeShortcutThread {
+  readonly environmentId: EnvironmentId;
+  readonly id: string;
+  readonly archivedAt: string | null;
+}
+
+/** One row per enabled machine whose Home is on, labelled with the machine when there are several. */
+export function createHomeShortcutsAtom<Thread extends HomeShortcutThread>(input: {
   readonly environmentsAtom: Atom.Atom<readonly HomeShortcutEnvironment[]>;
   readonly settingsValueAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<Pick<ServerSettings, "home"> | null>;
-  readonly threadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>;
+  readonly threadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<Thread | null>;
 }) {
   return Atom.make((get) => {
     const homes = get(input.environmentsAtom).flatMap((environment) => {
@@ -35,15 +42,17 @@ export function createHomeShortcutsAtom(input: {
       connectionState: environment.connectionState,
       thread,
     }));
-  }).pipe(Atom.withLabel("mobile:home-shortcuts"));
+  }).pipe(Atom.withLabel("client-runtime:home-shortcuts"));
 }
 
 /**
  * The thread list leaves each environment's current Home thread to the Home
  * shortcuts. Older Home threads stay in history, as on web.
  */
-export function createListThreadShellsAtom(input: {
-  readonly threadsAtom: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
+export function createListThreadShellsAtom<
+  Thread extends { readonly environmentId: EnvironmentId; readonly id: string },
+>(input: {
+  readonly threadsAtom: Atom.Atom<ReadonlyArray<Thread>>;
   readonly settingsValueAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<Pick<ServerSettings, "home"> | null>;
@@ -63,5 +72,5 @@ export function createListThreadShellsAtom(input: {
     const listed = threads.filter((thread) => homeThreadIdOf(thread.environmentId) !== thread.id);
     // Keep the source array when nothing is hidden, so its identity checks still hold.
     return listed.length === threads.length ? threads : listed;
-  }).pipe(Atom.withLabel("mobile:list-thread-shells"));
+  }).pipe(Atom.withLabel("client-runtime:list-thread-shells"));
 }

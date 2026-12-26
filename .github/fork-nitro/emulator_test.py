@@ -1,9 +1,11 @@
-"""Drives the Nitro APK on an Android emulator through the seven usability checks and the fork feature checks.
+"""Drives the Nitro APK on an Android emulator through twenty checks: eleven for basic use, five for Home and four for the fork features ported to Nitro.
 
 Uses only adb, uiautomator dumps and screencap. Every step saves a screenshot, the view
 hierarchy and a line in results.json; a person still has to look at the screenshots.
+Steps 8 to 11 pair the normal fork app, leave a draft, install Nitro over it under the same
+package id and check that Nitro keeps the computer, its login and the draft.
 
-Usage: emulator_test.py <nitro.apk> <fork.apk|-> <out-dir> <pairing-url>
+Usage: emulator_test.py <nitro.apk> <fork.apk|-> <out-dir> <pairing-url> [<upgrade.apk> <server-base-dir>]
 """
 
 import json
@@ -18,12 +20,16 @@ import xml.etree.ElementTree as ET
 
 NITRO = "com.t3tools.nitrotrial"
 FORK = "com.t3tools.t3code.preview"
+# The package id changes with -PnitroApplicationId; the classes keep the Gradle namespace.
+NITRO_ACTIVITY = "com.t3tools.nitrotrial.MainActivity"
+DRAFT = "Upgrade draft 4711 kept"
 THREAD_TITLE = "Make remote coding feel local"
 THREAD_BODY = re.compile(r"612 tests passed|remote-first command center|Moonbase", re.I)
 PROMPT = "Respond with exactly: first fixture turn complete"
 REPLY = "first fixture turn complete"
 
 nitro_apk, fork_apk, out, pairing_url = sys.argv[1:5]
+upgrade_apk, server_base = (sys.argv[5:7] + ["-", "-"])[:2]
 os.makedirs(out, exist_ok=True)
 results = []
 
@@ -59,9 +65,11 @@ def labels(node):
     return f"{node.get('text', '')} {node.get('content-desc', '')}".strip()
 
 
-def find(pattern, root=None, exact=False):
+def find(pattern, root=None, exact=False, package=None):
     root = root if root is not None else dump()
     for node in root.iter("node"):
+        if package is not None and node.get("package") != package:
+            continue
         for value in (node.get("text", ""), node.get("content-desc", "")):
             if not value:
                 continue
@@ -70,10 +78,10 @@ def find(pattern, root=None, exact=False):
     return None
 
 
-def wait_for(pattern, seconds=60, exact=False):
+def wait_for(pattern, seconds=60, exact=False, package=None):
     deadline = time.time() + seconds
     while time.time() < deadline:
-        node = find(pattern, exact=exact)
+        node = find(pattern, exact=exact, package=package)
         if node is not None:
             return node
         time.sleep(2)
@@ -98,8 +106,18 @@ def record(step, name, passed, detail):
         json.dump(results, handle, indent=2)
 
 
-def launch():
-    adb("shell", "am", "start", "-W", "-n", f"{NITRO}/.MainActivity")
+def launch(package=NITRO):
+    adb("shell", "am", "start", "-W", "-n", f"{package}/{NITRO_ACTIVITY}")
+
+
+def editors(root=None, package=None):
+    root = root if root is not None else dump()
+    return [n for n in root.iter("node") if "EditText" in n.get("class", "")
+            and (package is None or n.get("package") == package)]
+
+
+def type_text(value):
+    adb("shell", "input", "text", value.replace(" ", "%s"))
 
 
 def all_texts():
@@ -222,6 +240,89 @@ pair_form = next((n for n in (find("Add environment", exact=True), find("Pairing
 record(6, "06-relaunch", again is not None and pair_form is None,
        f"thread row after relaunch={'found' if again is not None else 'missing'}; pairing form={'shown' if pair_form is not None else 'absent'}")
 
+# Fork features on Nitro, against seed.ts's made-up Home thread. Each check screenshots its screen.
+HOME_AGENT = "Tune the handoff haptics"
+HOME_LINKED = "Lab bench nightly"
+
+
+def back_to_threads():
+    for _ in range(4):
+        if find(r"^Home$", exact=False) is not None and find(THREAD_TITLE) is not None:
+            return
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        time.sleep(2)
+
+
+def fork_feature_checks():
+    back_to_threads()
+    # Home row above the list; the Home thread itself is not also a list row.
+    root = dump()
+    homes = [n for n in root.iter("node")
+             if "Home" in (n.get("text", "").strip(), n.get("content-desc", "").strip())]
+    record("home-row", "f1-home-row", len(homes) >= 1 and find(THREAD_TITLE, root) is not None,
+           f"Home rows={len(homes)}; texts={all_texts()[:20]}")
+
+    # The Home thread: folded agent rows with their senders, a folded watch report, no silent row.
+    opened = None
+    if homes:
+        tap(homes[0])
+        opened = wait_for(HOME_AGENT, 45, exact=True)
+        time.sleep(3)
+    root = dump()
+    folded = find(r"Completed · " + HOME_AGENT, root)
+    silent = find(r"<!--|quiet", root)
+    record("home-thread", "f2-home-thread",
+           opened is not None and find(HOME_LINKED, root) is not None and folded is not None and silent is None,
+           f"agent sender={'shown' if opened is not None else 'missing'}; linked sender={'shown' if find(HOME_LINKED, root) is not None else 'missing'}; "
+           f"watch line={'shown' if folded is not None else 'missing'}; silent answer={'shown' if silent is not None else 'hidden'}; texts={all_texts()[:25]}")
+
+    # Expanding the agent row shows its message and Open thread.
+    agent = find(HOME_AGENT, exact=True)
+    expanded = None
+    if agent is not None:
+        tap(agent)
+        expanded = wait_for(r"^Open thread$", 15)
+        time.sleep(2)
+    record("agent-expanded", "f3-agent-expanded", expanded is not None,
+           f"Open thread={'shown' if expanded is not None else 'missing'}; texts={all_texts()[:25]}")
+
+    # Expanding the watch report names its event count.
+    report = find(r"Completed · " + HOME_AGENT)
+    heading = None
+    if report is not None:
+        tap(report)
+        heading = wait_for(r"Watch report · 2 events", 15)
+        time.sleep(2)
+    record("watch-expanded", "f4-watch-expanded", heading is not None,
+           f"heading={'shown' if heading is not None else 'missing'}; texts={all_texts()[:25]}")
+
+    # Home's header: Start fresh in its menu and no Git button.
+    git_button = find("Git", exact=True)
+    overflow = find(r"^More options$|^More$")
+    start_fresh = None
+    if overflow is not None:
+        tap(overflow)
+        start_fresh = wait_for(r"^Start fresh$", 10)
+        time.sleep(1)
+    # As apps/mobile's Home header: Start fresh and the activity menu, but no thread moves.
+    side_chats = find(r"^Side chats$")
+    thread_actions = find(r"^Move to project|^Continue on another machine$")
+    record("home-menu", "f5-home-menu",
+           start_fresh is not None and side_chats is not None and git_button is None and thread_actions is None,
+           f"Start fresh={'shown' if start_fresh is not None else 'missing'}; Side chats={'shown' if side_chats is not None else 'missing'}; "
+           f"Git button={'shown' if git_button is not None else 'absent'}; "
+           f"thread actions={'shown' if thread_actions is not None else 'absent'}; texts={all_texts()[:25]}")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    time.sleep(1)
+    back_to_threads()
+
+
+try:
+    fork_feature_checks()
+except Exception as error:  # A broken check must not hide the steps after it.
+    results.append({"step": "fork-features", "passed": False, "detail": repr(error)})
+
+
 # Fork features ported to Nitro, against seed-nitro-fork-features.ts. Each check saves its screen.
 QUEUED_TITLE = "Polish the fixture release notes"
 QUEUED_TEXT = "The release notes still name"
@@ -316,6 +417,150 @@ if fork_apk != "-":
            f"packages={packages.split()}; fork alive={fork_alive}; nitro alive={alive(NITRO)}")
 else:
     results.append({"step": 7, "passed": False, "detail": "no fork APK"})
+
+
+# 8 to 11 replace the normal fork app with Nitro in place, the way a phone updates.
+def tap_action(label, package):
+    """Taps the header button, not the screen title that carries the same words."""
+    root = dump()
+    nodes = [n for n in root.iter("node") if n.get("package") == package
+             and label in (n.get("text", "").strip(), n.get("content-desc", "").strip())]
+    nodes.sort(key=lambda n: (n.get("content-desc", "").strip() != label, n.get("clickable") != "true"))
+    if nodes:
+        tap(nodes[0])
+    return bool(nodes)
+
+
+def dismiss_permission_prompts():
+    for _ in range(3):
+        deny = find(r"^Don.t allow$")
+        if deny is None:
+            return
+        tap(deny)
+        time.sleep(2)
+
+
+def import_log():
+    lines = adb("logcat", "-d", "-s", "ForkLegacyImport:*", check=False).splitlines()
+    return [line for line in lines if "ForkLegacyImport" in line][-5:]
+
+
+def upgrade_checks():
+    fork_host = pairing_url.split("#", 1)[0].rstrip("/").removeprefix("http://")
+    minted = subprocess.run(
+        ["bash", ".github/fork-nitro/server.sh", "pair", server_base, fork_host.rsplit(":", 1)[1]],
+        capture_output=True, text=True, timeout=120, check=True,
+    ).stdout.strip().splitlines()[-1]
+    fork_code = minted.split("#token=", 1)[1]
+
+    # 8. The normal fork app pairs like a first-time user and leaves a draft in the seeded thread.
+    adb("shell", "am", "force-stop", FORK)
+    adb("shell", "monkey", "-p", FORK, "-c", "android.intent.category.LAUNCHER", "1")
+    clear_system_dialogs()
+    # A first launch shows the welcome screen; an updated install shows "No environments
+    # connected" with an Add environment button. Both lead to the address and code form.
+    # Every lookup names the old app's package, so Nitro behind it is never touched.
+    fields = []
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        dismiss_permission_prompts()
+        root = dump()
+        fields = editors(root, FORK)
+        if len(fields) >= 2:
+            break
+        step = (find(r"^Connect locally instead$", root, package=FORK)
+                or find(r"^Add environment$", root, package=FORK))
+        if step is not None:
+            tap(step)
+        time.sleep(3)
+    for field, value in zip(fields, (fork_host, fork_code)):
+        tap(field)
+        time.sleep(1)
+        adb("shell", "input", "text", value)
+        time.sleep(1)
+    shot("08a-fork-form")
+    dump("08a-fork-form")
+    title = None
+    for _ in range(4):
+        if len(fields) < 2 or not tap_action("Add environment", FORK):
+            break
+        # The form closes once pairing finishes; then the header button is gone.
+        time.sleep(10)
+        if find(r"^Add environment$", package=FORK) is None:
+            break
+    if len(fields) >= 2:
+        title = wait_for(THREAD_TITLE, 15, package=FORK)
+    # The old app can stay off the thread list after pairing; Back returns to it. Press it only
+    # while the old app has focus, so it never lands in Nitro.
+    for _ in range(4):
+        if title is not None or len(fields) < 2:
+            break
+        if FORK in adb("shell", "dumpsys", "window", "displays", check=False).split("mCurrentFocus", 1)[-1][:200]:
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        else:
+            adb("shell", "monkey", "-p", FORK, "-c", "android.intent.category.LAUNCHER", "1")
+        title = wait_for(THREAD_TITLE, 20, package=FORK)
+    body = typed = None
+    if title is not None:
+        tap(title)
+        body = wait_for(THREAD_BODY.pattern, 45, package=FORK)
+        field = next(iter(editors(package=FORK)), None)
+        if field is not None:
+            tap(field)
+            time.sleep(1)
+            type_text(DRAFT)
+            time.sleep(2)
+            typed = find(DRAFT, package=FORK)
+    shot("08b-fork-draft")
+    dump("08b-fork-draft")
+    # The old app saves drafts 200 ms after the last edit; hide the keyboard and give it time.
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    time.sleep(4)
+    record(8, "08-fork-paired", title is not None and body is not None and typed is not None,
+           f"fields={len(fields)}; thread={'found' if title is not None else 'missing'}; "
+           f"messages={'found' if body is not None else 'missing'}; draft typed={typed is not None}")
+    adb("shell", "am", "force-stop", FORK)
+
+    # 9. Nitro installs over it with the same package id and signature and lists the computer
+    # without pairing again.
+    before = adb("shell", "dumpsys", "package", FORK, check=False)
+    proc = subprocess.run(["adb", "install", "-r", upgrade_apk], capture_output=True, text=True, timeout=300)
+    after = adb("shell", "dumpsys", "package", FORK, check=False)
+    version = lambda text: re.findall(r"versionCode=\d+|versionName=\S+", text)[:2]
+    launch(FORK)
+    clear_system_dialogs()
+    listed = wait_for(THREAD_TITLE, 90, package=FORK)
+    dismiss_permission_prompts()
+    listed = listed or wait_for(THREAD_TITLE, 15, package=FORK)
+    pair_form = next((n for n in (find("Connect locally instead", exact=True, package=FORK), find("Pairing code", exact=True, package=FORK),
+                                  find("Add environment", exact=True, package=FORK)) if n is not None), None)
+    record(9, "09-upgraded", proc.returncode == 0 and listed is not None and pair_form is None,
+           f"install={proc.returncode} {(proc.stdout + proc.stderr).strip()[-200:]}; before={version(before)}; "
+           f"after={version(after)}; thread row={'found' if listed is not None else 'missing'}; "
+           f"pairing form={'shown' if pair_form is not None else 'absent'}; import log={import_log()}; "
+           f"texts={all_texts()[:20]}")
+
+    # 10. The thread opens with its messages, so the imported login reaches the server.
+    opened = None
+    if listed is not None:
+        tap(listed)
+        opened = wait_for(THREAD_BODY.pattern, 45, package=FORK)
+        time.sleep(3)
+    record(10, "10-upgraded-thread", opened is not None, f"message text={'found' if opened is not None else 'missing'}")
+
+    # 11. The draft left in the old app is in Nitro's composer.
+    kept = find(DRAFT, package=FORK) if opened is not None else None
+    record(11, "11-upgraded-draft", kept is not None,
+           f"draft={'kept' if kept is not None else 'missing'}; editors={[labels(n) for n in editors(package=FORK)]}")
+
+
+if fork_apk != "-" and upgrade_apk != "-":
+    try:
+        upgrade_checks()
+    except Exception as error:  # noqa: BLE001 - every failure must still reach results.json.
+        results.append({"step": 8, "passed": False, "detail": f"upgrade checks stopped: {error!r}"})
+else:
+    results.append({"step": 8, "passed": False, "detail": "no fork APK or upgrade APK"})
 
 with open(os.path.join(out, "results.json"), "w") as handle:
     json.dump(results, handle, indent=2)

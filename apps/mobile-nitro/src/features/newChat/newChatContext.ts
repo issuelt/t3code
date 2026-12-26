@@ -21,8 +21,8 @@ import { newChatFallbackProject } from "../../state/newThreadProject.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
-import { workspaceConnections } from "../../state/threadList.ts";
-import { environmentProjects, environmentThreadShells } from "../../state/threads.ts";
+import { newThreadProjectsAtom, workspaceConnections } from "../../state/threadList.ts";
+import { environmentThreadShells } from "../../state/threads.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
 
 const NO_RESULT = Atom.make(AsyncResult.initial<never>()).pipe(
@@ -91,7 +91,7 @@ export function useNewChatContext(draft: NewChatDraft) {
   const projectGroupingMode = useAtomValue(preferencesAtom, (p) => p.projectGroupingMode);
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const targets = useAtomValue(newChatTargetsAtom);
-  const allProjects = useAtomValue(environmentProjects.projectsAtom);
+  const allProjects = useAtomValue(newThreadProjectsAtom);
   const targetById = new Map(targets.map((entry) => [entry.environmentId, entry]));
   const defaultTargets = [...catalog.entries.keys()].flatMap((id) => {
     const entry = targetById.get(id);

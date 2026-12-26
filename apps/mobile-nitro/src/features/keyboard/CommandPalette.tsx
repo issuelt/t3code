@@ -72,7 +72,7 @@ import { readNewThreadProject } from "../../state/newThreadProject.ts";
 import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
-import { useThreadSearch } from "../../state/threadList.ts";
+import { newThreadProjectsAtom, useThreadSearch } from "../../state/threadList.ts";
 import {
   environmentProjects,
   environmentThreadShells,
@@ -309,6 +309,7 @@ function OpenCommandPaletteContent() {
   // The items and results derive from this; a new array would filter them again on every key press.
   const presentations = useMemo(() => [...presentationById.values()], [presentationById]);
   const projects = useAtomValue(environmentProjects.projectsAtom);
+  const newThreadProjects = useAtomValue(newThreadProjectsAtom);
   const threads = useAtomValue(paletteThreadShellsAtom);
   const draft = useAtomValue(newChatDraftAtom);
   const boringSidebarEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.boringSidebarEnabled);
@@ -608,7 +609,10 @@ function OpenCommandPaletteContent() {
       }
     }
 
-    const projectItems: CommandPaletteItem[] = sortProjectsByGroupOrder(projects, projectOrder)
+    const projectItems: CommandPaletteItem[] = sortProjectsByGroupOrder(
+      newThreadProjects,
+      projectOrder,
+    )
       .filter((project) => project.archivedAt == null)
       .map((project) => {
         const pathTerm = projectSearchPathTerm(project.workspaceRoot);
@@ -678,6 +682,7 @@ function OpenCommandPaletteContent() {
     presentations.length,
     projectOrder,
     projects,
+    newThreadProjects,
     threads,
     triageEnvironmentId,
   ]);

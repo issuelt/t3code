@@ -1,3 +1,4 @@
+import { createListThreadShellsAtom } from "@t3tools/client-runtime/state/home-shortcuts";
 import {
   type ActiveTurnComposerAction,
   resolveComposerDispatchMode,
@@ -233,7 +234,7 @@ export function useSidebarRowThreadKey(openThreadKey: string | null): string | n
 }
 
 /** The threads that lists arrange; see `steadyShellsHoldingAtom`. Search reads the live rows. */
-export const steadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtoms({
+const steadyNavigationShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   snapshotAtom: steadyShells.snapshotAtom,
@@ -241,7 +242,16 @@ export const steadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtom
   threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
-}).navigationThreadShellsAtom;
+});
+export const steadyNavigationThreadShellsAtom = createListThreadShellsAtom({
+  threadsAtom: steadyNavigationShells.navigationThreadShellsAtom,
+  settingsValueAtom: serverEnvironment.settingsValueAtom,
+});
+/** Search lists read the live rows, so a match that arrives while searching shows. */
+export const searchThreadShellsAtom = createListThreadShellsAtom({
+  threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
+  settingsValueAtom: serverEnvironment.settingsValueAtom,
+});
 
 export const environmentProjects = createEnvironmentProjectAtoms({
   serverConfigValueAtom: serverEnvironment.configValueAtom,

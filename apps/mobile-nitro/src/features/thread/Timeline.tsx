@@ -19,8 +19,13 @@ import {
   resolveUserMessageDelivery,
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
+  watchReportHeading,
+  watchReportMarkdown,
+  watchReportSummaryLines,
   withoutVoiceReferences,
 } from "@t3tools/client-runtime/user-message";
+import { agentMessageSender } from "@t3tools/client-runtime/agent-message-sender";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   isJsonToolText,
   threadReadTarget,
@@ -55,6 +60,7 @@ import type { ReviewCommentContextRecord } from "@t3tools/contracts/composerCont
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import { isAgentDeliveredMessage } from "@t3tools/contracts/home";
 import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
 import {
   assistantCitationLabel,
@@ -335,6 +341,12 @@ const AUTOMATION_HEADER_LAYOUT = {
   paddingTop: 8,
   paddingBottom: 8,
 } as const;
+const AGENT_HEADER_MULTILINE_LAYOUT = {
+  ...AUTOMATION_HEADER_LAYOUT,
+  alignItems: "flex-start",
+} as const;
+// The sender's name keeps room for the summary beside it.
+const AGENT_LABEL_LAYOUT = { flexShrink: 0, maxWidth: "50%" } as const;
 const AUTOMATION_BODY_LAYOUT = {
   gap: 8,
   paddingLeft: 14,
@@ -490,6 +502,24 @@ export const CopyButton = memo(function CopyButton(props: {
 
 export function automationRowId(messageId: string): string {
   return `automation:${messageId}`;
+}
+
+export function agentRowId(messageId: string): string {
+  return `agent:${messageId}`;
+}
+
+/** A message another thread or agent sent in, which folds to one line so the user's own stand out. */
+export function isAgentMessage(
+  message: Extract<ThreadFeedEntry, { type: "message" }>["message"],
+  threadId: string,
+): boolean {
+  if (message.role !== "user" || isThreadMoveMessage(message)) return false;
+  const { attribution } = resolveUserMessagePresentation(message);
+  return (
+    attribution !== "automation" &&
+    attribution !== "guest" &&
+    isAgentDeliveredMessage(threadId, message)
+  );
 }
 
 export function isAutomationMessage(
@@ -818,6 +848,185 @@ function DiscardAgentMessage(props: { readonly runId: RunId }) {
   );
 }
 
+/** Two watch events can read the same, such as two threads sharing a title. */
+function summaryLineKeys(lines: ReadonlyArray<string>) {
+  const seen = new Map<string, number>();
+  return lines.map((line) => {
+    const repeat = seen.get(line) ?? 0;
+    seen.set(line, repeat + 1);
+    return { key: `${line}\n${repeat}`, line };
+  });
+}
+
+const NO_SHELL = Atom.make<EnvironmentThreadShell | null>(null);
+const selectShellTitle = (shell: { readonly title: string } | null) =>
+  shell === null ? null : shell.title.trim() || null;
+
+/**
+ * A message from another thread or agent: the sender's name and the first line, or one line per
+ * event of a watch report. Expanding shows the message and a way to its sender's thread.
+ */
+const AgentMessage = memo(function AgentMessage(props: {
+  readonly entry: Extract<ThreadFeedEntry, { type: "message" }>;
+  readonly expanded: boolean;
+  readonly continuesSteer: boolean;
+}) {
+  const theme = useTheme();
+  const styles = getTimelineThemeStyles(theme);
+  const m = useMessages();
+  const { threadRef, toggleRow } = useActions();
+  const openLink = useThreadLinkPress(threadRef);
+  const { message } = props.entry;
+  const mediaWidth = Math.max(0, useTimelineEmbedWidth() - 40);
+  const bubbleViews = useState(() => new Map<string, NativeView>())[0];
+  const sender = agentMessageSender(message, threadRef.environmentId);
+  const senderRef =
+    sender === null ? null : { environmentId: sender.environmentId, threadId: sender.threadId };
+  const localTitle = useAtomValue(
+    senderRef === null ? NO_SHELL : environmentThreadShells.quietThreadShellAtom(senderRef),
+    selectShellTitle,
+  );
+  // A result returned from another machine names a thread this environment doesn't have.
+  const remoteTitle = useAtomValue(
+    sender === null || localTitle !== null
+      ? NO_SHELL
+      : environmentThreadShells.quietThreadShellByIdAtom(sender.threadId),
+    selectShellTitle,
+  );
+  const presentation = resolveUserMessagePresentation(message);
+  const reportLines = watchReportSummaryLines(message.id, presentation.text);
+  const label =
+    localTitle ??
+    remoteTitle ??
+    (message.linkedSender?.title.trim() ||
+      (reportLines === null
+        ? m(msg("Agent"))
+        : props.expanded
+          ? watchReportHeading(reportLines.length, m)
+          : m(msg("Watch report"))));
+  const source = watchReportMarkdown(message.id, presentation.text) ?? presentation.text;
+  const body = splitUserMessageFileQuotes(withSecretNames(source), message.context?.records);
+  const citations = collectAssistantCitations(body.text);
+  const withoutRefs = replaceComposerContextReferences(
+    body.text,
+    (reference) => reference.label || reference.kind,
+  );
+  const copied = citations.length > 0 ? assistantCitationsToPlainText(withoutRefs) : withoutRefs;
+  const shown = citations.length > 0 ? withoutAssistantCitations(withoutRefs) : withoutRefs;
+  const text = shown.trim();
+  const markdown = text.length > 0 ? userMessageMarkdown(body.text, shown) : null;
+  const attachments = message.attachments ?? [];
+  const inlineAttachmentIds = inlineReferencedAttachmentIds(message);
+  const summaryLines = reportLines ?? [
+    (text.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "").trim().normalize("NFC"),
+  ];
+  const hasBody =
+    text.length > 0 || attachments.length > 0 || citations.length > 0 || body.quotes.length > 0;
+  const rowId = agentRowId(message.id);
+  const multiline = !props.expanded && summaryLines.length > 1;
+
+  return (
+    <View>
+      <View layout={USER_OUTER_LAYOUT}>
+        <View
+          layout={
+            props.expanded ? AUTOMATION_BUBBLE_EXPANDED_LAYOUT : AUTOMATION_BUBBLE_COLLAPSED_LAYOUT
+          }
+          style={styles.userBubble}
+        >
+          <Pressable
+            onPress={() => toggleRow(rowId)}
+            layout={multiline ? AGENT_HEADER_MULTILINE_LAYOUT : AUTOMATION_HEADER_LAYOUT}
+          >
+            <Icon
+              name="bubble.left.and.bubble.right"
+              size={14}
+              color={theme.userBubbleForegroundMuted}
+            />
+            <Text
+              fontSize={14}
+              fontWeight="medium"
+              color={theme.userBubbleForegroundMuted}
+              numberOfLines={1}
+              iosRenderer="label"
+              layout={AGENT_LABEL_LAYOUT}
+            >
+              {label}
+            </Text>
+            {props.expanded ? (
+              <View layout={FLEX_ONE} />
+            ) : multiline ? (
+              <View layout={FLEX_SHRINK_MIN_ZERO}>
+                {summaryLineKeys(summaryLines).map(({ key, line }) => (
+                  <Text
+                    key={key}
+                    fontSize={14}
+                    color={theme.userBubbleForeground}
+                    numberOfLines={1}
+                    iosRenderer="label"
+                  >
+                    {line}
+                  </Text>
+                ))}
+              </View>
+            ) : summaryLines[0] ? (
+              <Text
+                fontSize={14}
+                color={theme.userBubbleForeground}
+                numberOfLines={1}
+                iosRenderer="label"
+                layout={FLEX_SHRINK_MIN_ZERO}
+              >
+                {summaryLines[0]}
+              </Text>
+            ) : null}
+            <Chevron expanded={props.expanded} collapsed="down" size={11} />
+          </Pressable>
+          {props.expanded && hasBody ? (
+            <View layout={AUTOMATION_BODY_LAYOUT}>
+              <UserMessageBubbleContent
+                threadRef={threadRef}
+                citations={citations}
+                bubbleAttachments={attachments}
+                inlineAttachmentIds={inlineAttachmentIds}
+                bubbleViews={bubbleViews}
+                mediaWidth={mediaWidth}
+                markdown={markdown}
+                text={text}
+                shown={shown}
+                quotes={body.quotes}
+                reply={message.projectedItem}
+              />
+            </View>
+          ) : null}
+        </View>
+        <DeliveryBadge message={message} continuesSteer={props.continuesSteer} note />
+        {message.inputIntent === "queued_turn" && message.runId ? (
+          <DiscardAgentMessage runId={message.runId} />
+        ) : null}
+        {props.expanded ? (
+          <View layout={AUTOMATION_META_LAYOUT}>
+            {senderRef !== null ? (
+              <Pressable
+                onPress={() => openLink(hostedThreadLink(senderRef))}
+                layout={AUTOMATION_LINK_LAYOUT}
+              >
+                <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
+                  {m(msg("Open thread"))}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
+              {formatMessageTime(message.createdAt)}
+            </Text>
+            {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+});
+
 const UserMessage = memo(function UserMessage(props: {
   readonly entry: Extract<TimelineRow["entry"], { type: "message" }>;
   readonly continuesSteer: boolean;
@@ -990,9 +1199,6 @@ const UserMessage = memo(function UserMessage(props: {
           />
         ) : null}
         <View layout={USER_META_LAYOUT}>
-          {message.inputIntent === "queued_turn" && message.runId ? (
-            <DiscardAgentMessage runId={message.runId} />
-          ) : null}
           <DeliveryBadge message={message} continuesSteer={props.continuesSteer} />
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
             {formatMessageTime(message.createdAt)}
@@ -2169,10 +2375,20 @@ export const TimelineEntry = memo(function TimelineEntry(props: { readonly row: 
 
 function TimelineEntryContent(props: { readonly row: TimelineRow }) {
   const { entry } = props.row;
+  const { threadRef } = useActions();
   switch (entry.type) {
     case "message":
       if (entry.message.role !== "user") {
         return <AssistantMessage entry={entry} showMeta={props.row.showAssistantMeta} />;
+      }
+      if (isAgentMessage(entry.message, threadRef.threadId)) {
+        return (
+          <AgentMessage
+            entry={entry}
+            expanded={props.row.expandedRowIds.includes(agentRowId(entry.message.id))}
+            continuesSteer={props.row.continuesSteer === true}
+          />
+        );
       }
       if (isAutomationMessage(entry.message)) {
         return (

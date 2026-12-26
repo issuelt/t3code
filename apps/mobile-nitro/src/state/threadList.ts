@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { deadlineStore, minuteTick } from "@t3tools/client-runtime/clock";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
+import { createHomeShortcutsAtom } from "@t3tools/client-runtime/state/home-shortcuts";
+import { withoutHomeProjects } from "@t3tools/client-runtime/state/projects";
 import { createOrchestrationEnvironmentAtoms } from "@t3tools/client-runtime/state/orchestration";
 import { createEnvironmentSummaryAtoms } from "@t3tools/client-runtime/state/presentation";
 import {
@@ -37,7 +39,12 @@ import { useSyncExternalStoreWhileVisible } from "../lib/useAtomValueWhileVisibl
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { environmentSession, serverEnvironment, sessionHasScope } from "./server.ts";
-import { olderSettledThreads, threadFamilies } from "./threads.ts";
+import {
+  environmentProjects,
+  environmentThreadShells,
+  olderSettledThreads,
+  threadFamilies,
+} from "./threads.ts";
 
 export interface OperateScopeState {
   readonly canOperate: boolean;
@@ -78,6 +85,18 @@ export const workspaceConnections = createWorkspaceConnectionAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   networkStatusValueAtom: environmentCatalog.networkStatusValueAtom,
   presentationAtom: environmentPresentations.presentationAtom,
+});
+
+/** Projects a new thread may start in: every project but each environment's Home folder. */
+export const newThreadProjectsAtom = Atom.make((get) =>
+  withoutHomeProjects(get(environmentProjects.projectsAtom), get(environmentServerConfigsAtom)),
+).pipe(Atom.withLabel("nitro:new-thread-projects"));
+
+/** Each machine's Home, which the thread list shows above its rows instead of among them. */
+export const homeShortcutsAtom = createHomeShortcutsAtom({
+  environmentsAtom: workspaceConnections.environmentsAtom,
+  settingsValueAtom: serverEnvironment.settingsValueAtom,
+  threadShellAtom: environmentThreadShells.threadShellAtom,
 });
 
 export const threadShellSyncAtom = Atom.make((get) => {
