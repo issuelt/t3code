@@ -322,6 +322,9 @@ export const make = Effect.gen(function* () {
     baseError: VcsProcessErrorContext,
   ) {
     let failedExit = false;
+    // Every read of process.env goes to the operating system, so copy it once per launch.
+    const inheritedEnv = { ...process.env };
+    const env = { ...inheritedEnv, ...input.env };
     const execution = processRunner
       .run({
         command: input.command,
@@ -334,7 +337,7 @@ export const make = Effect.gen(function* () {
         ...(input.onSpawn !== undefined ? { onSpawn: input.onSpawn } : {}),
         env: {
           ...(input.command === "git"
-            ? unsetInheritedRepositoryEnv(process.env, hostPlatform)
+            ? unsetInheritedRepositoryEnv(inheritedEnv, hostPlatform)
             : {}),
           // Failures are read by English patterns; without LANG, macOS Git follows the system language.
           // LANGUAGE leaves LC_CTYPE, which hooks inherit, alone.
@@ -350,9 +353,9 @@ export const make = Effect.gen(function* () {
               }
             : {}),
           ...input.env,
-          ...serverGitConfigEnv({ ...process.env, ...input.env }, hostPlatform),
+          ...serverGitConfigEnv(env, hostPlatform),
           ...(input.command === "git" && Option.isSome(baseDir)
-            ? ceilingDirectoriesEnv({ ...process.env, ...input.env }, baseDir.value, hostPlatform)
+            ? ceilingDirectoriesEnv(env, baseDir.value, hostPlatform)
             : {}),
         },
         timeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
