@@ -19,6 +19,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as SynchronizedRef from "effect/SynchronizedRef";
 import type * as Types from "effect/Types";
 import * as AiError from "effect/ai/AiError";
 import * as McpProtocol from "effect/ai/McpProtocol";
@@ -1648,9 +1649,8 @@ const layerQueueHints = Layer.effect(
     // The registry reuses the caller object across requests until it revokes the credential.
     const seen = new WeakMap<
       McpInvocationContext.McpThreadCaller,
-      { read: number; count: number }
+      SynchronizedRef.SynchronizedRef<number>
     >();
-    let nextRead = 0;
     return McpServer.McpServer.of({
       ...server,
       addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
@@ -1665,15 +1665,20 @@ const layerQueueHints = Layer.effect(
             );
             if (scope?.thread === undefined || !scope.capabilities.has("orchestration"))
               return result;
-            // Parallel tool calls can finish their queue reads out of order.
-            const read = ++nextRead;
-            const senders = yield* projections.value
-              .getQueuedMessageSenders(scope.thread.threadId)
-              .pipe(Effect.orElseSucceed(() => undefined));
-            const previous = seen.get(scope.thread);
-            if (senders === undefined || (previous && previous.read > read)) return result;
-            seen.set(scope.thread, { read, count: senders.length });
-            if (senders.length === 0 || senders.length === previous?.count) return result;
+            // Serialize only this caller's queue snapshots. Tools and other callers stay concurrent.
+            let count = seen.get(scope.thread);
+            if (count === undefined) {
+              count = SynchronizedRef.makeUnsafe(0);
+              seen.set(scope.thread, count);
+            }
+            const read = projections.value.getQueuedMessageSenders(scope.thread.threadId);
+            const senders = yield* SynchronizedRef.modifyEffect(count, (previous) =>
+              Effect.map(
+                read,
+                (rows) => [rows.length === previous ? undefined : rows, rows.length] as const,
+              ),
+            ).pipe(Effect.orElseSucceed(() => undefined));
+            if (!senders?.length) return result;
             return new McpSchema.CallToolResult({
               ...result,
               content: [...result.content, { type: "text", text: queueHint(senders) }],
