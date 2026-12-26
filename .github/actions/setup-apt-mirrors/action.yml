@@ -21,11 +21,17 @@ runs:
             echo "::warning::APT mirror $mirror did not answer in 4s; skipping it"
           fi
         done
+        # Azure uses mirror+file already. Keep its index paths and leave EC2's regional mirror alone.
+        lists=(/etc/apt/blacksmith-ubuntu-mirrors.txt)
+        if (( ${#live[@]} )) &&
+          grep -Eq '^https?://azure\.archive\.ubuntu\.com/ubuntu/?[[:space:]]+priority:1([[:space:]]|$)' /etc/apt/apt-mirrors.txt 2>/dev/null; then
+          lists+=(/etc/apt/apt-mirrors.txt)
+        fi
         (( ${#live[@]} )) || live=("${mirrors[@]}")
 
         # Replace the existing Blacksmith mirror list as well as direct sources.
         for i in "${!live[@]}"; do printf '%s\tpriority:%s\n' "${live[i]}" "$((i + 1))"; done \
-          | sudo tee /etc/apt/blacksmith-ubuntu-mirrors.txt > /dev/null
+          | sudo tee "${lists[@]}" > /dev/null
 
         # APT's mirror transport retries each file against the next server.
         sudo find /etc/apt -maxdepth 2 -type f \( -name '*.list' -o -name '*.sources' \) \
