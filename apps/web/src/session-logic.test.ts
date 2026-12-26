@@ -25,6 +25,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ThreadRuntimeSummary } from "@t3tools/client-runtime/state/shell";
 import { deriveMessagesTimelineRows } from "./components/chat/MessagesTimeline.logic";
 import * as DateTime from "effect/DateTime";
+import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -1503,6 +1504,34 @@ describe("incremental v2 timeline entries", () => {
     expect(restoredMessage.message.attachments?.[0]).not.toHaveProperty("previewUrl");
   });
 
+  it("keeps message bodies and tool labels when older history renumbers their rows", () => {
+    const { visibleTurnItems } = makeStreamingTimelineFixture("Partial");
+    let labels = 0;
+    const resolve: typeof mSource = (message) => {
+      labels++;
+      return mSource(message);
+    };
+    const input = { visibleTurnItems, optimisticMessages: [], resolve };
+    const previous = deriveTimelineEntriesFromVisibleTurnItemsWithState({
+      ...input,
+      visibleTurnItems: visibleTurnItems.slice(1).map((row, position) => ({ ...row, position })),
+    });
+    expect(labels).toBeGreaterThan(0);
+    labels = 0;
+    const next = deriveTimelineEntriesFromVisibleTurnItemsWithState(input, previous);
+    expect(labels).toBe(0);
+    expect(next.entries).toEqual(deriveTimelineEntriesFromVisibleTurnItems(input));
+    for (const [index, before] of previous.entries.entries()) {
+      const entry = next.entries[index + 1]!;
+      const row = visibleTurnItems[index + 1];
+      if (entry.kind === "work") expect(entry.entry.projectedItem).toBe(row);
+      if (entry.kind === "message" && before.kind === "message") {
+        expect(entry.projectedItem).toBe(row);
+        expect(entry.message).toBe(before.message);
+      }
+    }
+  });
+
   it("reuses exact unchanged work entries when a turn end rebuilds every entry", () => {
     const fixture = makeStreamingTimelineFixture("Partial");
     const notification: OrchestrationV2ProjectedTurnItem = {
@@ -1549,11 +1578,7 @@ describe("incremental v2 timeline entries", () => {
     // A same-ID item with a new row is projected again, never matched by ID.
     expect(workEntry(next.entries, "live-work")).not.toBe(workEntry(previous.entries, "live-work"));
 
-    const relocalizedInput = {
-      ...nextInput,
-      locale: "fr",
-      visibleTurnItems: fixture.visibleTurnItems,
-    };
+    const relocalizedInput = { ...nextInput, locale: "fr" };
     const relocalized = deriveTimelineEntriesFromVisibleTurnItemsWithState(relocalizedInput, next);
     expect(relocalized.entries).toEqual(
       deriveTimelineEntriesFromVisibleTurnItems(relocalizedInput),
