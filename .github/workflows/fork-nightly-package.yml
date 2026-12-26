@@ -78,13 +78,15 @@ jobs:
   # artifacts by run, not attempt, so never mix reruns into an inspected build.
   # Keep the usual five artifact names for callers that inspect just this run.
   restore:
-    # No runner downloads or waits for these files if a Mac cannot be acquired.
+    # A hosted Mac that never starts can leave the matrix looking successful. Require its upload.
     needs: [version, desktop, desktop-win, signed-linux, android, nitro]
     if: >-
       needs.version.result == 'success' && !cancelled() && !failure() &&
       !contains(needs.*.result, 'cancelled') &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
-      needs.version.outputs.reuse != '[]'
+      needs.version.outputs.reuse != '[]' &&
+      (needs.desktop.outputs.uploaded == 'true' ||
+       contains(fromJSON(needs.version.outputs.reuse).*.name, 'desktop-mac-arm64'))
     name: Restore ${{ matrix.name }} from ${{ matrix.run_id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -119,6 +121,8 @@ jobs:
       !contains(fromJSON(needs.version.outputs.reuse).*.name, 'desktop-mac-arm64')
     needs: version
     name: Build ${{ matrix.platform }}-${{ matrix.arch }}
+    outputs:
+      uploaded: ${{ steps.upload.outcome == 'success' }}
     # The packaged helper must run on macOS 26 or newer. A runs-on list requires
     # every label, and two matrix rows could sign and upload the same build twice.
     runs-on: ${{ inputs.mac_runner == 'xcode-27' && 'xcode-27' || 'macos-26' }}
@@ -274,7 +278,8 @@ jobs:
           done
           ls -la release-publish
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
           path: release-publish/*
