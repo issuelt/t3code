@@ -241,7 +241,6 @@ import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
-import { INTERRUPT_CONFIRMATION_TIMEOUT } from "./ProviderTurnControlService.ts";
 import {
   DispatchModeLimit,
   exceededDispatchModeLimit,
@@ -3195,7 +3194,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const rewindStarts = new Map<ThreadId, { runId: RunId; selected: boolean }>();
   const stoppingPrompts = new Map<
     ThreadId,
-    { runId: RunId; settled: boolean; held: boolean | undefined; beforeStart: boolean }
+    {
+      runId: RunId;
+      settled: boolean;
+      held: boolean | undefined;
+      beforeStart: boolean;
+      confirmation: Deferred.Deferred<void> | undefined;
+      overrideRunId?: RunId;
+    }
   >();
 
   /**
@@ -3253,7 +3259,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     ) {
       // Send now names a specific message. Automatic starts must wait for the missing queue entries.
-      if (options?.queuedRunId === undefined && stoppingPrompts.has(threadId)) return;
+      const stopping = stoppingPrompts.get(threadId);
+      if (options?.queuedRunId === undefined && stopping) {
+        // An explicit send already ran to completion. A silent older stream must
+        // not keep the rest of this thread waiting after the user moved on.
+        if (
+          stopping.confirmation &&
+          stopping.overrideRunId &&
+          stopping.overrideRunId === options?.endedRunId
+        )
+          yield* Deferred.succeed(stopping.confirmation, undefined);
+        return;
+      }
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,
@@ -4755,20 +4772,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const waitForStoppedPrompt = Effect.fn("Orchestrator.waitForStoppedPrompt")(function* (
     threadId: ThreadId,
     runId: RunId,
-    interrupt: string | Deferred.Deferred<void>,
+    interruptId: string | undefined,
+    confirmation: Deferred.Deferred<void> | undefined,
     held: boolean | undefined,
   ) {
-    const stopping = { runId, settled: false, held, beforeStart: typeof interrupt !== "string" };
+    const stopping = {
+      runId,
+      settled: false,
+      held,
+      beforeStart: interruptId === undefined,
+      confirmation,
+    };
     stoppingPrompts.set(threadId, stopping);
-    const settled =
-      typeof interrupt === "string"
-        ? effectOutbox.awaitSettled(interrupt)
-        : Deferred.await(interrupt).pipe(
-            Effect.timeoutOption(INTERRUPT_CONFIRMATION_TIMEOUT),
-            Effect.asVoid,
-          );
-    yield* settled.pipe(
+    // A timed-out interrupt says nothing about delivery. The consumer confirms
+    // the outcome at the terminal event or when the provider stream closes.
+    const interrupted =
+      interruptId === undefined ? Effect.void : effectOutbox.awaitSettled(interruptId);
+    yield* interrupted.pipe(
       Effect.ignore({ log: true }),
+      Effect.andThen(confirmation ? Deferred.await(confirmation) : Effect.void),
       Effect.andThen(
         threadDispatch.withLock(
           threadId,
@@ -20915,17 +20937,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const stopping = stoppingPrompts.get(commandThreadId(command));
     if (stopping) {
       if (command.type === "queue.hold" || command.type === "thread.stop") stopping.held = true;
-      if (
-        command.type === "queue.resume" ||
-        command.type === "queued-run.start" ||
-        (command.type === "message.dispatch" &&
-          isClientSend(command) &&
-          committed.storedEvents.some(
-            ({ event }) =>
-              event.type === "run.created" && event.payload.userMessageId === command.messageId,
-          ))
-      )
+      if (command.type === "queue.resume" || command.type === "queued-run.start")
         stopping.held = false;
+      if (command.type === "queued-run.start") stopping.overrideRunId = command.runId;
+      if (command.type === "message.dispatch" && isClientSend(command)) {
+        for (const { event } of committed.storedEvents) {
+          if (event.type !== "run.created" || event.payload.userMessageId !== command.messageId)
+            continue;
+          stopping.held = false;
+          if (event.payload.status !== "queued") stopping.overrideRunId = event.payload.id;
+        }
+      }
     }
     // No run update follows a Stop that reaches a failed restart continuation before its retry
     // or a restart-cancelled run held open by a recovered question.
@@ -20939,17 +20961,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           event.payload.runId !== null
         ) {
           stoppedRun = true;
-          const interrupt =
-            restart?.runId === event.payload.runId
-              ? restart.effectId
-              : plan.cancelUnsettledEffects &&
-                threadDispatch.startingJoinedPrompts.get(event.payload.runId);
-          if (interrupt) {
-            threadDispatch.startingJoinedPrompts.delete(event.payload.runId);
+          const interruptId = restart?.runId === event.payload.runId ? restart.effectId : undefined;
+          const confirmation =
+            plan.cancelUnsettledEffects && threadDispatch.joinedPrompts.get(event.payload.runId);
+          if (interruptId || confirmation) {
+            threadDispatch.joinedPrompts.delete(event.payload.runId);
             yield* waitForStoppedPrompt(
               command.threadId,
               event.payload.runId,
-              interrupt,
+              interruptId,
+              confirmation,
               event.payload.holdQueue && !event.payload.resumeUnread ? true : undefined,
             );
           }

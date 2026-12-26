@@ -194,14 +194,15 @@ describe("Spec: Provider turn startup", () => {
   );
 
   it.effect.each([
-    { late: false, dropped: true, remote: false },
-    { late: false, dropped: false, remote: false },
-    { late: true, dropped: true, remote: false },
-    { late: true, dropped: false, remote: false },
-    { late: true, dropped: true, remote: true },
+    { late: false, dropped: true, remote: false, pause: false },
+    { late: false, dropped: false, remote: false, pause: false },
+    { late: true, dropped: true, remote: false, pause: false },
+    { late: true, dropped: false, remote: false, pause: false },
+    { late: true, dropped: true, remote: true, pause: false },
+    { late: true, dropped: true, remote: false, pause: true },
   ])(
-    "a steer joined during setup resumes in order only if dropped ($dropped), late: $late, remote Stop: $remote",
-    ({ dropped, late, remote }) => {
+    "a steer joined during setup resumes in order only if dropped ($dropped), late: $late, remote Stop: $remote, pause: $pause",
+    ({ dropped, late, remote, pause }) => {
       const thread = Thread.ref("joined-steer-stop");
       const startup = Story.make({
         name: "joined-steer-stop",
@@ -226,8 +227,16 @@ describe("Spec: Provider turn startup", () => {
           : [Story.emit(Provider.turnRunning(thread)), Story.when(Thread.stop(thread))]),
         Story.call(Provider.interruptTurn, { threadId: thread }),
         Story.succeed(Provider.interruptTurn),
+        ...(pause ? [Story.when(Thread.holdQueue(thread))] : []),
+        ...(late ? [Story.advance("3 seconds")] : []),
         Story.emit(Provider.turnInterrupted(thread, dropped ? { promptDropped: true } : {})),
         Story.resumeQueuedRuns(),
+        ...(pause
+          ? [
+              Story.runs(thread, ["interrupted", "cancelled", "queued:held", "queued:held"]),
+              Story.when(Thread.resumeQueue(thread)),
+            ]
+          : []),
         ...(dropped
           ? [...Story.turnStarts(thread, /important$/), Story.emit(Provider.turnCompleted(thread))]
           : []),
@@ -240,6 +249,42 @@ describe("Spec: Provider turn startup", () => {
           ...(dropped ? ["completed" as const] : []),
           "completed",
         ]),
+      );
+    },
+  );
+
+  it.effect.each(["stream closes", "send now"] as const)(
+    "a stopped prompt with no receipt releases the queue on %s",
+    (release) => {
+      const thread = Thread.ref("missing-receipt");
+      return Story.make({
+        name: "missing-receipt",
+        providers: { codex: { scriptOpenSession: true } },
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "detail")),
+        Story.succeed(Provider.openSession),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\ndetail" }),
+        Story.when(Thread.queue(thread, "later", { explicitQueue: true })),
+        Story.succeed(Provider.startTurn),
+        Story.when(Thread.stop(thread)),
+        Story.when(Thread.resumeQueue(thread)),
+        Story.advance("15 seconds"),
+        Story.runs(thread, ["interrupted", "cancelled", "queued"]),
+        ...(release === "stream closes"
+          ? [
+              Story.emit(Provider.streamEnded(thread)),
+              Story.call(Provider.openSession, { threadId: thread }),
+              Story.succeed(Provider.openSession),
+            ]
+          : [Story.when(Thread.startQueued(thread))]),
+        Story.turnStarts(thread, /later$/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "next")),
+        Story.turnStarts(thread, /next$/),
+        Story.emit(Provider.turnCompleted(thread)),
       );
     },
   );
@@ -335,6 +380,7 @@ describe("Spec: Provider turn startup", () => {
               Story.when(Thread.stop(thread, stop === "remote" ? Thread.ref("other") : undefined)),
               ...interrupt,
               Story.when(stop === "send" ? Thread.send(thread, "D") : Thread.resumeQueue(thread)),
+              ...(stop === "switch" ? [Story.advance("3 seconds")] : []),
             ]
           : []),
         Story.emit(Provider.turnInterrupted(thread, dropped ? { promptDropped: true } : {})),
@@ -369,10 +415,19 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
-  it.effect.each([true, false])(
-    "a provider switch keeps delivered messages out of the queue and cancelled messages out of history (dropped: %s)",
-    (dropped) => {
+  it.effect.each([
+    { dropped: true, restart: true },
+    { dropped: false, restart: true },
+    { dropped: true, restart: false },
+    { dropped: false, restart: false },
+  ])(
+    "a provider switch keeps delivered messages out of the queue and cancelled messages out of history (dropped: $dropped, restart: $restart)",
+    ({ dropped, restart }) => {
       const thread = Thread.ref("interrupted-switch");
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("claude"),
+        model: "claude-sonnet-4-6",
+      };
       const interrupt = [
         Story.call(Provider.interruptTurn, { threadId: thread }),
         Story.succeed(Provider.interruptTurn),
@@ -390,22 +445,33 @@ describe("Spec: Provider turn startup", () => {
         Story.call(Provider.openSession, { threadId: thread }),
         Story.when(Thread.steer(thread, "original detail")),
         Story.succeed(Provider.openSession),
-        Story.turnStarts(thread, "first\n\noriginal detail"),
-        Story.when(
-          Thread.restart(thread, "replacement", {
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("claude"),
-              model: "claude-sonnet-4-6",
-            },
-          }),
-        ),
-        interrupt,
-        Story.when(Thread.stop(thread, Thread.ref("other"))),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\noriginal detail" }),
+        Story.succeed(Provider.startTurn),
+        ...(restart
+          ? [
+              Story.emit(Provider.turnRunning(thread)),
+              Story.when(Thread.restart(thread, "replacement", { modelSelection })),
+              ...interrupt,
+              Story.when(Thread.stop(thread, Thread.ref("other"))),
+            ]
+          : [
+              Story.when(Thread.stop(thread)),
+              Story.whenBeforeEffects(
+                Thread.send(thread, "next", { modelSelection }),
+                Provider.turnRunning(thread),
+              ),
+            ]),
         interrupt,
         Story.emit(Provider.turnInterrupted(thread, dropped ? { promptDropped: true } : {})),
         Story.resumeQueuedRuns(),
         ...(dropped ? [Story.when(Thread.cancelQueued(thread))] : []),
-        Story.when(Thread.send(thread, "next")),
+        ...(restart
+          ? [Story.when(Thread.send(thread, "next"))]
+          : [
+              ...interrupt,
+              Story.call(Provider.unloadThread, { threadId: thread }),
+              Story.succeed(Provider.unloadThread),
+            ]),
         Story.turnStarts(
           thread,
           dropped

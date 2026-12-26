@@ -1121,23 +1121,34 @@ export const layer: Layer.Layer<
       );
     });
 
-    // A steering restart snapshots its own run before the old provider confirms a drop.
-    // Only messages still delivered on that run belong in the replacement's history.
-    const refreshRestartHistory = Effect.fn("ProviderTurnStartService.refreshRestartHistory")(
+    // A switch can snapshot the interrupted run before the provider reports a drop.
+    // A requeued message keeps its item ID, but no longer belongs to the original run.
+    const refreshHandoffHistory = Effect.fn("ProviderTurnStartService.refreshHandoffHistory")(
       function* (handoff: OrchestrationV2ContextHandoff) {
         const { history, targetRunId, threadId } = handoff;
-        if (handoff.strategy !== "full_thread_summary" || !history) return handoff;
-        const onTargetRun = (message: (typeof history.messages)[number]) =>
-          message.role === "user" && message.threadId === threadId && message.runId === targetRunId;
-        if (!history.messages.some(onTargetRun)) return handoff;
+        if (
+          !history ||
+          (handoff.strategy !== "full_thread_summary" &&
+            handoff.strategy !== "delta_since_target_last_seen")
+        )
+          return handoff;
+        const needsReceipt = (message: (typeof history.messages)[number]) =>
+          message.kind === "user_message" &&
+          message.threadId === threadId &&
+          message.runId !== null &&
+          (message.runId === targetRunId || message.runStatus === "interrupted");
+        const runIds = new Set(
+          history.messages.filter(needsReceipt).map((message) => message.runId),
+        );
+        if (runIds.size === 0) return handoff;
         const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
-          turnItemRunId: targetRunId,
+          turnItemRunIds: [...runIds],
           turnItemTypes: ["user_message"],
           turnItemStatuses: ["completed"],
         });
-        const delivered = new Set(turnItems.map((item) => item.id));
+        const delivered = new Map(turnItems.map((item) => [item.id, item.runId]));
         const messages = history.messages.filter(
-          (message) => !onTargetRun(message) || delivered.has(message.itemId),
+          (message) => !needsReceipt(message) || delivered.get(message.itemId) === message.runId,
         );
         return messages.length === history.messages.length
           ? handoff
@@ -1307,14 +1318,11 @@ export const layer: Layer.Layer<
       const isSideChatHandoff = (handoff: OrchestrationV2ContextHandoff) =>
         projection.thread.lineage.sideChat === true &&
         ContextHandoffService.isSideChatContextHandoff(handoff);
-      const handoffs = yield* Effect.forEach(
-        projection.contextHandoffs.filter(
-          (handoff) =>
-            !isSideChatHandoff(handoff) &&
-            (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
-            isPendingForRun(handoff),
-        ),
-        refreshRestartHistory,
+      const handoffs = projection.contextHandoffs.filter(
+        (handoff) =>
+          !isSideChatHandoff(handoff) &&
+          (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
+          isPendingForRun(handoff),
       );
       // Carried forward until a provider turn accepts them, and re-sent when a fresh native
       // session rebuilds full history (provider switch, resume recovery, or rewind). A fresh
@@ -3705,7 +3713,10 @@ export const layer: Layer.Layer<
           // Delivery is what first stores a retry handoff; every other one is already stored.
           const unstoredHandoffIds = new Set(retryHandoffIds);
           const delivery = yield* deliverContextHandoffs({
-            handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
+            handoffs: [
+              ...(yield* Effect.forEach(effectiveHandoffs, refreshHandoffHistory)),
+              ...retryHandoff.handoffs,
+            ],
             deferInline: compact || slashCommand,
             providerThread: targetThread,
             runId: run.id,

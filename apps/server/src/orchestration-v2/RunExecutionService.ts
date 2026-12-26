@@ -1580,11 +1580,12 @@ export const layer: Layer.Layer<
         const childSnapshotPendingWork = new Set<ProviderThreadId>();
         let rootTurnOwnershipChecked = false;
         const promptAccepted = yield* Deferred.make<boolean>();
-        const startingPrompts = threadCommands.startingJoinedPrompts;
+        const joinedPrompts = threadCommands.joinedPrompts;
         const confirmation = input.onPromptAccepted ? Deferred.makeUnsafe<void>() : undefined;
         const finishConfirmation = confirmation
           ? Effect.suspend(() => {
-              startingPrompts.delete(input.run.id);
+              if (joinedPrompts.get(input.run.id) === confirmation)
+                joinedPrompts.delete(input.run.id);
               return Deferred.succeed(confirmation, undefined);
             })
           : Effect.void;
@@ -2508,7 +2509,6 @@ export const layer: Layer.Layer<
             ]);
             const [stored, owned] = yield* threadCommands.withLock(input.run.threadId, storeTurn);
             storedEventCount = stored;
-            if (owned) yield* finishConfirmation;
             if (!owned) {
               // Steering also supersedes an attempt. Only a recorded Stop should end its children.
               const closeSession =
@@ -2957,8 +2957,7 @@ export const layer: Layer.Layer<
           ...(settlePrompt
             ? {
                 onPromptOffer: Effect.sync(() => {
-                  if (confirmation && !promptOffered)
-                    startingPrompts.set(input.run.id, confirmation);
+                  if (confirmation && !promptOffered) joinedPrompts.set(input.run.id, confirmation);
                   promptOffered = true;
                 }),
               }
@@ -3027,7 +3026,7 @@ export const layer: Layer.Layer<
             if (Exit.isFailure(exit) && !(promptOffered && Cause.hasInterruptsOnly(exit.cause))) {
               return Deferred.succeed(promptAccepted, false);
             }
-            if (confirmation && !promptOffered) startingPrompts.set(input.run.id, confirmation);
+            if (confirmation && !promptOffered) joinedPrompts.set(input.run.id, confirmation);
             const accepted = Deferred.succeed(promptAccepted, true);
             return settlePrompt ? recordPrompt(false).pipe(Effect.ensuring(accepted)) : accepted;
           }),

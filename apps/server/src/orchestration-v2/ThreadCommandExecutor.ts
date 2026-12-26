@@ -11,8 +11,8 @@ export class ThreadCommandExecutor extends Context.Service<
   KeyedLock.KeyedLock<ThreadId> & {
     /** Under the thread lock, finish recording an accepted prompt before reusing its queue. */
     readonly pendingJoinedSteers: Map<ThreadId, Effect.Effect<void, unknown>>;
-    /** Stop before the first provider turn has no interrupt effect to await. */
-    readonly startingJoinedPrompts: Map<RunId, Deferred.Deferred<void>>;
+    /** An interrupt can time out while the provider can still report a dropped prompt. */
+    readonly joinedPrompts: Map<RunId, Deferred.Deferred<void>>;
     /**
      * One thread deletion plans and commits at a time: each decides what its deleted fork
      * sources keep for the forks still alive. A fork takes it too, as it can add to what is kept.
@@ -27,7 +27,7 @@ export const make = Effect.gen(function* () {
   return ThreadCommandExecutor.of({
     ...(yield* KeyedLock.make<ThreadId>()),
     pendingJoinedSteers: new Map(),
-    startingJoinedPrompts: new Map(),
+    joinedPrompts: new Map(),
     withDeletionLock: Effect.fn("ThreadCommandExecutor.withDeletionLock")(function* <A, E, R>(
       effect: Effect.Effect<A, E, R>,
     ) {
