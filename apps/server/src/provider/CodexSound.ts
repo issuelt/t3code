@@ -14,7 +14,7 @@ import { isCodexAudio } from "./CodexAudio.ts";
 
 type McpItem = Extract<CodexSchema.V2ThreadItem, { type: "mcpToolCall" }>;
 
-export function isCodexSoundTool(item: Pick<McpItem, "server" | "tool">) {
+export function isCodexSoundTool(item: { readonly server: unknown; readonly tool: unknown }) {
   return (
     item.server === "codex_apps" &&
     (item.tool === "sound.generate_audio" ||
@@ -67,18 +67,23 @@ export function codexSoundText(result: CodexSchema.V2McpToolCallResult) {
   return text.length > 0 ? text : undefined;
 }
 
+export function hasCodexSoundError(result: unknown) {
+  if (!Predicate.isObject(result)) return false;
+  const { content, structuredContent } = result;
+  return (
+    (Predicate.isObject(structuredContent) && structuredContent.isError === true) ||
+    (Array.isArray(content) &&
+      content.some((block) => Predicate.isObject(block) && block.isError === true))
+  );
+}
+
 export function codexSoundResult(item: McpItem): { item: McpItem; resource?: CodexSoundClip } {
   if (item.status !== "completed" || !item.result) return { item };
-  const { content, structuredContent } = item.result;
-  if (
-    item.error != null ||
-    (Predicate.isObject(structuredContent) && structuredContent.isError === true) ||
-    content.some((block) => Predicate.isObject(block) && block.isError === true)
-  ) {
+  if (item.error != null || hasCodexSoundError(item.result)) {
     return { item: { ...item, status: "failed" } };
   }
   let hasWav = false;
-  for (const block of content) {
+  for (const block of item.result.content) {
     if (
       !Predicate.isObject(block) ||
       block.type !== "resource_link" ||

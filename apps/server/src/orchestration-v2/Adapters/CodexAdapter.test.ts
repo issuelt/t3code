@@ -440,6 +440,25 @@ describe("CodexAdapter native protocol logging", () => {
         "event.payload.params.item.aggregatedOutput",
         "failed",
       );
+      for (const result of [
+        { content: [{ type: "text", text: "Unavailable", isError: true }] },
+        { content: [], structuredContent: { isError: true, message: "Unavailable" } },
+      ]) {
+        yield* log(
+          completed({
+            type: "mcpToolCall",
+            server: "codex_apps",
+            tool: "sound.get_audio_result",
+            status: "completed",
+            result,
+          }),
+        );
+        assert.deepNestedPropertyVal(
+          writes.at(-1)?.event,
+          "event.payload.params.item.result",
+          result,
+        );
+      }
       const debug = capture("Debug");
       yield* debug.log(usage);
       yield* debug.log(success);
