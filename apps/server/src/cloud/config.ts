@@ -64,19 +64,13 @@ export const readAgentActivityPublishingActive: (
             Option.isSome(bytes) ? new TextDecoder().decode(bytes.value) : null,
           ),
         );
-    const [enabled, url, environmentCredential] = yield* Effect.all([
-      readSecretString(PUBLISH_AGENT_ACTIVITY_SECRET),
-      readSecretString(RELAY_URL_SECRET),
-      readSecretString(RELAY_ENVIRONMENT_CREDENTIAL_SECRET),
-    ]);
+    const enabled = yield* readSecretString(PUBLISH_AGENT_ACTIVITY_SECRET);
+    if (!isAgentActivityPublishingEnabledValue(enabled)) return false;
     // Match the publisher, which treats empty strings as unconfigured.
-    return (
-      isAgentActivityPublishingEnabledValue(enabled) &&
-      url !== null &&
-      url !== "" &&
-      environmentCredential !== null &&
-      environmentCredential !== ""
-    );
+    const url = yield* readSecretString(RELAY_URL_SECRET);
+    if (!url) return false;
+    const environmentCredential = yield* readSecretString(RELAY_ENVIRONMENT_CREDENTIAL_SECRET);
+    return environmentCredential !== null && environmentCredential !== "";
   },
   Effect.orElseSucceed(() => false),
 );
