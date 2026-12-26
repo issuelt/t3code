@@ -110,6 +110,7 @@ import {
 } from "../../components/ProviderIcon";
 import { useNowAfter } from "../../lib/clock";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
+import { RECONNECTING_LABEL_DELAY_MS } from "@t3tools/client-runtime/delayed-status";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { copyThreadReference } from "../../lib/copyThreadReference";
@@ -493,8 +494,6 @@ type ThreadListShelfHeaderProps = {
   readonly onToggle: () => void;
   readonly pane?: "screen" | "sidebar";
 };
-
-const RECONNECTING_LABEL_DELAY_MS = 2_000;
 
 const TRIAGE_MENU_ACTION_IDS = new Set(["select", "settle", "snooze", "unsettle", "unsnooze"]);
 
@@ -1636,7 +1635,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ? { ...rowAppearance.swipeContainerStyle, marginVertical: 0 }
       : rowAppearance.swipeContainerStyle;
 
-  // A remote reconnect usually finishes within a second; only a longer one is worth a label.
   const shownReconnecting = useDelayedStatus(
     thread.id,
     thread.connectionPhase === "reconnecting" ? "reconnecting" : null,

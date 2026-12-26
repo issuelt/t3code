@@ -53,7 +53,8 @@ export function AddEnvironmentScreen() {
   const params = useRoute().params as SettingsRoutes["AddEnvironment"];
   const linkedPairingUrl = params?.pairingUrl ?? "";
   const [prefilledFrom, setPrefilledFrom] = useState(linkedPairingUrl);
-  const [host, setHost] = useState(() => parsePairingUrl(linkedPairingUrl).host);
+  const pairAgainHost = params?.pairAgainHost ?? null;
+  const [host, setHost] = useState(() => pairAgainHost ?? parsePairingUrl(linkedPairingUrl).host);
   const [code, setCode] = useState(() => parsePairingUrl(linkedPairingUrl).code);
   // Remounts the uncontrolled fields when a scan or a pasted link fills them.
   const [fieldsKey, setFieldsKey] = useState(0);
@@ -62,7 +63,7 @@ export function AddEnvironmentScreen() {
   const [cameraGranted, setCameraGranted] = useState(() => cameraPermission() === "granted");
   const signedIn = useAtomValue(cloudAccountAtom) !== null;
   const loaded = useAtomValue(cloudAccountLoadedAtom);
-  const showSignIn = !signedIn && params?.mode !== "direct";
+  const showSignIn = !signedIn && params?.mode !== "direct" && pairAgainHost === null;
   const signInFirst = showSignIn && !linkedPairingUrl;
   // Wait for a tap when sign-in comes first, and park the camera after a good scan.
   const [scannerPaused, setScannerPaused] = useState(signInFirst);
@@ -179,7 +180,9 @@ export function AddEnvironmentScreen() {
               id: "add",
               title: connecting
                 ? m(msg({ context: "connection status" })`Connecting`)
-                : m(msg("Add environment")),
+                : pairAgainHost !== null
+                  ? m(msg("Pair again"))
+                  : m(msg("Add environment")),
               systemImage: "checkmark",
             },
           ],

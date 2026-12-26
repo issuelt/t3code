@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import {
   createRunFoldExpansionController,
   isRunFoldLoadFailed,
+  readerRunInView,
   type RunFoldExpansionState,
 } from "./runFoldExpansion.ts";
 
@@ -274,6 +275,39 @@ describe("runFoldExpansion", () => {
     );
     // Only the fold the timeline opened closes; the one the reader opened stays.
     expect([...controller.getState().expandedRuns]).toEqual([readerRunId]);
+    controller.dispose();
+  });
+
+  it("keeps a finished run open while the reader is scrolled into it, not at the end", () => {
+    const runId = RunId.make("run-read");
+    const rows = [RunId.make("run-old"), runId, null, runId];
+    const viewport = { top: 100, bottom: 700 };
+    const cells = (tops: ReadonlyArray<number | undefined>) => (index: number) => {
+      const top = tops[index];
+      return top === undefined ? undefined : { top, bottom: top + 300 };
+    };
+    const read = (tops: ReadonlyArray<number | undefined>) =>
+      readerRunInView({ rows, viewport, runId, frameAt: cells(tops), rowRunId: (row) => row });
+
+    // The run's last row runs past the screen while its first row is on it.
+    expect(read([undefined, 300, 600, 900])).toBe(runId);
+    // Its first row has scrolled away above the mounted cells.
+    expect(read([undefined, undefined, 200, 500])).toBe(runId);
+    // The last row is on screen: the reader follows the end.
+    expect(read([undefined, 0, 100, 350])).toBeNull();
+    // The run starts below the screen.
+    expect(read([-200, 800, undefined, undefined])).toBeNull();
+
+    const controller = createRunFoldExpansionController({
+      loadAnchor: () => Promise.resolve(true),
+      onStateChange: () => {},
+    });
+    controller.latestRunChanged(
+      { runId, status: "running" },
+      { runId, status: "completed" },
+      { runId, foldKeys: () => [] },
+    );
+    expect([...controller.getState().expandedRuns]).toEqual([runId]);
     controller.dispose();
   });
 });

@@ -1,0 +1,19 @@
+import {
+  delayedStatusDeadline,
+  shownDelayedStatus,
+  stepDelayedStatus,
+} from "@t3tools/client-runtime/delayed-status";
+import { useState } from "react";
+
+import { useDeadlinePassed } from "../state/threadList.ts";
+
+/** `value` once it has stayed set past the delay, keyed so a recycled cell starts over. */
+export function useDelayedStatus<A>(key: string, value: A | null, showDelayMs?: number): A | null {
+  const [state, setState] = useState(() =>
+    stepDelayedStatus<A>(null, { key, value, deadlinePassed: false, showDelayMs }, Date.now),
+  );
+  const deadlinePassed = useDeadlinePassed(delayedStatusDeadline(state));
+  const next = stepDelayedStatus(state, { key, value, deadlinePassed, showDelayMs }, Date.now);
+  if (next !== state) setState(next);
+  return shownDelayedStatus(next, key);
+}

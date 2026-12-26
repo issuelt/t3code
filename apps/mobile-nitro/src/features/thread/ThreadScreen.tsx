@@ -96,6 +96,7 @@ import {
   type ListRenderers,
   Text,
   View,
+  type ViewRef,
 } from "nitro-ui-renderer";
 
 import { type MessageResolver, m as mNow, useLocale, useMessages } from "../../i18n/messages.ts";
@@ -207,6 +208,7 @@ import {
   createRunFoldExpansionController,
   INITIAL_RUN_FOLD_EXPANSION_STATE,
   isRunFoldLoadFailed,
+  readerRunInView,
 } from "./runFoldExpansion.ts";
 import { threadStreamHaptics } from "./threadStreamHaptics.ts";
 import {
@@ -1556,6 +1558,53 @@ interface ThreadTimelinePaneProps {
  * and reasoning deltas stay inside their individual rows via assistantMessageTextAtom
  * and reasoningTextAtom.
  */
+const FLEX_ONE_LAYOUT = { flex: 1 } as const;
+
+function listedRows(rows: ListDataSource<Rows>) {
+  return Array.from({ length: rows.itemCount }, (_, index) => rows.getItem(index));
+}
+
+function rowEntry(item: ListItem<Rows>): TimelineRow["entry"] | null {
+  const data: unknown = item.data;
+  return data !== null && typeof data === "object" && "entry" in data
+    ? (data as TimelineRow).entry
+    : null;
+}
+
+function presentedFoldRunIds(rows: ListDataSource<Rows>): ReadonlyArray<RunId> {
+  return listedRows(rows).flatMap((item) => {
+    const entry = rowEntry(item);
+    return entry?.type === "run-fold" ? [entry.runId] : [];
+  });
+}
+
+/** The run the reader has scrolled into, read from the cells on screen when the run ends. */
+function readerRun(
+  rows: ListDataSource<Rows>,
+  cellViews: ReadonlyMap<string, ViewRef>,
+  listView: ViewRef | null,
+  runId: RunId,
+): RunId | null {
+  if (listView === null) return null;
+  const list = listView.getFrameInWindow();
+  const items = listedRows(rows);
+  return readerRunInView({
+    rows: items,
+    viewport: { top: list.y, bottom: list.y + list.height },
+    runId,
+    frameAt: (index) => {
+      const view = cellViews.get(items[index]!.key);
+      if (view === undefined) return undefined;
+      const frame = view.getFrameInWindow();
+      return { top: frame.y, bottom: frame.y + frame.height };
+    },
+    rowRunId: (item) => {
+      const entry = rowEntry(item);
+      return entry?.type === "message" ? entry.message.runId : undefined;
+    },
+  });
+}
+
 const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelinePaneProps) {
   const {
     threadRef,
@@ -1635,13 +1684,6 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     foldExpansion.activate();
     return () => foldExpansion.dispose();
   }, [foldExpansion]);
-  const [previousLatestRun, setPreviousLatestRun] = useState(latestRun);
-  if (previousLatestRun !== latestRun) {
-    setPreviousLatestRun(latestRun);
-    if (latestRun && previousLatestRun) {
-      foldExpansion.latestRunChanged(previousLatestRun, latestRun);
-    }
-  }
   const { expandedRuns, failedAnchorsByRun } = foldExpansionState;
   const threadKey = scopedThreadKey(threadRef);
   const jumpId = useSyncExternalStore(subscribeThreadMessageJump, () =>
@@ -1671,6 +1713,18 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         },
       }),
   );
+  const [cellViews] = useState(() => new Map<string, ViewRef>());
+  const [listView, setListView] = useState<ViewRef | null>(null);
+  const [previousLatestRun, setPreviousLatestRun] = useState(latestRun);
+  if (previousLatestRun !== latestRun) {
+    setPreviousLatestRun(latestRun);
+    if (latestRun && previousLatestRun) {
+      foldExpansion.latestRunChanged(previousLatestRun, latestRun, {
+        runId: readerRun(rows, cellViews, listView, previousLatestRun.runId),
+        foldKeys: () => presentedFoldRunIds(rows),
+      });
+    }
+  }
 
   const pendingMessage = useAtomValue(threadPendingMessageAtom(scopedThreadKey(threadRef)));
   const outboxEntry = useMemo(
@@ -2171,37 +2225,55 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       toggleGroup: (groupId) => setExpandedGroups((current) => toggled(current, groupId)),
       openAgents,
       toggleFold: (runId, deferredWorkItemIds) => foldExpansion.toggle(runId, deferredWorkItemIds),
+      registerCell: (entryId, view) => {
+        cellViews.set(entryId, view);
+        return () => {
+          if (cellViews.get(entryId) === view) cellViews.delete(entryId);
+        };
+      },
       loadEarlier: () =>
         void runAtomCommand(appAtomRegistry, threadEnvironment.loadEarlierHistory, {
           environmentId,
           input: { threadId },
         }),
     }),
-    [canQuote, canQuoteBase, cwd, environmentId, foldExpansion, openAgents, threadId, threadRef],
+    [
+      canQuote,
+      canQuoteBase,
+      cellViews,
+      cwd,
+      environmentId,
+      foldExpansion,
+      openAgents,
+      threadId,
+      threadRef,
+    ],
   );
 
   const timeline = useMemo(
     () => (
-      <List
-        dataSource={rows}
-        renderers={renderers}
-        estimatedItemSize={140}
-        {...(jumpAnchor
-          ? { anchorItem: jumpAnchor }
-          : openAnchorKey
-            ? { anchorItem: { type: "user-message" as const, key: openAnchorKey } }
-            : {})}
-        // UIKit insets top/bottom safe area; KeyboardInset covers the composer up to its top edge.
-        contentPadding={{
-          left: contentSidesLeft,
-          right: contentSidesRight,
-          top: 8,
-          bottom: 12,
-        }}
-        layout={{ flex: 1 }}
-      />
+      <View ref={setListView} layout={FLEX_ONE_LAYOUT}>
+        <List
+          dataSource={rows}
+          renderers={renderers}
+          estimatedItemSize={140}
+          {...(jumpAnchor
+            ? { anchorItem: jumpAnchor }
+            : openAnchorKey
+              ? { anchorItem: { type: "user-message" as const, key: openAnchorKey } }
+              : {})}
+          // UIKit insets top/bottom safe area; KeyboardInset covers the composer up to its top edge.
+          contentPadding={{
+            left: contentSidesLeft,
+            right: contentSidesRight,
+            top: 8,
+            bottom: 12,
+          }}
+          layout={{ flex: 1 }}
+        />
+      </View>
     ),
-    [rows, jumpAnchor, openAnchorKey, contentSidesLeft, contentSidesRight],
+    [rows, jumpAnchor, openAnchorKey, contentSidesLeft, contentSidesRight, setListView],
   );
 
   const showEmptyPlaceholder =

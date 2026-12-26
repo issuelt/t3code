@@ -1,4 +1,5 @@
 import { runFoldsAfterLatestRunChange } from "@t3tools/client-runtime/work-log/run-folds";
+import { resolveRunInView } from "@t3tools/client-runtime/work-log/scroll-anchor";
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
@@ -35,11 +36,58 @@ interface LatestRun {
   readonly status: OrchestrationV2RunStatus;
 }
 
+type FoldReader = NonNullable<Parameters<typeof runFoldsAfterLatestRunChange>[3]>;
+
+/** A mounted cell's top and bottom in window points. */
+export interface CellFrame {
+  readonly top: number;
+  readonly bottom: number;
+}
+
+/**
+ * The run whose rows the reader has in view, from the frames of the mounted cells: none while the
+ * last row is on screen, since that reader follows the end. Cells above the first mounted one sit
+ * above the viewport.
+ */
+export function readerRunInView<Row>(input: {
+  readonly rows: ReadonlyArray<Row>;
+  readonly viewport: CellFrame;
+  readonly runId: RunId;
+  readonly frameAt: (index: number) => CellFrame | undefined;
+  readonly rowRunId: (row: Row) => RunId | null | undefined;
+}): RunId | null {
+  const { rows, viewport, frameAt } = input;
+  if (rows.length === 0) return null;
+  const lastFrame = frameAt(rows.length - 1);
+  if (lastFrame !== undefined && lastFrame.bottom <= viewport.bottom + 1) return null;
+  let firstMounted = -1;
+  for (let index = 0; index < rows.length; index += 1) {
+    if (frameAt(index) !== undefined) {
+      firstMounted = index;
+      break;
+    }
+  }
+  return resolveRunInView(
+    rows,
+    {
+      scroll: viewport.top,
+      scrollLength: viewport.bottom - viewport.top,
+      positionAtIndex: (index) =>
+        frameAt(index)?.top ?? (firstMounted >= 0 && index < firstMounted ? -Infinity : undefined),
+    },
+    input.runId,
+    input.rowRunId,
+  );
+}
+
 export interface RunFoldExpansionController {
   readonly getState: () => RunFoldExpansionState;
   readonly toggle: (runId: RunId, deferredWorkItemIds?: ReadonlyArray<string>) => void;
-  /** Opens the fold of a run that was just stopped, and closes it again when the next run starts. */
-  readonly latestRunChanged: (previous: LatestRun, latest: LatestRun) => void;
+  /**
+   * Opens the fold of a run that was just stopped, and closes it again when the next run starts.
+   * A run that ends while `reader` reads it stays open too.
+   */
+  readonly latestRunChanged: (previous: LatestRun, latest: LatestRun, reader?: FoldReader) => void;
   readonly syncPresentedFolds: (presented: ReadonlyArray<ThreadFeedEntry>) => void;
   readonly activate: () => void;
   readonly dispose: () => void;
@@ -127,10 +175,10 @@ export function createRunFoldExpansionController(input: {
         loadAnchors(runId, anchors, true);
       }
     },
-    latestRunChanged: (previous, latest) => {
+    latestRunChanged: (previous, latest, reader) => {
       if (disposed) return;
       const folds = { expandedRunIds: state.expandedRuns, autoExpandedRunId };
-      const next = runFoldsAfterLatestRunChange(folds, previous, latest);
+      const next = runFoldsAfterLatestRunChange(folds, previous, latest, reader);
       if (next === folds) return;
       if (!next.expandedRunIds.has(previous.runId) && state.expandedRuns.has(previous.runId)) {
         collapse(previous.runId);
