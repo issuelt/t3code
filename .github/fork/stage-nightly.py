@@ -1,9 +1,16 @@
 import base64
 import datetime
 import hashlib
+import json
+import os
 from pathlib import Path
 import re
+import shutil
+import stat
+import subprocess
 import sys
+import tempfile
+import zipfile
 
 import yaml
 
@@ -86,8 +93,8 @@ def exact(actual, expected):
     require(actual == expected, f'missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}')
 
 
-def stage(version):
-    cli, feeds, names = inventory(version)
+def groups_for(version):
+    _, feeds, names = inventory(version)
     prefix = f'T3-Code-{version}-'
     groups = {
         'desktop-mac-arm64': ('nightly-mac.yml', 'darwin-arm64.tar.gz'),
@@ -99,6 +106,53 @@ def stage(version):
         targets = feeds[feed]
         expected[group] = {feed, f't3-{version}-{archive}', *targets}
         expected[group].update(target + '.blockmap' for target in targets if target + '.blockmap' in names)
+    return expected
+
+
+def unpack(archive, digest, directory, required, compare=False):
+    archive.seek(0)
+    require('sha256:' + hashlib.file_digest(archive, 'sha256').hexdigest() == digest,
+            f'GitHub artifact digest mismatch: {directory.name}')
+    with zipfile.ZipFile(archive) as bundle:
+        exact(set(bundle.namelist()), required)
+        require(len(bundle.namelist()) == len(required), 'duplicate archive entry')
+        for name in required:
+            info = bundle.getinfo(name)
+            require(stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFREG), f'invalid archive entry: {name}')
+            path = directory / name
+            with bundle.open(info) as source:
+                if compare:
+                    with path.open('rb') as copy:
+                        require(hashlib.file_digest(source, 'sha256').digest() ==
+                                hashlib.file_digest(copy, 'sha256').digest(), f'changed file: {name}')
+                else:
+                    with path.open('xb') as target:
+                        shutil.copyfileobj(source, target)
+
+
+def download(version, artifacts):
+    expected = groups_for(version)
+    for item in artifacts:
+        name = item['current']['name']
+        required = expected[name]
+        directory = Path('incoming') / name
+        directory.mkdir(parents=True)
+        # Re-uploading makes a new ZIP. Check both GitHub digests and compare
+        # the uncompressed files against the original producer at promotion.
+        for key in ('current', 'original'):
+            if key not in item:
+                continue
+            artifact = item[key]
+            require(artifact['name'] == name, 'wrong artifact')
+            url = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{artifact['id']}/zip"
+            with tempfile.TemporaryFile() as archive:
+                subprocess.run(['gh', 'api', url], stdout=archive, check=True)
+                unpack(archive, artifact['digest'], directory, required, compare=key == 'original')
+
+
+def stage(version):
+    cli, feeds, names = inventory(version)
+    expected = groups_for(version)
     incoming = Path('incoming')
     exact({item.name for item in incoming.iterdir()}, set(expected))
     output = Path('release-assets')
@@ -135,4 +189,11 @@ def stage(version):
 
 
 if __name__ == '__main__':
-    stage(sys.argv[1])
+    version = sys.argv[1]
+    if sys.argv[2:] == ['--restore']:
+        download(version, [{'current': json.loads(os.environ['ARTIFACT'])}])
+    elif sys.argv[2:] == ['--download']:
+        download(version, json.loads(os.environ['ARTIFACTS']))
+    else:
+        require(len(sys.argv) == 2, 'unexpected arguments')
+        stage(version)

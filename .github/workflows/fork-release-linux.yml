@@ -22,6 +22,8 @@ on:
     outputs:
       version:
         value: ${{ jobs.version.outputs.version }}
+      reuse:
+        value: ${{ jobs.version.outputs.reuse }}
 
 permissions:
   contents: read
@@ -47,6 +49,7 @@ jobs:
       pull-requests: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      reuse: ${{ steps.meta.outputs.reuse }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -71,7 +74,7 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
         with:
           script: |
-            const { nextRun } = require('./.github/fork/tested-main.cjs');
+            const { nextRun, plan } = require('./.github/fork/tested-main.cjs');
             const { prereleaseVersion } = require('./.github/scripts/release-version.cjs');
             const tags = await github.paginate(
               github.rest.repos.listReleases,
@@ -85,7 +88,45 @@ jobs:
               runNumber: Math.max(context.runNumber, nextRun(tags)),
               sha: context.sha,
             });
-            core.setOutput('version', version);
+            const selected = context.eventName === 'workflow_dispatch'
+              ? await plan({ github, context, tags, version })
+              : { version, reuse: [] };
+            core.setOutput('version', selected.version);
+            core.setOutput('reuse', JSON.stringify(selected.reuse));
+            const linux = selected.reuse.find(item => item.name === 'desktop-linux-x64');
+            if (linux && !selected.reuse.some(item => item.name === 'desktop-win-x64')) {
+              core.setOutput('wsl', JSON.stringify(linux));
+              core.setOutput('source', `${linux.run_id} ${linux.id} ${linux.digest}`);
+            }
+
+      # Job steps record the resolved version even if a later runner never starts.
+      - name: Record nightly ${{ steps.meta.outputs.version }}
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          REUSE: ${{ steps.meta.outputs.reuse }}
+        run: |
+          echo "Nightly $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.[] | "Reusing \(.name) from run \(.run_id)"' <<< "$REUSE" >> "$GITHUB_STEP_SUMMARY"
+
+      # Windows needs the smoke-tested CLI before packaging. The other copies
+      # can wait until every missing platform has passed.
+      - name: Verify WSL source ${{ steps.meta.outputs.source }}
+        if: steps.meta.outputs.wsl != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARTIFACT: ${{ steps.meta.outputs.wsl }}
+        run: python3 -P -s .github/fork/stage-nightly.py "$VERSION" --restore
+      - name: Upload WSL runtime
+        if: steps.meta.outputs.wsl != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: wsl-runtime-x64
+          path: incoming/desktop-linux-x64/t3-${{ steps.meta.outputs.version }}-linux-x64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
 
   desktop-linux:
     if: inputs.stage == 'build' && (github.event_name == 'pull_request' || github.run_attempt == 1)
@@ -262,7 +303,7 @@ jobs:
         run: |
           {
             echo "CCACHE_DIR=$HOME/.cache/ccache"
-            echo "CCACHE_MAXSIZE=2G"
+            echo "CCACHE_MAXSIZE=512M"
             echo "CCACHE_COMPILERCHECK=%compiler% -v"
             echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
             echo "CCACHE_NOHASHDIR=true"
@@ -273,7 +314,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: fork-android-ccache-v1-${{ github.run_id }}
+          # Avoid a second copy on every dispatch. ccache checks individual compiler inputs.
+          key: fork-android-ccache-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/package.json', 'apps/mobile/modules/**/cpp/**') }}
           restore-keys: fork-android-ccache-v1-
 
       # The longest job, so saving the store here delays nothing.
