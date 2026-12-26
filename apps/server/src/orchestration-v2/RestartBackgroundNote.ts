@@ -19,6 +19,8 @@ import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest
 import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
 import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
@@ -32,6 +34,22 @@ function compactLabel(value: unknown, maxLength = MAX_LABEL_LENGTH): string | un
   if (text.length === 0) return undefined;
   if (text.length <= maxLength) return text;
   return `${graphemePrefix(text, maxLength - 1)}…`;
+}
+
+/** Keep the literal command, never the environment a shell wrapper passed to it. */
+export function backgroundCommandLabel(value: string): string {
+  const input = value.trim();
+  const shell = /^(?:\S*\/)?(?:ba|z|da)?sh\s+-l?c\s+(['"])([\s\S]*)\1$/.exec(input);
+  let command = (shell?.[2] ?? input).trimStart().replace(/^(?:\/usr\/bin\/)?env\s+/, "");
+  const assignment = /^[a-zA-Z_]\w*=(?:[^\s'"`\\;&|()]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")*\s+/;
+  while (/^[a-zA-Z_]\w*=/.test(command)) {
+    const prefix = assignment.exec(command);
+    if (!prefix) return "background command";
+    command = command.slice(prefix[0].length);
+  }
+  // Stop before expansions, redirects, another assignment or a second command.
+  const words = /^[\w./:@+-]+(?:[ \t]+[\w./:@+-]+)*(?=\s|$|[;&|<>])/.exec(command);
+  return compactLabel(words?.[0]) ?? "background command";
 }
 
 /** A bounded label that keeps its id suffix whole whenever it fits. */
@@ -71,11 +89,11 @@ export function cancelledTurnItemWork(
       };
     }
     case "command_execution":
+      // completionWake requests a result notification. Only the roster records an explicit wait.
       return {
         kind: item.monitor === true ? "monitor" : "shell",
-        label: compactLabel(item.input) ?? compactLabel(item.title) ?? "background command",
+        label: backgroundCommandLabel(item.input || item.title || ""),
         id: item.id,
-        ...(item.completionWake === "always" ? { awaited: true as const } : {}),
         ...owner,
       };
     case "dynamic_tool": {
@@ -163,6 +181,38 @@ const sessionEndReasons = {
   server_shutdown: "the T3 server shut down",
   server_restart: "the T3 server restarted",
 } satisfies Record<NonNullable<Work["sessionEnd"]>["reason"], string>;
+
+/** Check the launching run, even when a later run carries the note. Stop can target a
+ * completed run's background work without changing the run's status. */
+export const reportableBackgroundWork = Effect.fn("RestartBackgroundNote.reportableBackgroundWork")(
+  function* (
+    getThreadRecords: ProjectionStoreV2Shape["getThreadRecords"],
+    source: OrchestrationV2Run,
+    work: ReadonlyArray<Work>,
+  ) {
+    const isCommand = (entry: Work) => entry.kind === "shell" || entry.kind === "monitor";
+    if (!work.some(isCommand)) return work;
+    // Recovery loads only the latest ended run for a roster. An older run can own the shell.
+    const runIds = [...new Set(work.filter(isCommand).map((entry) => entry.runId ?? source.id))];
+    const { runs, turnItems } = yield* getThreadRecords(source.threadId, ["runs", "turnItems"], {
+      runIds,
+      turnItemTypes: ["run_interrupt_request"],
+      turnItemStatuses: ["completed"],
+      turnItemRunIds: [source.id, ...runIds],
+    });
+    const stopped = new Set(turnItems.map((item) => item.runId));
+    const finished = new Set(
+      runs
+        .filter((run) => run.status === "completed" || run.status === "waiting")
+        .map((run) => run.id),
+    );
+    return work.filter((entry) => {
+      if (!isCommand(entry)) return true;
+      const owner = entry.runId ?? source.id;
+      return finished.has(owner) && !stopped.has(source.id) && !stopped.has(owner);
+    });
+  },
+);
 
 export function stoppedBackgroundWork(
   work: Work,
@@ -922,10 +972,15 @@ export function pendingRestartCancelledBackgroundWork(input: {
   const sameThread = input.runs.filter((run) => run.providerThreadId === providerThreadId);
   const sources = sameThread.filter(
     (source) =>
-      (source.restartCancelledBackgroundWork?.length ?? 0) > 0 && runRanAfter(input.run, source),
+      source.status !== "rolled_back" &&
+      (source.restartCancelledBackgroundWork?.length ?? 0) > 0 &&
+      runRanAfter(input.run, source),
   );
   // Threads whose server never restarted carry no notes; skip every other lookup for them.
   if (sources.length === 0) return [];
+  const rolledBack = new Set(
+    input.runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
+  );
   const compactionMessageIds = input.compactionMessageIds();
   const isCompaction = (run: typeof input.run) => compactionMessageIds.has(run.userMessageId);
   if (isCompaction(input.run)) return [];
@@ -968,7 +1023,12 @@ export function pendingRestartCancelledBackgroundWork(input: {
     .filter((source) => latestPrompted === undefined || !runRanAfter(latestPrompted, source))
     .reduce<ReadonlyArray<Work>>(
       (work, source) =>
-        mergeRestartCancelledBackgroundWork(work, source.restartCancelledBackgroundWork ?? []),
+        mergeRestartCancelledBackgroundWork(
+          work,
+          (source.restartCancelledBackgroundWork ?? []).filter(
+            (entry) => entry.runId === undefined || !rolledBack.has(entry.runId),
+          ),
+        ),
       [],
     );
 }

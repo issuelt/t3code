@@ -53,6 +53,7 @@ import {
   cancelledTurnItemWork,
   mergeRestartCancelledBackgroundWork,
   latestStartedRun,
+  reportableBackgroundWork,
   stoppedBackgroundWork,
   neverStarted,
 } from "./RestartBackgroundNote.ts";
@@ -405,6 +406,12 @@ export const make = Effect.gen(function* () {
         item: OrchestrationV2ThreadProjection["turnItems"][number],
       ) => {
         if (!isBackgroundCapableTurnItemType(item.type)) return;
+        // Recovery loads only open provider turns. Their unfinished tools were still in the foreground.
+        if (
+          item.type !== "subagent" &&
+          projection.providerTurns.some((turn) => turn.id === item.providerTurnId)
+        )
+          return;
         const awaitingId = awaitingProviderThreadId(item, projection.runs);
         const ownProviderThread =
           item.providerThreadId === awaitingId
@@ -1204,6 +1211,21 @@ export const make = Effect.gen(function* () {
       for (const [providerThreadId, work] of cancelledBackgroundWork) {
         const noteRun = latestStartedRun(projection.runs, providerThreadId);
         if (noteRun === undefined) continue;
+        const report = yield* reportableBackgroundWork(
+          projections.getThreadRecords,
+          noteRun,
+          work,
+        ).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderRuntimeRecoveryError({
+                operation: "read-projections",
+                threadId: projection.thread.id,
+                cause,
+              }),
+          ),
+        );
+        if (report.length === 0) continue;
         // Use a separate event; stale run snapshots can overwrite intervening lifecycle changes.
         events.push({
           id: yield* allocateEventId(),
@@ -1216,7 +1238,7 @@ export const make = Effect.gen(function* () {
             runId: noteRun.id,
             restartCancelledBackgroundWork: mergeRestartCancelledBackgroundWork(
               noteRun.restartCancelledBackgroundWork ?? [],
-              work.map((entry) =>
+              report.map((entry) =>
                 stoppedBackgroundWork(
                   entry,
                   trigger === "startup" ? "server_restart" : "server_shutdown",

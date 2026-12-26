@@ -5724,6 +5724,67 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("clears a Codex wait at idle only after confirming the terminal is gone", () =>
+    Effect.gen(function* () {
+      let listing: "live" | "error" | "gone" = "live";
+      const listed = yield* Deferred.make<void>();
+      const { harness, thread, hasPendingBackgroundWork } = yield* openCodexHarness({
+        scenario: "codex-wait-recheck",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              yield* controller.emitCommand({
+                threadId,
+                turnId,
+                id: "server",
+                processId: "7",
+                status: "inProgress",
+                command: `/bin/bash -lc 'env MODE=local KEY="two words" npm run dev -- ${"x".repeat(250)}'`,
+              });
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+          onRequest: (method, _params, _ctrl, fallback) => {
+            if (method !== "thread/backgroundTerminals/list") return fallback();
+            if (listing === "error")
+              return Effect.fail(codexRpcError(method, -32603, "unavailable"));
+            return Deferred.succeed(listed, undefined).pipe(
+              Effect.as({
+                data: listing === "live" ? [{ processId: "7" }] : [],
+                nextCursor: null,
+              }),
+            );
+          },
+        },
+      });
+      yield* thread.turn("Start server");
+      yield* Deferred.await(listed);
+      const mark = {
+        providerThread: thread.currentProviderThread(),
+        taskIds: ["7"],
+        awaited: true,
+      };
+      assert.deepEqual((yield* harness.session.awaitBackgroundTasks!(mark)).matched, ["7"]);
+      const update = yield* harness.awaitEventOf(
+        "provider_thread.updated",
+        (e) => e.providerThread.pendingBackgroundTasks?.[0]?.awaited === true,
+      );
+      const label = update.providerThread.pendingBackgroundTasks?.[0]?.description ?? "";
+      assert.match(label, /^npm run dev/);
+      assert.isAtMost(label.length, 160);
+      assert.isTrue(yield* hasPendingBackgroundWork);
+      listing = "error";
+      assert.isTrue(yield* hasPendingBackgroundWork);
+      listing = "gone";
+      assert.isTrue(yield* hasPendingBackgroundWork);
+      yield* harness.awaitEventOf(
+        "provider_thread.updated",
+        (e) => e.providerThread.pendingBackgroundTasks?.length === 0,
+      );
+      assert.isFalse(yield* hasPendingBackgroundWork);
+      assert.deepEqual((yield* harness.session.awaitBackgroundTasks!(mark)).matched, []);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("settles a command Codex never completed once its terminal is gone", () =>
     Effect.gen(function* () {
       const {

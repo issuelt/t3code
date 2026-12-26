@@ -89,6 +89,7 @@ import {
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
   latestStartedRun,
+  reportableBackgroundWork,
   stoppedBackgroundWork,
   mergeRestartCancelledBackgroundWork,
 } from "./RestartBackgroundNote.ts";
@@ -1797,17 +1798,31 @@ export const layerWithOptions = (
           const { threadId, providerSessionId, lostWork, lostItems, endReason } = released;
           if (lostWork.length === 0 && lostItems.length === 0) return;
           const now = yield* DateTime.now;
-          const { thread, runs, turnItems } = yield* projectionStore.getThreadRecords(
-            threadId,
-            ["runs", "turnItems"],
-            {
-              turnItemTypes: lostWorkItemTypes,
-              turnItemStatuses: lostItems.length === 0 ? [] : lostTurnItemStatuses,
-            },
-          );
+          const { thread, runs, turnItems, providerTurns } =
+            yield* projectionStore.getThreadRecords(
+              threadId,
+              ["runs", "turnItems", "providerTurns"],
+              {
+                providerTurnIds: lostItems.flatMap((item) => item.providerTurnId ?? []),
+                turnItemTypes: lostWorkItemTypes,
+                turnItemStatuses: lostItems.length === 0 ? [] : lostTurnItemStatuses,
+              },
+            );
           if (thread.deletedAt !== null) return;
           // Either this release or the run's consumer ended it; a late completion means it finished.
-          const lostItemIds = new Set(lostItems.map((item) => item.id));
+          // A foreground tool cut off with its turn is already explained by that turn's outcome.
+          const completedTurns = new Set(
+            providerTurns.filter((turn) => turn.status === "completed").map((turn) => turn.id),
+          );
+          const lostItemIds = new Set(
+            lostItems
+              .filter(
+                (item) =>
+                  item.type === "subagent" ||
+                  (item.providerTurnId !== null && completedTurns.has(item.providerTurnId)),
+              )
+              .map((item) => item.id),
+          );
           const lost = [
             ...lostWork.map((work) => ({ providerThreadId: released.providerThreadId, work })),
             ...turnItems.flatMap((item) => {
@@ -1823,18 +1838,21 @@ export const layerWithOptions = (
             const run = latestStartedRun(runs, providerThreadId);
             if (run === undefined) continue;
             const entry = workByRun.get(run.id) ?? { run, work: [] };
-            const reason =
-              endReason === "delegate_finished" &&
-              (run.status === "interrupted" || run.status === "cancelled")
-                ? "stopped"
-                : (endReason ?? "provider_exit");
-            entry.work.push(stoppedBackgroundWork(work, reason, endedAt ?? now));
+            entry.work.push(
+              stoppedBackgroundWork(work, endReason ?? "provider_exit", endedAt ?? now),
+            );
             workByRun.set(run.id, entry);
           }
           if (workByRun.size === 0) return;
           const events: Array<OrchestrationV2DomainEvent> = [];
           const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
           for (const { run, work } of workByRun.values()) {
+            const report = yield* reportableBackgroundWork(
+              projectionStore.getThreadRecords,
+              run,
+              work,
+            );
+            if (report.length === 0) continue;
             events.push({
               id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
               type: "run.background-work-cancelled",
@@ -1846,7 +1864,7 @@ export const layerWithOptions = (
                 runId: run.id,
                 restartCancelledBackgroundWork: mergeRestartCancelledBackgroundWork(
                   run.restartCancelledBackgroundWork ?? [],
-                  work,
+                  report,
                 ),
               },
             });
@@ -1862,7 +1880,7 @@ export const layerWithOptions = (
               },
             });
           }
-          yield* eventSink.writeWithEffects({ events, effects });
+          if (events.length > 0) yield* eventSink.writeWithEffects({ events, effects });
         },
       );
 

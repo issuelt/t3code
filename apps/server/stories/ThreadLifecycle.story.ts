@@ -33,6 +33,107 @@ describe("Spec: Thread Lifecycle (Settle and Archive)", () => {
     );
   });
 
+  it.effect.each(["restart", "exit", "rollback"] as const)(
+    "a Codex completion wake alone never restarts a finished worker after %s",
+    (end) => {
+      const story = Story.make({
+        name: "codex-unmarked-restart",
+        continueThreadsAfterServerUpdate: true,
+        providers: { codex: { backgroundTasksEndWithProcess: true } },
+      });
+      const thread = Thread.ref("codex-unmarked");
+      return story(
+        Story.runningTurn(thread, "start a dev server"),
+        Story.emit(
+          Provider.turnItem(thread, {
+            id: "cmd:web",
+            type: "command_execution",
+            status: "running",
+            input: "/bin/zsh -lc 'MODE=test npm run dev'",
+            completionWake: "always",
+          }),
+        ),
+        Story.emit(Provider.turnCompleted(thread)),
+        end === "restart" ? Story.reconcile("startup") : Story.emit(Provider.streamEnded(thread)),
+        Story.runs(thread, ["completed"]),
+        Story.projection(thread, (p) => {
+          const work = p.runs[0]?.restartCancelledBackgroundWork;
+          assert.equal(work?.[0]?.label, "npm run dev");
+          assert.equal(
+            work?.[0]?.sessionEnd?.reason,
+            end === "restart" ? "server_restart" : "provider_exit",
+          );
+          assert.isUndefined(work?.[0]?.awaited);
+        }),
+        ...(end === "rollback"
+          ? [
+              Story.when(Thread.rollback(thread, 0, { restoreFiles: false })),
+              Story.call(Provider.rollbackThread, { threadId: thread }),
+              Story.succeed(Provider.rollbackThread),
+              Story.runs(thread, ["rolled_back"]),
+            ]
+          : []),
+        Story.when(Thread.send(thread, "check the server")),
+        Story.turnStarts(
+          thread,
+          end === "rollback" ? "check the server" : /npm run dev.*(server restart|process exited)/,
+        ),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
+
+  it.effect(
+    "Stop after completion suppresses a loss note even when the provider exits during Stop",
+    () => {
+      const thread = Thread.ref("stop-after-completion");
+      return Story.make({
+        name: "stop-after-completion",
+        providers: { codex: { backgroundTasksEndWithProcess: true } },
+      })(
+        Story.runningTurn(thread, "start a server and wait"),
+        Story.emit(
+          Provider.backgroundTasks(thread, [{ taskId: "server", kind: "command", awaited: true }]),
+        ),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.stop(thread)),
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.emit(Provider.streamEnded(thread)),
+        Story.succeed(Provider.interruptTurn),
+        Story.projection(thread, (p) =>
+          assert.isUndefined(p.runs[0]?.restartCancelledBackgroundWork),
+        ),
+      );
+    },
+  );
+
+  it.effect("a provider exit during a foreground command leaves no background note", () => {
+    const thread = Thread.ref("foreground-exit");
+    return Story.make({
+      name: "foreground-exit",
+      providers: { codex: { backgroundTasksEndWithProcess: true } },
+    })(
+      Story.runningTurn(thread, "run tests"),
+      Story.emit(Provider.commandItem(thread, { id: "tests", command: "npm test" })),
+      Story.emit(
+        Provider.turnItem(thread, {
+          id: "read",
+          type: "dynamic_tool",
+          toolName: "Read",
+          input: {},
+          status: "running",
+        }),
+      ),
+      Story.emit(Provider.streamEnded(thread)),
+      Story.call(Provider.interruptTurn, { threadId: thread }),
+      Story.succeed(Provider.interruptTurn),
+      Story.runs(thread, ["failed"]),
+      Story.projection(thread, (p) =>
+        assert.isUndefined(p.runs[0]?.restartCancelledBackgroundWork),
+      ),
+    );
+  });
+
   it.effect.each(["settle", "idle", "restart", "exit"] as const)(
     "reports a command lost at %s once, even after restart, without waking the thread",
     (end) => {

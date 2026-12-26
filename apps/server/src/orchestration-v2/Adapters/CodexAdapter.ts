@@ -206,6 +206,7 @@ import {
   MCP_APP_OUTPUT_KEY,
   MCP_APP_RESOURCE_SCHEME,
 } from "@t3tools/shared/mcpApp";
+import { backgroundCommandLabel } from "../RestartBackgroundNote.ts";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import {
   ProviderAdapterDriverCreateError,
@@ -3761,7 +3762,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 kind: "command",
                 taskId: item.id,
                 runId: context.input.runId,
-                description: `Codex terminal ${item.processId}`,
+                description: backgroundCommandLabel(item.command),
                 awaited: true,
                 ...(needsUserAction ? { needsUserAction: true } : {}),
               });
@@ -4088,6 +4089,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               if (page.nextCursor === null) break;
               cursor = page.nextCursor;
             }
+            // The first event resets the idle timer and can interrupt the probe that sent it.
             yield* turnTerminalizationPermit.withPermits(1)(
               Effect.gen(function* () {
                 const context = (yield* Ref.get(settledTurns)).get(nativeTurnId);
@@ -4128,7 +4130,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     new Set([...(current.get(nativeTurnId) ?? []), ...exited]),
                   ),
                 );
-              }),
+              }).pipe(Effect.uninterruptible),
             );
           },
           Effect.timeout("10 seconds"),
@@ -7016,7 +7018,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             tasks: commands.map((command) => ({
               kind: "command" as const,
               taskId: command.id,
-              description: command.command,
+              description: backgroundCommandLabel(command.command),
               runId: context.input.runId,
             })),
           });
@@ -10326,10 +10328,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           awaitBackgroundTasks,
           // Idle release can beat delayed subagent resumes: Codex reports them completed between turns with no resume-expected signal.
           hasPendingBackgroundWork: Effect.gen(function* () {
-            for (const items of (yield* Ref.get(runningCommandItemsByTurn)).values()) {
-              if (items.size > 0) {
-                return true;
+            // Codex can omit item/completed even after the first terminal list showed a live shell.
+            // Retry at idle, off the per-event path, while an explicit wait holds the thread open.
+            const commands = yield* Ref.get(runningCommandItemsByTurn);
+            if (commands.size > 0) {
+              const settled = yield* Ref.get(settledTurns);
+              for (const [turnId, items] of commands) {
+                const nativeId = settled.get(turnId)?.providerThread.nativeThreadRef?.nativeId;
+                if (nativeId == null) continue;
+                const tasks = rootProviderThreads.get(nativeId)?.pendingBackgroundTasks;
+                if (tasks?.some((task) => task.awaited && items.has(task.taskId))) {
+                  yield* settleExitedCommandItems(nativeId, turnId);
+                }
               }
+              // Keep this probe's session open for any final events it just queued.
+              return true;
             }
             for (const items of (yield* Ref.get(runningDynamicToolsByTurn)).values()) {
               if (items.size > 0) {

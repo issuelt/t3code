@@ -854,6 +854,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
         Story.projection(child, (p) => {
           if (end === "delete") assert.isEmpty(p.providerSessions);
           assert.isEmpty(p.providerThreads[0]?.pendingBackgroundTasks ?? []);
+          assert.isUndefined(p.runs[0]?.restartCancelledBackgroundWork);
         }),
         Story.reconcile("startup"),
         Story.runs(child, end === "stop" ? ["completed"] : []),
