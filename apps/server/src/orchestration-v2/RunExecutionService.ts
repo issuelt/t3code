@@ -1565,6 +1565,8 @@ export const layer: Layer.Layer<
         const promptAccepted = yield* Deferred.make<boolean>();
         let joinedSteers: JoinedSteers | undefined;
         const settlePrompt = input.onPromptAccepted?.pipe(
+          // A running event can share this transaction. Only retry before any writes.
+          Effect.retry({ times: 2, while: (error) => error._tag === "ProjectionStoreReadError" }),
           Effect.map((joined) => {
             joinedSteers = joined;
           }),
@@ -2930,20 +2932,25 @@ export const layer: Layer.Layer<
                     ),
                   );
         yield* Effect.andThen(shouldStart, startTurn).pipe(
-          // An accepted prompt can precede the running event. Stop must not release the
-          // joined messages for another send while that event is still in transit.
-          Effect.tap(() =>
-            settlePrompt !== undefined && !rootTurnOwnershipChecked
-              ? threadCommands.withLock(input.run.threadId, settlePrompt)
-              : Effect.void,
-          ),
-          // An interrupted send may have arrived, so only an error counts as a refusal.
-          Effect.onExit((exit) =>
-            Deferred.succeed(
-              promptAccepted,
-              Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause),
-            ),
-          ),
+          Effect.onExit((exit) => {
+            // An interrupted send may have arrived, so only an error counts as a refusal.
+            if (Exit.isFailure(exit)) {
+              return Deferred.succeed(promptAccepted, Cause.hasInterruptsOnly(exit.cause));
+            }
+            const accepted = Deferred.succeed(promptAccepted, true);
+            if (!settlePrompt || rootTurnOwnershipChecked) return accepted;
+            // Settle before Stop can release the messages. If storage fails, keep the
+            // consumer alive to retry with the first running event.
+            return threadCommands.withLock(input.run.threadId, settlePrompt).pipe(
+              Effect.catchCause(() =>
+                Effect.logWarning("Failed to record joined messages before the running event", {
+                  runId: input.run.id,
+                  attemptId: input.attempt.id,
+                }),
+              ),
+              Effect.ensuring(accepted),
+            );
+          }),
           Effect.tap(() => launches.accepted(input.attempt.id)),
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.

@@ -9,6 +9,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Provider turn startup", () => {
@@ -230,6 +231,55 @@ describe("Spec: Provider turn startup", () => {
               Story.emit(Provider.turnCompleted(thread)),
               Story.runs(thread, ["interrupted", "cancelled", "completed"]),
             ],
+      );
+    },
+  );
+
+  it.effect.each(["once", "until running"] as const)(
+    "joined messages stay delivered when the acceptance read fails %s",
+    (failure) => {
+      const thread = Thread.ref("joined-steer-read");
+      let failReads = false;
+      let failed = false;
+      return Story.make({
+        name: "joined-steer-read",
+        providers: {
+          codex: { driver: "codex", reportsSteerAcceptance: true, scriptOpenSession: true },
+        },
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getRun: (threadId, runId) =>
+            Effect.suspend(() => {
+              if (!failReads) return store.getRun(threadId, runId);
+              failed = true;
+              failReads = failure === "until running";
+              return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
+            }),
+        }),
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "A")),
+        Story.when(Thread.steer(thread, "B")),
+        Story.succeed(Provider.openSession),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\nA\n\nB" }),
+        Story.projection(thread, () => {
+          failReads = true;
+        }),
+        Story.succeed(Provider.startTurn),
+        Story.projection(thread, ({ runs }) => {
+          assert.isTrue(failed);
+          assert.equal(runs[0]?.status, "running");
+          failReads = false;
+        }),
+        ...(failure === "once" ? [Story.runs(thread, ["running", "cancelled", "cancelled"])] : []),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "next")),
+        Story.turnStarts(thread, "next"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed", "cancelled", "cancelled", "completed"]),
       );
     },
   );
