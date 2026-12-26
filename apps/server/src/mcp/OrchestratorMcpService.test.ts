@@ -4788,6 +4788,18 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
         ["thread:ordinary"],
       );
       assert.equal(listed.total, 1);
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("settle:ordinary"),
+        threadId: ThreadId.make("thread:ordinary"),
+      });
+      const active = yield* mcp.listThreads(client, { allProjects: true, settled: false });
+      assert.equal(active.total, 0);
+      const settled = yield* mcp.listThreads(client, { allProjects: true, settled: true });
+      assert.deepStrictEqual(
+        settled.threads.map((row) => row.threadId),
+        ["thread:ordinary"],
+      );
     }).pipe(Effect.provide(layerOrchestratorMcp())),
   );
 

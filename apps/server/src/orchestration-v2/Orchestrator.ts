@@ -260,6 +260,7 @@ import {
   type OlderSettledThreadsListing,
   type ActiveShellIndexEntry,
   type ActiveThreadListEntry,
+  type ActiveThreadListQuery,
   type ActiveThreadPage,
   type ActiveThreadPageQuery,
   type OlderSettledThreadsQuery,
@@ -702,10 +703,7 @@ export interface OrchestratorV2Shape {
     OrchestratorV2Error
   >;
   readonly listActiveThreads: (
-    projectId?: ProjectId,
-    liveCandidatesOnly?: boolean,
-    threadId?: ThreadId,
-    archived?: boolean,
+    query: ActiveThreadListQuery,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, OrchestratorV2Error>;
   readonly listActiveThreadPage: (
     query: ActiveThreadPageQuery,
@@ -21922,13 +21920,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     listActiveShellIndex: Effect.fn("OrchestratorV2.listActiveShellIndex")(function () {
       return projectionStore.listActiveShellIndex().pipe(Effect.mapError(shellProjectionError));
     }),
-    listActiveThreads: Effect.fn("OrchestratorV2.listActiveThreads")(
-      function (projectId, liveCandidatesOnly, threadId, archived) {
-        return projectionStore
-          .listActiveThreads(projectId, liveCandidatesOnly, threadId, archived)
-          .pipe(Effect.mapError(shellProjectionError));
-      },
-    ),
+    listActiveThreads: Effect.fn("OrchestratorV2.listActiveThreads")(function (query) {
+      return projectionStore.listActiveThreads(query).pipe(Effect.mapError(shellProjectionError));
+    }),
     listActiveThreadPage: Effect.fn("OrchestratorV2.listActiveThreadPage")(function (query) {
       return projectionStore
         .listActiveThreadPage(query)

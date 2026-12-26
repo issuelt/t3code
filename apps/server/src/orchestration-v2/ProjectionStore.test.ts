@@ -8268,23 +8268,52 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
         VALUES ('list-running', ${activeThreadId}, 1, ${driver}, ${providerInstanceId}, 'running', ${now}, '{}'),
                ('list-queued', ${otherThreadId}, 1, ${driver}, ${providerInstanceId}, 'queued', ${now}, '{}')`;
-      const candidates = yield* projectionStore.listActiveThreads(undefined, true);
+      const candidates = yield* projectionStore.listActiveThreads({ liveCandidatesOnly: true });
       assert.includeMembers(
         candidates.map((thread) => thread.id),
         [activeThreadId, otherThreadId],
       );
-      const projectCandidates = yield* projectionStore.listActiveThreads(projectId, true);
+      const projectCandidates = yield* projectionStore.listActiveThreads({
+        projectId,
+        liveCandidatesOnly: true,
+      });
       assert.isTrue(projectCandidates.some((thread) => thread.id === activeThreadId));
       assert.isTrue(projectCandidates.every((thread) => thread.projectId === projectId));
       assert.isFalse(projectCandidates.some((thread) => thread.id === forkThreadId));
-      const ordinary = yield* projectionStore.listActiveThreads(projectId);
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.settledOverride', 'settled')
+        WHERE thread_id = ${forkThreadId}`;
+      const ordinary = yield* projectionStore.listActiveThreads({ projectId });
       assert.isTrue(ordinary.some((thread) => thread.id === forkThreadId));
       assert.isFalse(ordinary.some((thread) => thread.id === archivedThreadId));
       assert.deepEqual(
-        (yield* projectionStore.listActiveThreads(projectId, false, undefined, true)).map(
+        (yield* projectionStore.listActiveThreads({ projectId, archived: true })).map(
           (thread) => thread.id,
         ),
         [archivedThreadId],
+      );
+      const traced = traceSqlStatements();
+      const unsettled = yield* projectionStore
+        .listActiveThreads({ settled: false })
+        .pipe(Effect.withTracer(traced.tracer));
+      assert.deepEqual(
+        unsettled.filter((thread) => thread.projectId === projectId),
+        ordinary.filter((thread) => thread.settledOverride !== "settled"),
+      );
+      const query = traced.statements.find((statement) =>
+        statement.includes("AS settled_override"),
+      );
+      assert.isDefined(query);
+      // The unfiltered list can scan the same index but still read every payload.
+      assert.include(
+        query,
+        "json_extract(t.payload_json, '$.settledOverride') END IS NOT 'settled'",
+      );
+      const plan = yield* queryPlan(query);
+      assert.include(plan.join("\n"), "orchestration_v2_projection_threads_active_shell_idx");
+      assert.deepEqual(
+        yield* projectionStore.listActiveThreads({ projectId, settled: true }),
+        ordinary.filter((thread) => thread.settledOverride === "settled"),
       );
 
       // A page can cut through a timestamp tie whose ids sort differently in SQLite and JS.
@@ -15206,7 +15235,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const mayBeLive = Effect.gen(function* () {
           const ids = new Set<string>(cases.map(([id]) => id));
           const index = yield* store.listActiveShellIndex();
-          const live = yield* store.listActiveThreads(projectId, true);
+          const live = yield* store.listActiveThreads({ projectId, liveCandidatesOnly: true });
           const flagged = index.filter((entry) => ids.has(entry.id));
           assert.deepEqual(
             live.map((entry) => entry.id).toSorted(),

@@ -1011,6 +1011,11 @@ it.effect(
       yield* create("shelved", "first");
       yield* create("elsewhere", "second");
       yield* commands.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("fleet-archived:settle"),
+        threadId: ThreadId.make("elsewhere"),
+      });
+      yield* commands.dispatch({
         type: "thread.archive",
         commandId: CommandId.make("fleet-archived:archive"),
         threadId: ThreadId.make("shelved"),
@@ -1031,6 +1036,8 @@ it.effect(
             ),
           );
         const first = ProjectId.make("first");
+        expect(yield* list({ settled: false })).toEqual(["kept"]);
+        expect(yield* list({ settled: true })).toEqual(["elsewhere"]);
         for (const archived of [undefined, false]) {
           const input = archived === undefined ? {} : { archived };
           expect(yield* list(input)).toEqual(["elsewhere", "kept"]);

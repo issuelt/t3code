@@ -44,7 +44,6 @@ import {
   reusedRequestIdMessage,
   threadListRowsWithinBudget,
   threadManagementFailure,
-  threadSettlement,
   threadStatus,
 } from "../mcp/OrchestratorMcpService.ts";
 import {
@@ -276,6 +275,7 @@ const make = Effect.gen(function* () {
           projectId,
           includeSubagents: input.includeSubagents !== false,
           archived,
+          settled: input.settled,
         })
         .pipe(Effect.mapError(threadManagementFailure));
       const nowMs = yield* Clock.currentTimeMillis;
@@ -283,7 +283,6 @@ const make = Effect.gen(function* () {
         input.titleContains === undefined ? undefined : foldSearchText(input.titleContains);
       const candidates = entries.filter(
         (thread) =>
-          (input.settled === undefined || threadSettlement(thread).settled === input.settled) &&
           (titleContains === undefined || foldSearchText(thread.title).includes(titleContains)) &&
           (input.snoozed !== true ||
             (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)),

@@ -48,6 +48,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import type {
   ActiveThreadListEntry,
+  ActiveThreadListQuery,
   ProjectionRecordField,
   ProjectionRecordFilter,
   ProjectionRecords,
@@ -634,14 +635,9 @@ export interface ThreadManagementServiceShape {
   readonly getLatestRunResults: Orchestrator.OrchestratorV2["Service"]["getLatestRunResults"];
   readonly getThreadTitles: Orchestrator.OrchestratorV2["Service"]["getThreadTitles"];
   /** Omit `projectId` to list every project's threads. Side chats and workflow steps are never listed. */
-  readonly listProjectThreads: (input: {
-    readonly threadId?: ThreadId | undefined;
-    readonly projectId?: ProjectId | undefined;
-    readonly includeSubagents: boolean;
-    readonly liveCandidatesOnly?: boolean;
-    /** Lists archived threads instead of active ones. */
-    readonly archived?: boolean;
-  }) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ThreadManagementError>;
+  readonly listProjectThreads: (
+    input: ActiveThreadListQuery & { readonly includeSubagents: boolean },
+  ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ThreadManagementError>;
   readonly registerCoordinationRequest: (input: {
     readonly requesterThreadId: ThreadId;
     readonly responder: FleetActor;
@@ -1134,30 +1130,28 @@ const make = Effect.gen(function* () {
     );
 
   const listProjectThreads: ThreadManagementServiceShape["listProjectThreads"] = (input) =>
-    orchestrator
-      .listActiveThreads(input.projectId, input.liveCandidatesOnly, input.threadId, input.archived)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new ThreadManagementProjectThreadsListError({
-              projectId: input.projectId,
-              cause,
-            }),
-        ),
-        Effect.map((threads) =>
-          threads
-            .filter((thread) =>
-              input.includeSubagents
-                ? thread.lineage.sideChat !== true && thread.lineage.workflowStep !== true
-                : isListedThreadLineage(thread.lineage) && !isDelegatedAppThread(thread),
-            )
-            .toSorted(
-              (left, right) =>
-                DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
-                right.id.localeCompare(left.id),
-            ),
-        ),
-      );
+    orchestrator.listActiveThreads(input).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ThreadManagementProjectThreadsListError({
+            projectId: input.projectId,
+            cause,
+          }),
+      ),
+      Effect.map((threads) =>
+        threads
+          .filter((thread) =>
+            input.includeSubagents
+              ? thread.lineage.sideChat !== true && thread.lineage.workflowStep !== true
+              : isListedThreadLineage(thread.lineage) && !isDelegatedAppThread(thread),
+          )
+          .toSorted(
+            (left, right) =>
+              DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
+              right.id.localeCompare(left.id),
+          ),
+      ),
+    );
 
   const dispatchMessage = Effect.fn("ThreadManagementService.dispatchMessage")(function* (
     input: ThreadManagementSendInput,

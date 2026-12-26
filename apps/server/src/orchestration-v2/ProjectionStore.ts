@@ -876,6 +876,15 @@ export type ActiveThreadListEntry = Pick<
   | "updatedAt"
 >;
 
+export interface ActiveThreadListQuery {
+  readonly projectId?: ProjectId | undefined;
+  readonly threadId?: ThreadId | undefined;
+  readonly liveCandidatesOnly?: boolean;
+  readonly settled?: boolean | undefined;
+  /** Lists archived threads instead of active ones. */
+  readonly archived?: boolean;
+}
+
 export interface ActiveThreadPageQuery {
   readonly projectId: ProjectId | null;
   readonly cursor: number;
@@ -1037,15 +1046,8 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<ActiveShellIndexEntry>,
     ProjectionStoreV2Error
   >;
-  /**
-   * Active threads, optionally limited to one project or to candidates for a live status.
-   * `archived` lists archived threads instead.
-   */
   readonly listActiveThreads: (
-    projectId?: ProjectId,
-    liveCandidatesOnly?: boolean,
-    threadId?: ThreadId,
-    archived?: boolean,
+    query: ActiveThreadListQuery,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ProjectionStoreV2Error>;
   readonly listActiveThreadPage: (
     query: ActiveThreadPageQuery,
@@ -14924,18 +14926,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return { total, threads: threads.slice(start, start + limit) };
     }, Effect.mapError(shellSnapshotReadError));
 
-    const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (
-      projectId?: ProjectId,
-      liveCandidatesOnly?: boolean,
-      threadId?: ThreadId,
-      archived?: boolean,
-    ) {
-      // After ANALYZE SQLite can scan the table and parse every payload for PR links.
-      // The active shell index stores whether a thread has links.
+    const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* ({
+      projectId,
+      liveCandidatesOnly,
+      threadId,
+      archived,
+      settled,
+    }: ActiveThreadListQuery) {
+      // After ANALYZE SQLite can scan the table and parse every payload. The active shell
+      // index stores both the settlement override and whether a thread has PR links.
       const index =
-        liveCandidatesOnly && threadId === undefined
+        !archived &&
+        threadId === undefined &&
+        (liveCandidatesOnly || (settled === false && projectId === undefined))
           ? sql`INDEXED BY orchestration_v2_projection_threads_active_shell_idx`
           : sql``;
+      const settlement =
+        settled === undefined
+          ? sql``
+          : settled
+            ? sql`AND ${indexedField("$.settledOverride")} IS 'settled'`
+            : sql`AND ${indexedField("$.settledOverride")} IS NOT 'settled'`;
       const rows = yield* sql<{
         readonly thread_id: string;
         readonly project_id: string;
@@ -14974,6 +14985,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${archived ? sql`AND t.archived_at IS NOT NULL` : sql`AND t.archived_at IS NULL`}
           ${projectId === undefined ? sql`` : sql`AND t.project_id = ${projectId}`}
           ${threadId === undefined ? sql`` : sql`AND t.thread_id = ${threadId}`}
+          ${settlement}
           ${liveCandidatesOnly ? sql`AND (${mayBeLiveSql})` : sql``}
       `;
       return rows.map((row): ActiveThreadListEntry => ({

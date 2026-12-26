@@ -1160,7 +1160,7 @@ function threadTitle(input: {
   return detail.length <= 80 ? detail : `${graphemePrefix(detail, 77)}...`;
 }
 
-export function threadSettlement(
+function threadSettlement(
   thread: Pick<OrchestrationV2ThreadShell, "settledOverride" | "settledAt">,
 ): Pick<OrchestratorMcpThreadListItem, "settled" | "settledAt"> {
   const settled = thread.settledOverride === "settled";
@@ -4608,6 +4608,7 @@ const make = Effect.gen(function* () {
               projectId: projectId ?? undefined,
               includeSubagents: input.includeSubagents !== false,
               archived,
+              settled: input.settled,
               // The index can rule out inactive threads. Shells still determine the exact status.
               liveCandidatesOnly:
                 !archived &&
@@ -4645,10 +4646,6 @@ const make = Effect.gen(function* () {
         const titleContains =
           input.titleContains === undefined ? undefined : foldSearchText(input.titleContains);
         const candidates = listing
-          .filter(
-            (thread) =>
-              input.settled === undefined || threadSettlement(thread).settled === input.settled,
-          )
           .filter(
             (thread) =>
               titleContains === undefined || foldSearchText(thread.title).includes(titleContains),
