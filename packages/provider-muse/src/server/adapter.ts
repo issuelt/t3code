@@ -2164,6 +2164,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             yield* handleNotification(method, data).pipe(Effect.catch(failHost));
         }).pipe(eventPermit.withPermits(1));
         if (continuation) return;
+        let promptOffered = false;
         yield* Effect.gen(function* () {
           if (compact) {
             // The turn's terminal reports a declined compaction; only a broken host fails the command.
@@ -2186,6 +2187,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               (root) => museCanonicalPath(root).pipe(Effect.flatMap(museWorkspaceRoot)),
             );
             yield* turnInput.onPromptOffer ?? Effect.void;
+            promptOffered = true;
             const result = yield* request(
               "turn/start",
               {
@@ -2223,6 +2225,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           }
         }).pipe(
           Effect.onError((cause) => {
+            if (!compact && !promptOffered && Cause.hasInterruptsOnly(cause)) {
+              return eventPermit.withPermits(1)(finish(turn, "interrupted"));
+            }
             const error = Cause.squash(cause);
             const detail = isProtocolError(error)
               ? error.detail

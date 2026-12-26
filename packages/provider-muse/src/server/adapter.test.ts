@@ -968,6 +968,28 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
+  it.effect("reports Stop before the prompt leaves T3 as an interruption", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const { harness, thread } = yield* openMuse(fake);
+      const ready = yield* Deferred.make<void>();
+      const starting = yield* thread
+        .startTurn("Never sent", {
+          onPromptOffer: Deferred.succeed(ready, undefined).pipe(Effect.andThen(Effect.never)),
+        })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(ready);
+      yield* Fiber.interrupt(starting);
+      const terminal = yield* harness.awaitEventOf("turn.terminal");
+      assert.strictEqual(terminal.status, "interrupted");
+      assert.isNull(terminal.failure);
+      assert.isFalse(fake.calls.some((call) => call.method === "turn/start"));
+      assert.isFalse(
+        harness.eventsOf("turn_item.updated").some(({ turnItem }) => turnItem.type === "error"),
+      );
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
   it.effect("serializes interruption behind pending turn admission without losing the target", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();
