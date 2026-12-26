@@ -5947,6 +5947,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       };
       const turn = makeTurn(turnInput, providerTurn, { scope: "", awaitingStart });
       if (!isContinuation(turnInput)) {
+        turn.unsent = true;
         turn.promptId = nativeId;
         turn.awaitingFirstMessage = true;
       }
@@ -6554,13 +6555,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 }
               }
               const promptId = turnPromptId(sessionId, turnInput.attemptId, yield* DateTime.now);
-              const begin = beginTurn(state, turnInput, promptId, afterUnsettled).pipe(
-                Effect.tap((turn) =>
-                  Effect.sync(() => {
-                    turn.unsent = true;
-                  }),
-                ),
-              );
+              const begin = beginTurn(state, turnInput, promptId, afterUnsettled);
               if (stillStopping) {
                 yield* begin;
                 return yield* finishTurn(state, {
@@ -6662,6 +6657,19 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         },
         (effect, turnInput) =>
           effect.pipe(
+            // A cancelled start owns only its unsent turn. Sent turns need a native interrupt.
+            Effect.onInterrupt(() =>
+              lock.withPermit(
+                Effect.suspend(() => {
+                  const state = threads.get(
+                    turnInput.providerThread.nativeThreadRef?.nativeId ?? "",
+                  );
+                  return state?.active?.input === turnInput && state.active.unsent
+                    ? finishTurn(state, { status: "interrupted" })
+                    : Effect.void;
+                }),
+              ),
+            ),
             Effect.mapError((cause) =>
               isProviderAdapterError(cause)
                 ? cause

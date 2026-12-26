@@ -972,14 +972,7 @@ describe("MuseAdapter", () => {
     Effect.gen(function* () {
       const fake = yield* makeMuse();
       const { harness, thread } = yield* openMuse(fake);
-      const ready = yield* Deferred.make<void>();
-      const starting = yield* thread
-        .startTurn("Never sent", {
-          onPromptOffer: Deferred.succeed(ready, undefined).pipe(Effect.andThen(Effect.never)),
-        })
-        .pipe(Effect.forkScoped);
-      yield* Deferred.await(ready);
-      yield* Fiber.interrupt(starting);
+      yield* AdapterHarness.interruptBeforeOffer(thread);
       const terminal = yield* harness.awaitEventOf("turn.terminal");
       assert.strictEqual(terminal.status, "interrupted");
       assert.isNull(terminal.failure);
@@ -990,31 +983,38 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
-  it.effect("serializes interruption behind pending turn admission without losing the target", () =>
-    Effect.gen(function* () {
-      const fake = yield* makeMuse();
-      const { harness, thread } = yield* openMuse(fake);
-      const admission = pendingPromise<Record<string, unknown>>();
-      fake.queueResponse("turn/start", admission.promise);
-      const starting = yield* thread.startTurn("Hello Muse").pipe(Effect.forkScoped);
-      const call = yield* fake.takeCall("turn/start");
-      const running = yield* harness.awaitEventOf(
-        "provider_turn.updated",
-        (event) => event.providerTurn.status === "running",
-      );
-      const stopping = yield* harness.session
-        .interruptTurn({
-          providerThread: thread.currentProviderThread(),
-          providerTurnId: running.providerTurn.id,
-        })
-        .pipe(Effect.forkScoped);
-      admission.resolve({ turnId: call.commandId });
-      const turn = yield* Fiber.join(starting);
-      assert.strictEqual((yield* fake.takeCall("turn/interrupt")).params.turnId, call.commandId);
-      yield* fake.emit("turn/completed", { turnId: call.commandId, terminal: "cancelled" });
-      yield* Fiber.join(stopping);
-      assert.strictEqual((yield* turn.awaitTerminal()).status, "interrupted");
-    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  it.effect.each([false, true])(
+    "interrupts a submitted turn even if T3 stopped waiting for its reply (cancelled: %s)",
+    (cancelStart) =>
+      Effect.gen(function* () {
+        const fake = yield* makeMuse();
+        const { harness, thread } = yield* openMuse(fake);
+        const admission = pendingPromise<Record<string, unknown>>();
+        fake.queueResponse("turn/start", admission.promise);
+        const starting = yield* thread.startTurn("Hello Muse").pipe(Effect.forkScoped);
+        const call = yield* fake.takeCall("turn/start");
+        const running = yield* harness.awaitEventOf(
+          "provider_turn.updated",
+          (event) => event.providerTurn.status === "running",
+        );
+        if (cancelStart) yield* Fiber.interrupt(starting);
+        const stopping = yield* harness.session
+          .interruptTurn({
+            providerThread: thread.currentProviderThread(),
+            providerTurnId: running.providerTurn.id,
+          })
+          .pipe(Effect.forkScoped);
+        admission.resolve({ turnId: call.commandId });
+        if (!cancelStart) yield* Fiber.join(starting);
+        const interrupt = yield* Effect.raceFirst(
+          fake.takeCall("turn/interrupt"),
+          Fiber.join(stopping),
+        );
+        assert.strictEqual(interrupt?.params.turnId, call.commandId);
+        yield* fake.emit("turn/completed", { turnId: call.commandId, terminal: "cancelled" });
+        yield* Fiber.join(stopping);
+        assert.strictEqual((yield* harness.awaitEventOf("turn.terminal")).status, "interrupted");
+      }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
   it.effect.each([

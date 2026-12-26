@@ -2225,8 +2225,11 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           }
         }).pipe(
           Effect.onError((cause) => {
-            if (!compact && !promptOffered && Cause.hasInterruptsOnly(cause)) {
-              return eventPermit.withPermits(1)(finish(turn, "interrupted"));
+            if (!compact && Cause.hasInterruptsOnly(cause)) {
+              // Once submitted, keep the native ID until Stop can send turn/interrupt.
+              return promptOffered
+                ? Effect.void
+                : eventPermit.withPermits(1)(finish(turn, "interrupted"));
             }
             const error = Cause.squash(cause);
             const detail = isProtocolError(error)

@@ -1914,6 +1914,19 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("allows Resume after Stop interrupts an unsent prompt", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed([
+        ...promptSeq("Resume"),
+        execStart(),
+        execOk(),
+      ]);
+      yield* AdapterHarness.interruptBeforeOffer(thread);
+      assert.equal((yield* thread.turn("Resume")).terminal.status, "completed");
+      assert.deepInclude(harness.terminals()[0], { status: "interrupted", promptDropped: true });
+    }),
+  );
+
   it.effect("replaces a stale prompt without failing the same attempt", () =>
     Effect.gen(function* () {
       const { harness, thread } = yield* openResumed([

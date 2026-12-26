@@ -2474,6 +2474,7 @@ export const layer: Layer.Layer<
           // when this provider never reports a running turn.
           if (
             settlePrompt &&
+            !joinedPrompt?.stale &&
             !joinedSteers &&
             (startedRootTurn || event.type === "turn.terminal")
           ) {

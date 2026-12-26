@@ -235,6 +235,19 @@ export const refuseStalePrompt = (harness: AdapterHarness, thread: ThreadHandle)
     .pipe(Effect.flip);
 };
 
+export const interruptBeforeOffer = Effect.fn("AdapterHarness.interruptBeforeOffer")(function* (
+  thread: ThreadHandle,
+) {
+  const ready = yield* Deferred.make<void>();
+  const starting = yield* thread
+    .startTurn("Never sent", {
+      onPromptOffer: Deferred.succeed(ready, undefined).pipe(Effect.andThen(Effect.never)),
+    })
+    .pipe(Effect.forkScoped);
+  yield* Deferred.await(ready);
+  yield* Fiber.interrupt(starting);
+});
+
 export interface TurnHandle {
   readonly threadId: ThreadId;
   readonly runId: RunId;
