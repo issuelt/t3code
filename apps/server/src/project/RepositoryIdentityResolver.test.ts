@@ -377,6 +377,82 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
+  it.effect("refreshes without Git until a config file or the repository changes", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-repository-identity-refresh-" }),
+      );
+      const nested = path.join(cwd, "nested");
+      yield* fileSystem.makeDirectory(nested);
+      yield* git(cwd, ["init"]);
+      yield* git(cwd, ["remote", "add", "origin", "git@github.com:T3Tools/first.git"]);
+
+      const runner = yield* ProcessRunner.ProcessRunner;
+      let runs = 0;
+      const resolver = yield* RepositoryIdentityResolver.make().pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, {
+          run: (input) =>
+            Effect.suspend(() => {
+              runs++;
+              return runner.run(input);
+            }),
+        }),
+      );
+      const refresh = (dir: string) =>
+        resolver
+          .resolve(dir, { refresh: "if-changed" })
+          .pipe(Effect.map((identity) => identity?.canonicalKey ?? null));
+
+      expect(yield* refresh(cwd)).toBe("github.com/t3tools/first");
+      runs = 0;
+      expect(yield* refresh(cwd)).toBe("github.com/t3tools/first");
+      expect(runs).toBe(0);
+
+      yield* git(cwd, ["remote", "set-url", "origin", "git@github.com:T3Tools/other.git"]);
+      expect(yield* refresh(cwd)).toBe("github.com/t3tools/other");
+
+      // A repository created below the root leaves the root's config untouched.
+      expect(yield* refresh(nested)).toBe("github.com/t3tools/other");
+      yield* git(nested, ["init"]);
+      yield* git(nested, ["remote", "add", "origin", "git@github.com:T3Tools/nested.git"]);
+      expect(yield* refresh(nested)).toBe("github.com/t3tools/nested");
+
+      yield* fileSystem.remove(path.join(cwd, ".git"), { recursive: true });
+      expect(yield* refresh(cwd)).toBeNull();
+    }).pipe(Effect.provide(ProcessRunner.layer)),
+  );
+
+  it.effect("rereads an included remote before a decision even after a post-turn refresh", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-repository-identity-include-" }),
+      );
+      const include = path.join(cwd, "remotes");
+      const setRemote = (name: string) =>
+        git(cwd, [
+          "config",
+          "--file",
+          include,
+          "remote.origin.url",
+          `https://github.com/test/${name}`,
+        ]);
+
+      yield* git(cwd, ["init"]);
+      yield* git(cwd, ["config", "include.path", include]);
+      yield* setRemote("first");
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      expect((yield* resolver.resolve(cwd))?.canonicalKey).toBe("github.com/test/first");
+      yield* setRemote("second");
+      yield* resolver.resolve(cwd, { refresh: "if-changed" });
+      const current = yield* resolver.resolve(cwd, { refresh: true });
+      expect(current?.canonicalKey).toBe("github.com/test/second");
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
   it.effect("reports a fork's own remote as origin next to the upstream identity", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

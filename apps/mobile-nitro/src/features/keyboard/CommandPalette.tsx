@@ -24,7 +24,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts/keybindings";
 import {
   foldSearchQuery,
-  isMessageWordMatch,
+  canLeadWithMessage,
   PALETTE_MESSAGE_LIMIT,
   pickedQuery,
   projectSearchPathTerm,
@@ -706,7 +706,7 @@ function OpenCommandPaletteContent() {
     {
       locked: selection !== null || search.isSettled,
       canLead: (key) =>
-        isMessageWordMatch(contentMatchByKey.get(key)?.quality) &&
+        canLeadWithMessage(contentMatchByKey.get(key)) &&
         (activeThread == null || key !== scopedKey(activeThread.environmentId, activeThread.id)),
     },
   );

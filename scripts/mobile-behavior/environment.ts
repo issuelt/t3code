@@ -100,11 +100,11 @@ const waitForServing = Effect.fn("environment.waitForServing")(function* (origin
 });
 
 /** Runs a server CLI command and returns both output streams. */
-const runCli = (args: ReadonlyArray<string>) =>
+const runServerCli = (cwd: string, args: ReadonlyArray<string>) =>
   Effect.try({
     try: () => {
       const result = NodeChildProcess.spawnSync("node", ["apps/server/src/bin.ts", ...args], {
-        cwd: REPO_ROOT,
+        cwd,
         encoding: "utf8",
       });
       if (result.status !== 0) throw new Error(result.stderr);
@@ -157,6 +157,8 @@ function writeScratch(baseDir: string) {
 
 /** Extras a caller layers on the scratch workspace, such as mobile:metrics' fake GitHub. */
 export interface EnvironmentOptions {
+  /** Run the server and CLI from a different checkout when comparing builds. */
+  readonly checkout?: string;
   /** Runs on the committed scratch repository before the server starts. */
   readonly prepareWorkspace?: (
     workspace: string,
@@ -185,6 +187,8 @@ export const startEnvironment = Effect.fn("environment.start")(function* (
       );
   const home = NodePath.join(input.baseDir, "home");
   NodeFS.mkdirSync(home, { recursive: true });
+  const checkout = input.checkout ?? REPO_ROOT;
+  const runCli = (args: ReadonlyArray<string>) => runServerCli(checkout, args);
   const port = yield* freePort();
   yield* spawnLogged(
     ChildProcess.make(
@@ -193,7 +197,7 @@ export const startEnvironment = Effect.fn("environment.start")(function* (
         "apps/server/src/bin.ts",
         "serve",
         "--host",
-        "0.0.0.0",
+        input.deviceHost === "127.0.0.1" ? input.deviceHost : "0.0.0.0",
         "--port",
         String(port),
         "--base-dir",
@@ -205,7 +209,7 @@ export const startEnvironment = Effect.fn("environment.start")(function* (
       ],
       // A scratch HOME keeps the user's own skills and config out of the app under test.
       {
-        cwd: REPO_ROOT,
+        cwd: checkout,
         stdin: "ignore",
         extendEnv: true,
         env: { ...input.serverEnv, HOME: home },

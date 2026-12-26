@@ -98,6 +98,13 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as EventStore from "./EventStore.ts";
+import {
+  makeMessage,
+  makeTurnItem,
+  messageUpdatedEvent,
+  runEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
@@ -4787,22 +4794,160 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
+  it.effect.each(["reply", "command", "subagent", "launch"] as const)(
+    "recovers an unread %s after run end and again before its new turn is claimed",
+    (kind) =>
+      Effect.gen(function* () {
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threadId = ThreadId.make(`restart-unread-${kind}`);
+        const thread = yield* queueTestThread(threadId);
+        const claim = outbox.claimNext({ workerId: "worker", lane: "turns" });
+        yield* thread.send("earlier", "user", true);
+        const earlier = Option.getOrThrow(yield* claim);
+        yield* outbox.succeed({ effectId: earlier.id, workerId: "worker" });
+        const host = yield* thread.runFor("earlier");
+        const now = yield* DateTime.now;
+        const messageId = MessageId.make(`${threadId}:message:next`);
+        const senderThreadId = ThreadId.make("sender");
+        const notification =
+          kind === "reply"
+            ? undefined
+            : {
+                source:
+                  kind === "launch"
+                    ? { kind: "system" as const, launchedThreadId: senderThreadId }
+                    : { kind },
+                outcome: "completed" as const,
+                summary: "Finished",
+              };
+        const delivery =
+          notification === undefined
+            ? {
+                createdBy: "system" as const,
+                senderThreadId,
+                coordination: {
+                  kind: "response" as const,
+                  requestMessageId: MessageId.make("request"),
+                },
+              }
+            : { createdBy: "agent" as const, notification };
+        const message = makeMessage(threadId, messageId, now, {
+          runId: host.id,
+          nodeId: host.rootNodeId,
+          role: "user",
+          creationSource: "server",
+          ...delivery,
+        });
+        // Persist the state just before the run-end listener would move the unread input.
+        yield* store.apply(messageUpdatedEvent("message", message));
+        const itemId = IdAllocator.derive.userTurnItem({ messageId });
+        const base = { runId: host.id, ordinal: 2, status: "pending" as const, completedAt: null };
+        const item =
+          notification === undefined
+            ? makeTurnItem(threadId, itemId, now, {
+                ...base,
+                type: "user_message",
+                messageId,
+                text: message.text,
+                attachments: [],
+                createdBy: "system",
+                creationSource: "server",
+                inputIntent: "steer",
+              })
+            : makeTurnItem(threadId, itemId, now, {
+                ...base,
+                type: "notification",
+                ...notification,
+              });
+        yield* store.apply(turnItemUpdatedEvent("pending", item));
+        yield* store.apply(
+          runEvent("ended", "run.updated", {
+            ...host,
+            status: "completed",
+            startedAt: now,
+            completedAt: now,
+          }),
+        );
+        assert.include(yield* store.getRecoveryThreadIds("unread-steers"), threadId);
+        yield* orchestrator.recoverDelegatedTasks;
+        yield* orchestrator.resumeQueuedRuns;
+        const next = yield* thread.runFor("next");
+        assert.equal(next.status, "starting");
+        // A delivery can be older than the retry window for a typed prompt.
+        yield* TestClock.adjust("10 minutes");
+        yield* recovery.reconcile("shutdown");
+        yield* TestClock.adjust("1 second");
+        yield* recovery.recover;
+        assert.deepEqual(yield* thread.runFor("next"), next);
+        assert.deepEqual(Option.getOrThrow(yield* claim).request, {
+          type: "provider-turn.start",
+          runId: next.id,
+        });
+        assert.isTrue(Option.isNone(yield* claim));
+        // Once claimed, the provider could have seen it. Do not send a second copy on restart.
+        yield* TestClock.adjust("1 second");
+        yield* recovery.recover;
+        assert.include(yield* thread.runFor("next"), { status: "queued", queueHeld: true });
+        assert.isTrue(Option.isNone(yield* claim));
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect.each(["first", "follow-up", "planned-follow-up"] as const)(
+    "recovers one unclaimed user turn after a restart: %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threadId = ThreadId.make(`restart-unclaimed-${scenario}`);
+        const thread = yield* queueTestThread(threadId);
+        const claim = outbox.claimNext({ workerId: "worker", lane: "turns" });
+        if (scenario !== "first") {
+          yield* thread.send("earlier", "user", true);
+          const earlier = Option.getOrThrow(yield* claim);
+          yield* outbox.succeed({ effectId: earlier.id, workerId: "worker" });
+          yield* thread.end("earlier", "completed");
+        }
+        yield* thread.send("prompt", "user", true);
+        const run = yield* thread.runFor("prompt");
+        if (scenario === "planned-follow-up") yield* recovery.reconcile("shutdown");
+        yield* recovery.recover;
+        yield* TestClock.adjust("1 second");
+        yield* recovery.recover;
+        assert.deepEqual(yield* thread.runFor("prompt"), run);
+        const start = Option.getOrThrow(yield* claim);
+        assert.deepEqual(start.request, { type: "provider-turn.start", runId: run.id });
+        yield* TestClock.adjust("1 second");
+        yield* recovery.recover;
+        assert.include(yield* thread.runFor("prompt"), { status: "queued", queueHeld: true });
+        assert.isTrue(Option.isNone(yield* claim));
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect.each([
-    "crash",
+    "claimed-crash",
     "crash-after-restart",
+    "pending-retry",
+    "cancelled",
+    "stale-crash",
     "stale-quit",
     "disabled",
     "stop",
     "started",
-    "follow-up",
+    "claimed-follow-up",
   ] as const)("keeps an unsent user message held on restart after %s", (scenario) =>
     Effect.gen(function* () {
       const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const threadId = ThreadId.make(`restart-hold-${scenario}`);
       const thread = yield* queueTestThread(threadId);
-      if (scenario === "follow-up") {
+      const claim = outbox.claimNext({ workerId: "worker", lane: "turns" });
+      if (scenario === "claimed-follow-up") {
         yield* thread.send("earlier", "user", true);
+        const earlier = Option.getOrThrow(yield* claim);
+        yield* outbox.succeed({ effectId: earlier.id, workerId: "worker" });
         yield* thread.end("earlier", "completed");
       }
       yield* thread.send("prompt", "user", true);
@@ -4848,17 +4993,39 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           ],
         });
       }
-      if (scenario === "crash-after-restart") {
+      if (
+        scenario === "claimed-crash" ||
+        scenario === "pending-retry" ||
+        scenario === "claimed-follow-up"
+      ) {
+        const claimed = Option.getOrThrow(yield* claim);
+        assert.deepEqual(claimed.request, { type: "provider-turn.start", runId: run.id });
+        if (scenario === "pending-retry") {
+          yield* outbox.retry({
+            effectId: claimed.id,
+            workerId: "worker",
+            delayMs: 100,
+            error: "Delivery uncertain",
+          });
+        }
+      }
+      if (scenario === "cancelled") {
+        yield* outbox.cancelUnsettled({
+          threadId,
+          effectTypes: ["provider-turn.start"],
+          reason: "Start withdrawn",
+        });
+      } else if (scenario === "stale-crash") {
+        yield* TestClock.adjust("6 minutes");
+      } else if (scenario === "crash-after-restart") {
         yield* recovery.prepareForShutdown;
         yield* recovery.reconcile("shutdown");
         yield* TestClock.adjust("1 second");
         yield* recovery.recover;
-        const claimed = Option.getOrThrow(
-          yield* outbox.claimNext({ workerId: "worker", lane: "turns" }),
-        );
+        const claimed = Option.getOrThrow(yield* claim);
         assert.equal(claimed.threadId, threadId);
         yield* TestClock.adjust("1 second");
-      } else if (scenario !== "crash") {
+      } else if (scenario !== "claimed-crash" && scenario !== "pending-retry") {
         yield* recovery.prepareForShutdown;
         yield* recovery.reconcile("shutdown");
         if (scenario === "stale-quit") yield* TestClock.adjust("6 minutes");
@@ -4879,7 +5046,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         resends.filter((effect) => effect.status === "pending"),
         [],
       );
-    }),
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   it.effect.each(["startup"] as const)(

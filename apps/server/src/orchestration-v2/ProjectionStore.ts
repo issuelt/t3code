@@ -104,6 +104,7 @@ import {
   latestUnheldRun,
   refusedContinuationRetryAt,
   runRanAfter,
+  activeProviderLimit,
   threadErrorSummary,
   usageLimitRunPresentedAsLatest,
 } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -627,7 +628,9 @@ export type ProjectionRuntimeRecoveryState = Pick<
   | "runtimeRequests"
   | "messages"
   | "turnItems"
->;
+> & {
+  readonly unclaimedSteers: ReadonlyArray<OrchestrationV2TurnItem>;
+};
 
 export type ProjectionPendingNativeRequests = Pick<
   OrchestrationV2ThreadProjection,
@@ -876,6 +879,15 @@ export type ActiveThreadListEntry = Pick<
   | "updatedAt"
 >;
 
+export interface ActiveThreadListQuery {
+  readonly projectId?: ProjectId | undefined;
+  readonly threadId?: ThreadId | undefined;
+  readonly liveCandidatesOnly?: boolean;
+  readonly settled?: boolean | undefined;
+  /** Lists archived threads instead of active ones. */
+  readonly archived?: boolean;
+}
+
 export interface ActiveThreadPageQuery {
   readonly projectId: ProjectId | null;
   readonly cursor: number;
@@ -1037,15 +1049,8 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<ActiveShellIndexEntry>,
     ProjectionStoreV2Error
   >;
-  /**
-   * Active threads, optionally limited to one project or to candidates for a live status.
-   * `archived` lists archived threads instead.
-   */
   readonly listActiveThreads: (
-    projectId?: ProjectId,
-    liveCandidatesOnly?: boolean,
-    threadId?: ThreadId,
-    archived?: boolean,
+    query: ActiveThreadListQuery,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ProjectionStoreV2Error>;
   readonly listActiveThreadPage: (
     query: ActiveThreadPageQuery,
@@ -1894,6 +1899,7 @@ type ShellThreadRow = {
   readonly latest_run_quiet_tools_json: string | null;
   readonly active_run_id: string | null;
   readonly active_run_status: string | null;
+  readonly active_root_node_id: string | null;
   readonly handoff_blocked: number;
   readonly activity_run_status: string | null;
   readonly activity_run_started_at: string | null;
@@ -2712,6 +2718,7 @@ export function threadShellFromProjection(
     latestRunQuiet: latestRun != null && isQuietRunForShell(latestRun, projection),
     activeRunId: activeRun?.id ?? null,
     blockedOnThreadWait: deriveBlockedOnThreadWait({ activeRun, turnItems: projection.turnItems }),
+    providerLimit: activeProviderLimit(activeRun, projection.turnItems),
     // Every run, silent and held ones too, as ThreadHandoff.start checks them.
     ...(projection.runs.some((run) =>
       ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES.some((status) => status === run.status),
@@ -2946,6 +2953,7 @@ type ShellThreadState = {
   readonly latestRunQuiet: boolean;
   readonly activeRunId: RunId | null;
   readonly blockedOnThreadWait: boolean;
+  readonly providerLimit: OrchestrationV2ThreadShell["providerLimit"];
   readonly handoffBlocked: boolean;
   readonly activityRunStatus: ShellActivityRunStatus | null;
   readonly activityRunStartedAt: DateTime.Utc | null;
@@ -3042,6 +3050,7 @@ function shellFromState(input: {
     latestRunQuiet: input.state.latestRunQuiet,
     activeRunId: input.state.activeRunId,
     blockedOnThreadWait: input.state.blockedOnThreadWait,
+    providerLimit: input.state.providerLimit,
     ...(input.state.handoffBlocked ? { handoffBlocked: true as const } : {}),
     activityRunStatus: input.state.activityRunStatus,
     activityRunStartedAt: input.state.activityRunStartedAt,
@@ -7868,7 +7877,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND run.status IN ('completed', 'interrupted', 'failed', 'cancelled')
                   AND CASE WHEN json_valid(item.payload_json)
                     THEN (item.type = 'user_message' AND json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer'))
-                      OR (item.type = 'notification' AND json_extract(item.payload_json, '$.source.kind') = 'system' AND json_extract(item.payload_json, '$.source.launchedThreadId') IS NOT NULL)
+                      OR (item.type = 'notification' AND (
+                        json_extract(item.payload_json, '$.source.kind') IN ('background_command', 'command', 'subagent')
+                        OR (json_extract(item.payload_json, '$.source.kind') = 'background_task'
+                            AND json_extract(item.payload_json, '$.source.work') = 'subagent')
+                        OR (json_extract(item.payload_json, '$.source.kind') = 'system'
+                            AND json_extract(item.payload_json, '$.source.launchedThreadId') IS NOT NULL)
+                      ))
                     ELSE 0 END
               `;
             case "delegated-completions":
@@ -9164,6 +9179,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND message.thread_id = ${threadId} AND message.streaming = 1
               ORDER BY message.created_at ASC, message.message_id ASC
             `,
+            unclaimedSteers: sql<PayloadRow>`
+              SELECT item.payload_json FROM orchestration_v2_effect_outbox AS effect
+              CROSS JOIN orchestration_v2_projection_turn_items AS item
+                INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+              WHERE effect.thread_id = ${threadId} AND effect.status = 'pending'
+                AND effect.effect_type = 'provider-turn.steer' AND effect.attempt_count = 0
+                AND json_valid(effect.payload_json)
+                AND item.thread_id = effect.thread_id
+                AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+                AND json_extract(item.payload_json, '$.messageId') = json_extract(effect.payload_json, '$.messageId')
+                AND item.provider_turn_id = json_extract(effect.payload_json, '$.providerTurnId')
+                AND item.type = 'user_message' AND item.status = 'completed'
+            `,
             turnItems: sql<PayloadRow>`
               SELECT item.payload_json FROM orchestration_v2_projection_turn_items AS item
               WHERE item.thread_id = ${threadId}
@@ -9230,6 +9258,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             runtimeRequests,
             messages,
             turnItems,
+            unclaimedSteers,
           ] = yield* Effect.all([
             decodeRows(decodeRunPayload, threadId)(readRows("runs")),
             decodeRows(decodeRunAttemptPayload, threadId)(readRows("attempts")),
@@ -9241,6 +9270,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             decodeRows(decodeRuntimeRequestPayload, threadId)(readRows("runtimeRequests")),
             decodeRows(decodeMessagePayload, threadId)(readRows("messages")),
             decodeRows(decodeTurnItemPayload, threadId)(readRows("turnItems")),
+            decodeRows(decodeTurnItemPayload, threadId)(readRows("unclaimedSteers")),
           ]);
           return {
             thread,
@@ -9254,6 +9284,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             runtimeRequests,
             messages,
             turnItems,
+            unclaimedSteers,
           } satisfies ProjectionRuntimeRecoveryState;
         },
         (effect, threadId) =>
@@ -13365,6 +13396,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ${quietShellRunTools("presented")} AS latest_run_quiet_tools_json,
               active.run_id AS active_run_id,
               active.status AS active_run_status,
+              json_extract(active.payload_json, '$.rootNodeId') AS active_root_node_id,
               -- Mirrors ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES over every run, held ones too.
               EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_runs r
@@ -13720,7 +13752,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
           ON i.thread_id = active_run.thread_id AND i.run_id = active_run.run_id
         WHERE i.status IN ('pending', 'running', 'waiting')
-          AND i.type IN ('file_change', 'file_search', 'web_search', 'compaction')
+          AND i.type IN ('file_change', 'file_search', 'web_search', 'compaction', 'error')
           AND i.status IN ('running', 'waiting')
       `
       }
@@ -14266,6 +14298,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           turnItems: pendingTurnItems.filter((item) => item.owedDelivery !== true),
           activeProviderThreadId: thread.activeProviderThreadId,
         });
+        const running =
+          row.active_run_id === null || row.active_run_status !== "running"
+            ? null
+            : {
+                id: RunId.make(row.active_run_id),
+                status: "running" as const,
+                rootNodeId:
+                  row.active_root_node_id === null ? null : NodeId.make(row.active_root_node_id),
+              };
         return {
           thread,
           latestRunId,
@@ -14279,12 +14320,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           latestRunQuiet,
           activeRunId: row.active_run_id === null ? null : RunId.make(row.active_run_id),
           blockedOnThreadWait: deriveBlockedOnThreadWait({
-            activeRun:
-              row.active_run_id === null || row.active_run_status !== "running"
-                ? null
-                : { id: RunId.make(row.active_run_id), status: "running" },
-            turnItems: pendingTurnItemsByThreadId.get(thread.id) ?? [],
+            activeRun: running,
+            turnItems: pendingTurnItems,
           }),
+          providerLimit: activeProviderLimit(running, pendingTurnItems),
           handoffBlocked: row.handoff_blocked === 1,
           ...shellActivity(row),
           ...threadErrorSummary(
@@ -14924,18 +14963,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return { total, threads: threads.slice(start, start + limit) };
     }, Effect.mapError(shellSnapshotReadError));
 
-    const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (
-      projectId?: ProjectId,
-      liveCandidatesOnly?: boolean,
-      threadId?: ThreadId,
-      archived?: boolean,
-    ) {
-      // After ANALYZE SQLite can scan the table and parse every payload for PR links.
-      // The active shell index stores whether a thread has links.
+    const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* ({
+      projectId,
+      liveCandidatesOnly,
+      threadId,
+      archived,
+      settled,
+    }: ActiveThreadListQuery) {
+      // After ANALYZE SQLite can scan the table and parse every payload. The active shell
+      // index stores both the settlement override and whether a thread has PR links.
       const index =
-        liveCandidatesOnly && threadId === undefined
+        !archived &&
+        threadId === undefined &&
+        (liveCandidatesOnly || (settled === false && projectId === undefined))
           ? sql`INDEXED BY orchestration_v2_projection_threads_active_shell_idx`
           : sql``;
+      const settlement =
+        settled === undefined
+          ? sql``
+          : settled
+            ? sql`AND ${indexedField("$.settledOverride")} IS 'settled'`
+            : sql`AND ${indexedField("$.settledOverride")} IS NOT 'settled'`;
       const rows = yield* sql<{
         readonly thread_id: string;
         readonly project_id: string;
@@ -14974,6 +15022,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${archived ? sql`AND t.archived_at IS NOT NULL` : sql`AND t.archived_at IS NULL`}
           ${projectId === undefined ? sql`` : sql`AND t.project_id = ${projectId}`}
           ${threadId === undefined ? sql`` : sql`AND t.thread_id = ${threadId}`}
+          ${settlement}
           ${liveCandidatesOnly ? sql`AND (${mayBeLiveSql})` : sql``}
       `;
       return rows.map((row): ActiveThreadListEntry => ({
@@ -15026,17 +15075,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         SELECT run.payload_json
         FROM orchestration_v2_projection_threads AS thread
         JOIN orchestration_v2_projection_runs AS run ON run.run_id = (
-          SELECT candidate.run_id FROM orchestration_v2_projection_runs AS candidate
-          WHERE candidate.thread_id = thread.thread_id
-            AND candidate.completed_at IS NOT NULL
-            AND candidate.status <> 'rolled_back'
-            AND (
-              candidate.status = 'failed' OR EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_messages AS message
-                WHERE message.run_id = candidate.run_id AND message.role = 'assistant'
+          WITH results AS NOT MATERIALIZED (
+            SELECT run_id, completed_at, ordinal, status, payload_json
+            FROM orchestration_v2_projection_runs AS candidate
+            WHERE candidate.thread_id = thread.thread_id
+              AND (candidate.completed_at IS NULL) = 0
+              AND candidate.status <> 'rolled_back'
+              AND (
+                candidate.status = 'failed' OR EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_messages AS message
+                  WHERE message.run_id = candidate.run_id AND message.role = 'assistant'
+                )
               )
-            )
-          ORDER BY candidate.completed_at DESC, candidate.ordinal DESC LIMIT 1
+          )
+          -- Migration 84 orders executed runs by completion time. Check the statuses
+          -- it omits separately so a stored reply on one of them still counts.
+          SELECT run_id FROM (
+            SELECT run_id, completed_at, ordinal FROM results
+            WHERE status <> 'queued'
+              AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+            UNION ALL
+            SELECT run_id, completed_at, ordinal FROM results
+            WHERE status IN ('queued', 'cancelled')
+              AND (status = 'queued' OR json_extract(payload_json, '$.startedAt') IS NULL)
+            ORDER BY completed_at DESC, ordinal DESC LIMIT 1
+          )
         )
         WHERE thread.deleted_at IS NULL AND thread.thread_id IN ${sql.in(threadIds)}
       `;

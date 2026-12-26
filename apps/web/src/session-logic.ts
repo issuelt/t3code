@@ -376,6 +376,7 @@ function projectedWorkEntryTone(item: OrchestrationV2TurnItem): WorkLogEntry["to
 
 function projectedWorkEntry(
   row: OrchestrationV2ProjectedTurnItem,
+  createdAt: string,
   resolve: MessageResolver,
   locale?: string,
 ): WorkLogEntry {
@@ -383,7 +384,7 @@ function projectedWorkEntry(
   const title = item.title?.trim() || null;
   const common = {
     id: item.id,
-    createdAt: projectedItemCreatedAt(row),
+    createdAt,
     runId: item.runId,
     tone: projectedWorkEntryTone(item),
     itemType: item.type,
@@ -567,9 +568,11 @@ export interface TimelineEntriesProjection {
   readonly entries: TimelineEntry[];
 }
 
+type ReusableEntry = Extract<TimelineEntry, { kind: "work" | "message" }>;
+
 export function deriveTimelineEntriesFromVisibleTurnItems(
   input: TimelineEntriesInput,
-  reusableWorkEntries?: ReadonlyMap<OrchestrationV2ProjectedTurnItem, WorkLogEntry>,
+  reusable?: ReadonlyMap<OrchestrationV2TurnItem, ReusableEntry>,
 ): TimelineEntry[] {
   const committedMessageIds = new Set<string>();
   const entries: TimelineEntry[] = [];
@@ -621,15 +624,34 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       foldedAnswerRunIdByMessageId.get(item.messageId) === item.runId
     )
       continue;
-    const createdAt = projectedItemCreatedAt(row);
+    const cached = reusable?.get(item);
+    const createdAt = cached?.createdAt ?? projectedItemCreatedAt(row);
     const attempt = resolveAttempt(item);
     const attemptMetadata = attempt === undefined ? {} : { attempt };
+    if (cached?.kind === "message") {
+      committedMessageIds.add(cached.id);
+      entries.push(
+        cached.projectedItem === row && cached.attempt === attempt
+          ? cached
+          : {
+              kind: "message",
+              id: cached.id,
+              createdAt,
+              message: cached.message,
+              projectedItem: row,
+              ...attemptMetadata,
+            },
+      );
+      continue;
+    }
+    const work = cached?.entry;
+    const cachedWork = work && work.projectedItem !== row ? { ...work, projectedItem: row } : work;
     if (item.type === "notification") {
       entries.push({
         id: item.id,
         kind: "work",
         createdAt,
-        entry: reusableWorkEntries?.get(row) ?? {
+        entry: cachedWork ?? {
           id: item.id,
           createdAt,
           runId: item.runId,
@@ -805,8 +827,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       kind: "work",
       createdAt,
       entry:
-        reusableWorkEntries?.get(row) ??
-        projectedWorkEntry(row, input.resolve ?? mSource, input.locale),
+        cachedWork ?? projectedWorkEntry(row, createdAt, input.resolve ?? mSource, input.locale),
       ...attemptMetadata,
     });
 
@@ -1044,7 +1065,8 @@ function reuseTimelineEntries(
     !shallow(input.attempts, before.attempts) ||
     !shallow(input.nodes, before.nodes) ||
     !samePlanStatuses(input.plans, before.plans) ||
-    input.resolve !== before.resolve
+    input.resolve !== before.resolve ||
+    input.locale !== before.locale
   ) {
     return null;
   }
@@ -1142,18 +1164,22 @@ function reuseTimelineEntries(
   return entries;
 }
 
-/** A projected work entry depends only on its exact item row, resolver and locale. */
-function reusableWorkEntries(
+// Prepending history renumbers every row but keeps the immutable items. The new
+// row and its attempt still come from the current projection.
+function reusableEntries(
   input: TimelineEntriesInput,
   previous: TimelineEntriesProjection,
-): ReadonlyMap<OrchestrationV2ProjectedTurnItem, WorkLogEntry> | undefined {
-  if (input.resolve !== previous.input.resolve || input.locale !== previous.input.locale) {
-    return undefined;
-  }
-  const byItem = new Map<OrchestrationV2ProjectedTurnItem, WorkLogEntry>();
+): ReadonlyMap<OrchestrationV2TurnItem, ReusableEntry> {
+  const sameLabels =
+    input.resolve === previous.input.resolve && input.locale === previous.input.locale;
+  const samePreviews = shallow(input.attachmentUrlById, previous.input.attachmentUrlById);
+  const byItem = new Map<OrchestrationV2TurnItem, ReusableEntry>();
   for (const entry of previous.entries) {
-    if (entry.kind === "work" && entry.entry.projectedItem !== undefined) {
-      byItem.set(entry.entry.projectedItem, entry.entry);
+    if (samePreviews && entry.kind === "message" && entry.projectedItem) {
+      byItem.set(entry.projectedItem.item, entry);
+    } else if (sameLabels && entry.kind === "work" && entry.entry.projectedItem) {
+      const { item } = entry.entry.projectedItem;
+      if (item.type !== "user_message") byItem.set(item, entry);
     }
   }
   return byItem;
@@ -1167,25 +1193,9 @@ export function deriveTimelineEntriesFromVisibleTurnItemsWithState(
   if (reused !== null) return { input, entries: reused };
   const entries = deriveTimelineEntriesFromVisibleTurnItems(
     input,
-    previous === null ? undefined : reusableWorkEntries(input, previous),
+    previous === null ? undefined : reusableEntries(input, previous),
   );
-  if (previous === null || !shallow(input.attachmentUrlById, previous.input.attachmentUrlById)) {
-    return { input, entries };
-  }
-  const previousMessages = new Map(
-    previous.entries.flatMap((entry) =>
-      entry.kind === "message" ? [[entry.id, entry] as const] : [],
-    ),
-  );
-  return {
-    input,
-    entries: entries.map((entry) => {
-      if (entry.kind !== "message" || entry.projectedItem === undefined) return entry;
-      const before = previousMessages.get(entry.id);
-      if (before?.projectedItem !== entry.projectedItem) return entry;
-      return before.attempt === entry.attempt ? before : { ...entry, message: before.message };
-    }),
-  };
+  return { input, entries };
 }
 
 // Run ordinals keep increasing after a rewind; only visible local runs define predecessors.

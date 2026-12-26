@@ -27,7 +27,7 @@ import { applyShellStreamEvent } from "./shellReducer.ts";
 import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
-import { resolveThreadListStatus } from "./threadStatus.ts";
+import { resolveThreadListStatus, threadLimitRetryTime } from "./threadStatus.ts";
 import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
@@ -645,6 +645,22 @@ describe("v2 thread shell lists", () => {
     disposeInputs();
     disposeParent();
     registry.dispose();
+  });
+
+  it("shows a live provider limit without stopping the turn or hiding a question", () => {
+    const shell = {
+      ...v2ThreadShell,
+      activityRunStatus: "running" as const,
+      providerLimit: { since: "2026-01-01T00:00:00.000Z", retryAt: "2026-01-01T00:01:30.000Z" },
+    };
+    const limited = presentThreadShell(environmentId, shell);
+    expect(isThreadWorking(limited)).toBe(true);
+    expect(resolveThreadListStatus(limited)).toBe("limited");
+    expect(threadLimitRetryTime(limited, (iso) => iso.slice(11, 16))).toBe(" ↻ 00:01");
+    expect(resolveThreadListStatus({ ...limited, hasPendingUserInput: true })).toBe("input");
+    expect(
+      resolveThreadListStatus(presentThreadShell(environmentId, { ...shell, providerLimit: null })),
+    ).toBe("working");
   });
 
   it("shows a provider-native subagent working while its runless work is active", () => {

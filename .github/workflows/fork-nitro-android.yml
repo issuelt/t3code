@@ -37,7 +37,9 @@ concurrency:
 jobs:
   build:
     name: Build and sign
-    if: github.repository == 'issuelt/t3code' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: &eligible >-
+      github.repository == 'issuelt/t3code' && github.run_attempt == 1 &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
@@ -96,11 +98,12 @@ jobs:
           } >> "$GITHUB_ENV"
           sudo apt-get update -qq && sudo apt-get install -y -qq ccache ninja-build
 
-      - name: Cache ccache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the C++ compiler cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: fork-nitro-ccache-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile-nitro/package.json', 'apps/mobile-nitro/Modules/**/cpp/**') }}
+          key: fork-nitro-ccache-v1-renderer-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile-nitro/package.json', 'apps/mobile-nitro/Modules/**/cpp/**') }}
           restore-keys: fork-nitro-ccache-v1-
 
       - name: Setup Bun
@@ -129,23 +132,35 @@ jobs:
           key: nitro-t3markdown-vendor-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mobile-nitro/Modules/T3Markdown/scripts/vendor.sh', 'apps/mobile/deps/react-native-enriched-markdown-*.tgz', 'apps/mobile/assets/link-icons/**', 'apps/mobile/assets/file-icons/**') }}
 
       - name: Prepare native Android project
-        run: vp run --filter @t3tools/mobile-nitro prepare:native
+        run: |
+          set -euo pipefail
+          vp run --filter @t3tools/mobile-nitro prepare:native
+          # Even a Swift patch changes pnpm's real path in every renderer include flag.
+          # Use the stable workspace link only when Nitro resolved that exact package.
+          renderer="$PWD/apps/mobile-nitro/node_modules/nitro-ui-renderer"
+          config=apps/mobile-nitro/.nitro/android/config.cmake
+          if grep -Fxq "set(NITRO_UI_RENDERER \"$(realpath "$renderer")\")" "$config"; then
+            printf 'set(NITRO_UI_RENDERER "%s")\n' "$renderer" >> "$config"
+          fi
 
       # Built unsigned-for-release (debug key); the next step re-signs with the fork key.
       - name: Build release APK
+        id: apk
         working-directory: apps/mobile-nitro/android
         env:
           VERSION_CODE: ${{ steps.version.outputs.code }}
           VERSION_NAME: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          ./gradlew :app:assembleRelease --no-daemon \
+          ccache --zero-stats
+          ./gradlew :app:assembleRelease --no-daemon --build-cache \
             -PnitroVersionCode="$VERSION_CODE" -PnitroVersionName="$VERSION_NAME" \
             -PnitroUIAbis=arm64-v8a,x86_64 \
             -Dorg.gradle.workers.max=3 \
             "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8"
           ls -la app/build/outputs/apk/release/
-          ccache --show-stats || true
+          ccache --show-stats
+          ccache --print-stats | awk '$1 == "cache_miss" { print "misses=" $2 }' >> "$GITHUB_OUTPUT"
 
       - name: Recheck tested main before signing
         if: inputs.revision != ''
@@ -204,11 +219,19 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Save new C++ compiler output
+        if: steps.ccache.outputs.cache-hit != 'true' && steps.apk.outputs.misses > 0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
   emulator-test:
     name: Emulator test
-    needs: build
+    if: *eligible
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Allow the build's 120 minutes plus the original hour for the emulator.
+    timeout-minutes: 180
     env:
       SERVER_PORT: "13780"
     steps:
@@ -229,11 +252,6 @@ jobs:
           save-pnpm-store: "false"
           install-args: --filter=t3... --filter=@t3tools/scripts...
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nitro-android-apk
-          path: nitro-apk
-
       # Step 7 installs the normal fork app beside Nitro: the newest fork release's APK.
       - name: Download the normal fork APK
         env:
@@ -244,13 +262,6 @@ jobs:
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'T3-Code-[0-9]*-android.apk' --dir fork-apk
           ls -la fork-apk
 
-      - name: Start the T3 server with fixture data
-        run: |
-          set -euo pipefail
-          url="$(bash .github/fork-nitro/server.sh start "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT" | tail -n 1)"
-          echo "::add-mask::${url#*#token=}"
-          echo "PAIRING_URL=$url" >> "$GITHUB_ENV"
-
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS="static_node=kvm"' \
@@ -259,6 +270,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Run the seven checks
+        id: emulator
+        background: true
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
@@ -269,13 +282,68 @@ jobs:
           ram-size: 4096M
           disable-animations: true
           script: |
+            adb shell svc power stayon true
+            timeout 125m sh -c 'until test -e "$RUNNER_TEMP/nitro-ready"; do sleep 1; done'
+            test -s "$RUNNER_TEMP/nitro-pairing"
             mkdir -p nitro-results && adb logcat -c || true
-            python3 -I .github/fork-nitro/emulator_test.py "$(ls nitro-apk/*.apk)" "$(ls fork-apk/*.apk | head -n 1)" nitro-results "$PAIRING_URL" || touch nitro-results/failed
+            python3 -I .github/fork-nitro/emulator_test.py "$(ls nitro-apk/*.apk)" "$(ls fork-apk/*.apk | head -n 1)" nitro-results "$(cat "$RUNNER_TEMP/nitro-pairing")" || touch nitro-results/failed
             adb logcat -d > nitro-results/logcat.txt || true
+
+      # The build uploads only after signing and verification. Its cache saves can
+      # finish while the emulator runs, and tested-main still requires both jobs.
+      - name: Wait for this run's signed Nitro APK
+        timeout-minutes: 120
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          retries: 3
+          script: |
+            const run = { ...context.repo, run_id: context.runId, per_page: 100 };
+            const actions = github.rest.actions;
+            const name = context.eventName === 'pull_request' ? 'Build and sign' : 'nitro / Build and sign';
+            for (;;) {
+              const { data: { jobs } } = await actions.listJobsForWorkflowRunAttempt({
+                ...run, attempt_number: 1,
+              });
+              const build = jobs.find(job => job.name === name);
+              if (build?.conclusion && build.conclusion !== 'success') {
+                throw new Error(`Nitro build ended with ${build.conclusion}`);
+              }
+              if (build?.steps?.some(s => s.name === 'Verify the APK' && s.conclusion === 'success')) {
+                const { data: { artifacts } } = await actions.listWorkflowRunArtifacts({
+                  ...run, name: 'nitro-android-apk',
+                });
+                if (artifacts.some(artifact => !artifact.expired)) return;
+              }
+              if (build?.conclusion) throw new Error('Nitro build finished without its APK');
+              await new Promise(resolve => setTimeout(resolve, 10_000));
+            }
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nitro-android-apk
+          path: nitro-apk
+          # Use the same API as the wait step. The runner's artifact list can lag behind.
+          github-token: ${{ github.token }}
+
+      # Pairing links expire, so create one only after the APK arrives.
+      - name: Start the T3 server with fixture data
+        run: |
+          set -euo pipefail
+          url="$(bash .github/fork-nitro/server.sh start "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT" | tail -n 1)"
+          echo "::add-mask::${url#*#token=}"
+          (umask 077 && printf '%s' "$url" > "$RUNNER_TEMP/nitro-pairing")
+
+      - name: Wake the emulator even if the build or server failed
+        if: always()
+        run: touch "$RUNNER_TEMP/nitro-ready"
+
+      - name: Wait for the seven checks
+        wait: emulator
 
       - name: Stop the T3 server
         if: always()
         run: |
+          rm -f "$RUNNER_TEMP/nitro-pairing"
           bash .github/fork-nitro/server.sh stop "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT"
           cp "$RUNNER_TEMP/t3-nitro/server.log" nitro-results/ 2>/dev/null || true
 

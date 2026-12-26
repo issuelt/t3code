@@ -19,6 +19,7 @@ import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import { forkParked } from "../serverActivation.ts";
+import { makeLimitWatcher } from "./DelegatedTaskLimits.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -264,9 +265,16 @@ const make = Effect.gen(function* () {
     "DelegatedTaskQuestionReactor.start",
   )(function* () {
     const parentReactions = yield* KeyedLock.makeRunner<ThreadId>();
+    const watchLimit = yield* makeLimitWatcher(engine.dispatch, projections);
     yield* forkParked(
-      Stream.runForEach(engine.streamReactorEvents("lifecycle"), (event) =>
-        parentOf(event).pipe(
+      Stream.runForEach(engine.streamReactorEvents("withTurnItems"), (event) => {
+        if (event.type === "turn-item.updated")
+          return event.payload.type === "error" ? watchLimit.observe(event.payload) : Effect.void;
+        if (event.type === "provider-turn.updated" && event.payload.status === "running")
+          return watchLimit.resume(event.threadId);
+        if (event.type === "run.updated" && event.payload.status !== "running")
+          watchLimit.forget(event.payload.id);
+        return parentOf(event).pipe(
           Effect.flatMap((parentThreadId) =>
             parentThreadId === null
               ? Effect.void
@@ -278,8 +286,8 @@ const make = Effect.gen(function* () {
               cause,
             }),
           ),
-        ),
-      ).pipe(
+        );
+      }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("delegated task question event stream failed", { cause }),
         ),

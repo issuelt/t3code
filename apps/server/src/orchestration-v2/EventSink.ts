@@ -57,6 +57,7 @@ import {
   homeFailure,
   coordinationToolItemTypes,
   requestResults,
+  requestNotice,
   restartChain,
 } from "./CoordinationDelivery.ts";
 
@@ -760,41 +761,55 @@ const layerBase: Layer.Layer<
             !["completed", "failed", "cancelled", "interrupted"].includes(event.payload.status)
           )
             continue;
-          // Most threads never answer a coordination request; skip the projection reads for them.
+          // A continuation can answer an earlier run's request. Otherwise only this run matters.
+          const restarted = event.payload.restartContinuationOfRunId !== undefined;
           const requests = yield* sql<{ readonly found: number }>`
             SELECT 1 AS found FROM orchestration_v2_projection_messages
             WHERE thread_id = ${event.threadId} AND role = 'user'
+              ${restarted ? sql`` : sql`AND run_id = ${event.payload.id}`}
               AND json_extract(payload_json, '$.coordination.kind') = 'request'
             LIMIT 1
           `;
           if (requests.length === 0) continue;
-          const chain =
-            event.payload.restartContinuationOfRunId === undefined
-              ? { runIds: [event.payload.id] }
-              : restartChain(
-                  (yield* projectionStore.getThreadRecords(event.threadId, ["runs"])).runs,
-                  event.payload.id,
-                );
-          const { messages } = yield* projectionStore.getThreadRecords(
+          const chain = restarted
+            ? restartChain(
+                (yield* projectionStore.getThreadRecords(event.threadId, ["runs"])).runs,
+                event.payload.id,
+              )
+            : { runIds: [event.payload.id] };
+          const { messages, thread } = yield* projectionStore.getThreadRecords(
             event.threadId,
             ["messages"],
             { messageRunIds: chain.runIds, messageRoles: ["user"] },
           );
-          const { turnItems: toolItems } = yield* projectionStore.getThreadRecords(
+          if (!messages.some((message) => message.coordination?.kind === "request")) continue;
+          const { turnItems } = yield* projectionStore.getThreadRecords(
             event.threadId,
             ["turnItems"],
             {
               turnItemRunIds: chain.runIds,
-              turnItemTypes: coordinationToolItemTypes,
-              turnItemStatuses: ["completed"],
+              turnItemTypes: [...coordinationToolItemTypes, "user_message"],
+              turnItemStatuses: ["completed", "pending", "cancelled"],
             },
           );
+          const steers = turnItems.flatMap((item) =>
+            item.type === "user_message" &&
+            (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
+              ? [item]
+              : [],
+          );
+          const steered = new Set(steers.map((item) => item.messageId));
+          // Pending steers move to their own run, which owns the answer.
+          const unread = new Set(
+            steers.filter((item) => item.status !== "completed").map((item) => item.messageId),
+          );
           const results = requestResults({
-            messages,
+            messages: messages.filter((message) => !unread.has(message.id)),
+            steered,
             sourceRunId: event.payload.id,
-            failed: event.payload.status === "failed",
+            status: event.payload.status,
             text: event.payload.status,
-            toolItems,
+            toolItems: turnItems.filter((item) => item.type !== "user_message"),
           });
           if (results.length === 0) continue;
           const { messages: output } = yield* projectionStore.getThreadRecords(
@@ -808,37 +823,46 @@ const layerBase: Layer.Layer<
                 ({ streaming, text }) => !streaming && text.trim() !== "" && !isSilentAnswer(text),
               )
               .at(-1)?.text ?? event.payload.status;
-          const effects = results.map(
-            (result) =>
-              ({
-                id: `coordination-result:${[event.threadId, result.requestMessageId, event.payload.id].map(encodeURIComponent).join(":")}`,
-                commandId: stored.commandId ?? CommandId.make(`coordination-result:${event.id}`),
+          const effects = results.map((result) => {
+            const home = isHomeThreadId(result.requester.threadId);
+            const failed = home && event.payload.status === "failed";
+            const cancelledInQueue =
+              event.payload.status === "cancelled" &&
+              event.payload.startedAt === null &&
+              event.payload.userMessageId === result.requestMessageId;
+            let response = text;
+            if (failed) {
+              response = homeFailure({
+                environmentId: result.requester.environmentId,
                 threadId: event.threadId,
-                request: {
-                  type: "coordination.result",
-                  ...result,
-                  ...(event.payload.status === "failed" && isHomeThreadId(result.requester.threadId)
-                    ? {
-                        failed: true,
-                        text: homeFailure({
-                          environmentId: result.requester.environmentId,
-                          threadId: event.threadId,
-                        }),
-                      }
-                    : {
-                        text:
-                          event.payload.status === "completed" ||
-                          !isHomeThreadId(result.requester.threadId)
-                            ? text
-                            : cutShort(event.payload.status, text),
-                      }),
-                  ...(event.payload.status === "completed" &&
-                  isHomeThreadId(result.requester.threadId)
-                    ? { routine: true }
-                    : {}),
-                },
-              }) satisfies EffectOutbox.PendingOrchestrationEffectV2,
-          );
+              });
+            } else if (result.steerNotice || cancelledInQueue) {
+              const request = messages.find((message) => message.id === result.requestMessageId);
+              response = requestNotice(
+                thread.title,
+                request?.text ?? result.requestMessageId,
+                cancelledInQueue
+                  ? "unread"
+                  : event.payload.status === "failed"
+                    ? "failed"
+                    : "stopped",
+              );
+            } else if (home && event.payload.status !== "completed") {
+              response = cutShort(event.payload.status, text);
+            }
+            return {
+              id: `coordination-result:${[event.threadId, result.requestMessageId, event.payload.id].map(encodeURIComponent).join(":")}`,
+              commandId: stored.commandId ?? CommandId.make(`coordination-result:${event.id}`),
+              threadId: event.threadId,
+              request: {
+                type: "coordination.result",
+                ...result,
+                text: response,
+                ...(failed ? { failed: true } : {}),
+                ...(home && event.payload.status === "completed" ? { routine: true } : {}),
+              },
+            } satisfies EffectOutbox.PendingOrchestrationEffectV2;
+          });
           yield* effectOutbox.enqueue(effects);
         }
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.

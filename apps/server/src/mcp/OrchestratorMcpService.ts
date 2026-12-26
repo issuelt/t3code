@@ -22,6 +22,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadReference,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestrationV2TurnItem,
@@ -104,7 +105,7 @@ import {
 } from "@t3tools/shared/model";
 import { foldSearchText } from "@t3tools/shared/path";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { activeProviderLimit, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -362,6 +363,51 @@ export function threadManagementFailure(error: unknown): OrchestratorMcpFailure 
 function agentStopReason(reason: string | undefined): string {
   return reason === undefined ? "Stopped by an agent" : `Stopped by an agent: ${reason}`;
 }
+
+export const stopThreadForAgent = Effect.fn("OrchestratorMcpService.stopThreadForAgent")(function* (
+  threadManagement: ThreadManagementService.ThreadManagementService["Service"],
+  input: {
+    readonly threadId: ThreadId;
+    readonly commandId: CommandId;
+    readonly reason: string | undefined;
+    readonly stoppedBy: OrchestrationV2ThreadReference | undefined;
+  },
+) {
+  const { commandId, stoppedBy } = input;
+  const reason = agentStopReason(input.reason);
+  const stopped = yield* threadManagement.dispatch({
+    type: "thread.stop",
+    commandId,
+    threadId: input.threadId,
+    // Descendants are stopped below, under the same mode limit, not by the orchestrator.
+    stopDelegatedTasks: false,
+    reason,
+    ...(stoppedBy === undefined ? {} : { stoppedBy }),
+  });
+  // A retry with the same clientRequestId repeats only the stops that failed.
+  yield* threadManagement.stopDelegatedTasks({
+    threadId: input.threadId,
+    commandId,
+    reason,
+    stoppedBy,
+  });
+  // The run this stop interrupted, from its own events, so a retry
+  // reports the same run even if another has started since. Stop also
+  // holds queued runs and marks runs it could not interrupt, with no
+  // provider turn; neither is the run it interrupted.
+  const interrupted = stopped.storedEvents.find(
+    ({ event }) =>
+      (event.type === "run.updated" && event.payload.status === "interrupted") ||
+      (event.type === "turn-item.updated" &&
+        event.payload.type === "run_interrupt_request" &&
+        event.payload.providerTurnId !== null),
+  )?.event.runId;
+  return {
+    threadId: input.threadId,
+    runId: interrupted ?? null,
+    status: interrupted === undefined ? "no_active_run" : "interrupt_requested",
+  } satisfies OrchestratorMcpThreadInterruptResult;
+});
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -1160,7 +1206,7 @@ function threadTitle(input: {
   return detail.length <= 80 ? detail : `${graphemePrefix(detail, 77)}...`;
 }
 
-export function threadSettlement(
+function threadSettlement(
   thread: Pick<OrchestrationV2ThreadShell, "settledOverride" | "settledAt">,
 ): Pick<OrchestratorMcpThreadListItem, "settled" | "settledAt"> {
   const settled = thread.settledOverride === "settled";
@@ -1542,6 +1588,7 @@ function threadDetail(
     ...(shell.pinnedAt != null ? { pinned: true } : {}),
     ...(threadGroups && shell.group ? { group: shell.group } : {}),
     ...(backgroundWork.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
+    ...(shell.providerLimit ? { providerLimit: shell.providerLimit } : {}),
     ...(pendingBackgroundTasks.length === 0 ? {} : { pendingBackgroundTasks }),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
     updatedAt: DateTime.formatIso(projection.thread.updatedAt),
@@ -1924,13 +1971,16 @@ export const readThreadPage = Effect.fn("OrchestratorMcp.readThreadPage")(functi
           .toSorted((left, right) => right.ordinal - left.ordinal)
           .slice(0, effectiveRunLimit)
           .map((run) => threadRun(target, run));
+  // Cutting a newest-first page can add an earlier cursor. Its last position bounds both cursors.
+  const lastPosition = timeline.items.at(-1)?.position ?? 0;
+  const mayHaveEarlier = timeline.hasEarlier || (newestFirst && timeline.items.length > 1);
   const { items, start } = timelineItemsWithinBudget(
     {
       thread,
       recentRuns,
-      nextPosition: null,
+      nextPosition: visible.items.length > 0 ? lastPosition : null,
       hasMore: timeline.hasMore,
-      ...(timeline.hasEarlier ? { earlierPosition: 0 } : {}),
+      ...(mayHaveEarlier ? { earlierPosition: lastPosition } : {}),
       note: THREAD_READ_TRUNCATED_NOTE,
     },
     timeline.items.map((row) => ({
@@ -2672,6 +2722,21 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const providerLimitForRun = Effect.fn("OrchestratorMcpService.providerLimitForRun")(function* (
+    run: OrchestrationV2Run | null | undefined,
+  ) {
+    if (run?.status !== "running" || run.rootNodeId === null) return {};
+    const { turnItems } = yield* threadManagement
+      .getThreadRecords(run.threadId, ["turnItems"], {
+        turnItemRunId: run.id,
+        turnItemTypes: ["error"],
+        turnItemStatuses: ["running"],
+      })
+      .pipe(Effect.mapError(threadManagementFailure));
+    const providerLimit = activeProviderLimit(run, turnItems);
+    return providerLimit ? { providerLimit } : {};
+  });
+
   const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
@@ -2839,6 +2904,15 @@ const make = Effect.gen(function* () {
       childNodeId: task.id,
       status,
       workState,
+      ...(status === "running"
+        ? yield* providerLimitForRun(
+            (followupRuns ?? childControls.runs).find(
+              (run) =>
+                run.status === "running" &&
+                (run.delegatedTaskId === undefined || run.delegatedTaskId === task.id),
+            ),
+          )
+        : {}),
       hasPendingChildRuns: hasPendingChildRuns(childControls, childRun),
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
@@ -2982,12 +3056,10 @@ const make = Effect.gen(function* () {
     waitTimedOut: boolean,
     acknowledgeTerminal: boolean,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+    const remote = task.result === null ? yield* remoteDelegation.runStatus(scope, task) : null;
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? workingTaskStatus(
-            (yield* remoteDelegation.runStatus(scope, task)) ??
-              (task.status === "pending" ? "queued" : "running"),
-          )
+        ? workingTaskStatus(remote?.status ?? (task.status === "pending" ? "queued" : "running"))
         : task.status === "completed" ||
             task.status === "failed" ||
             task.status === "cancelled" ||
@@ -3041,6 +3113,7 @@ const make = Effect.gen(function* () {
       childNodeId: task.id,
       status,
       workState: terminal ? "result_available" : "working",
+      ...(remote?.providerLimit ? { providerLimit: remote.providerLimit } : {}),
       hasPendingChildRuns: false,
       providerInstanceId: task.providerInstanceId,
       model: task.model,
@@ -4608,6 +4681,7 @@ const make = Effect.gen(function* () {
               projectId: projectId ?? undefined,
               includeSubagents: input.includeSubagents !== false,
               archived,
+              settled: input.settled,
               // The index can rule out inactive threads. Shells still determine the exact status.
               liveCandidatesOnly:
                 !archived &&
@@ -4645,10 +4719,6 @@ const make = Effect.gen(function* () {
         const titleContains =
           input.titleContains === undefined ? undefined : foldSearchText(input.titleContains);
         const candidates = listing
-          .filter(
-            (thread) =>
-              input.settled === undefined || threadSettlement(thread).settled === input.settled,
-          )
           .filter(
             (thread) =>
               titleContains === undefined || foldSearchText(thread.title).includes(titleContains),
@@ -4815,7 +4885,7 @@ const make = Effect.gen(function* () {
         !isHomeThreadId(input.threadId)
           ? { environmentId: scope.environmentId, threadId: parent.thread.id }
           : undefined;
-      const mode = input.mode ?? (requester === undefined ? "auto" : "queue");
+      const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
       const messageId = stableOperationMessageId({
         scope,
@@ -4832,6 +4902,7 @@ const make = Effect.gen(function* () {
               requestMessageId: input.replyToMessageId,
               replyMessageId: messageId,
               text: input.message,
+              ...(input.mode === "queue" ? { queue: true } : {}),
               ...(input.homeSignal === undefined ? { routine: true } : {}),
             },
             { environmentId: scope.environmentId, threadId: parent.thread.id },
@@ -5006,6 +5077,7 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         runId: result.run?.id ?? null,
         status,
+        ...(yield* providerLimitForRun(result.run)),
         ...(result.pendingQuestionRequestIds === undefined
           ? {}
           : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),
@@ -5029,7 +5101,6 @@ const make = Effect.gen(function* () {
       // the run instead, as this call did then.
       if (input.stop === true) {
         const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-stop" });
-        const reason = agentStopReason(input.reason);
         // The cause goes to the log; the caller learns only that the stop failed.
         const stopFailed = (error: unknown) =>
           Effect.logWarning("orchestrator-mcp.thread-stop-failed", {
@@ -5043,24 +5114,11 @@ const make = Effect.gen(function* () {
             ),
           );
         const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
-        const stopped = yield* Effect.gen(function* () {
-          const stopped = yield* threadManagement.dispatch({
-            type: "thread.stop",
-            commandId,
-            threadId: input.threadId,
-            // Descendants are stopped below, under the same mode limit, not by the orchestrator.
-            stopDelegatedTasks: false,
-            reason,
-            ...(stoppedBy === undefined ? {} : { stoppedBy }),
-          });
-          // A retry with the same clientRequestId repeats only the stops that failed.
-          yield* threadManagement.stopDelegatedTasks({
-            threadId: input.threadId,
-            commandId,
-            reason,
-            stoppedBy,
-          });
-          return stopped;
+        return yield* stopThreadForAgent(threadManagement, {
+          threadId: input.threadId,
+          commandId,
+          reason: input.reason,
+          stoppedBy,
         }).pipe(
           Effect.provideService(DispatchModeLimit, { ...limits, refused }),
           Effect.catch((error) =>
@@ -5078,22 +5136,6 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
-        // The run this stop interrupted, from its own events, so a retry
-        // reports the same run even if another has started since. Stop also
-        // holds queued runs and marks runs it could not interrupt, with no
-        // provider turn; neither is the run it interrupted.
-        const interrupted = stopped.storedEvents.find(
-          ({ event }) =>
-            (event.type === "run.updated" && event.payload.status === "interrupted") ||
-            (event.type === "turn-item.updated" &&
-              event.payload.type === "run_interrupt_request" &&
-              event.payload.providerTurnId !== null),
-        )?.event.runId;
-        return {
-          threadId: input.threadId,
-          runId: interrupted ?? null,
-          status: interrupted === undefined ? "no_active_run" : "interrupt_requested",
-        } satisfies OrchestratorMcpThreadInterruptResult;
       }
       const result = yield* threadManagement
         .interruptThread({

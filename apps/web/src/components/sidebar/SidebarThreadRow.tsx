@@ -90,7 +90,7 @@ import {
   useEnvironmentScopeDenied,
 } from "../../state/session";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
-import { parseTimestampDate } from "../../timestampFormat";
+import { formatShortTimestamp, parseTimestampDate } from "../../timestampFormat";
 import type { SidebarThreadSummary } from "../../types";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { cn } from "~/lib/utils";
@@ -109,6 +109,7 @@ import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
   shouldRecedeThreadListRow,
+  threadLimitRetryTime,
   type ThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
@@ -809,6 +810,7 @@ export function resolveSidebarThreadStatus(
   lastVisitedAt: string | undefined,
   wokeAt: string | null,
   gt: ReturnType<typeof useGT>,
+  timestampFormat: TimestampFormat = "locale",
 ) {
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
   const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
@@ -836,6 +838,10 @@ export function resolveSidebarThreadStatus(
           woke: isWoke,
           unread: isUnread,
         });
+  if (status === "limited" && topStatus && thread.runtime?.providerLimit?.retryAt) {
+    const time = threadLimitRetryTime(thread, (iso) => formatShortTimestamp(iso, timestampFormat));
+    return { status, topStatus: { ...topStatus, label: topStatus.label + time }, isWoke, isUnread };
+  }
   return { status, topStatus, isWoke, isUnread };
 }
 
@@ -1118,6 +1124,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     lastVisitedAt,
     props.wokeAt,
     gt,
+    props.timestampFormat,
   );
   const shouldRecede = shouldRecedeThreadListRow({
     status,
@@ -2391,7 +2398,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   isRouteActive: boolean;
   resultId: string;
   resultIndex: number;
-  searchMatch: EnvironmentThreadSearchMatch | null;
+  searchMatch: Exclude<EnvironmentThreadSearchMatch, { source: "title" }> | null;
   searchQuery: string;
   /** The query `searchMatch` was found for, which lags `searchQuery` while a search runs. */
   searchMatchQuery?: string;

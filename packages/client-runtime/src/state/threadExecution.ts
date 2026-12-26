@@ -1,4 +1,5 @@
 import {
+  activeProviderLimit,
   latestExecutedRun,
   latestRootProviderFailure,
   latestRootProviderFailureItem,
@@ -566,6 +567,7 @@ export function deriveThreadStructureRuntime(
         : DateTime.formatIso(orchestrationV2RunWorkStartedAt(liveActivityRun)),
     providerInstanceId: projection.thread.providerInstanceId,
     providerName: providerSession?.driver ?? null,
+    providerLimit: activeProviderLimit(liveActivityRun, projection.turnItems),
     ...threadErrorSummary(failureItem?.failure ?? null, sessionError),
     lastErrorSource: threadErrorSource(failureItem, sessionError, projection),
   };

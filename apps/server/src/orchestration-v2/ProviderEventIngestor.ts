@@ -44,7 +44,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { isLaunchNoticeItem } from "./NotificationMailbox.ts";
+import { isCompletionNoticeItem, requeueIfUnread } from "./NotificationMailbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
@@ -887,7 +887,16 @@ export const layer: Layer.Layer<
                   threadId: input.event.turnItem.threadId,
                   payload: capToolItemForStorage(
                     boundFileChangeForStorage(
-                      stripUnservedToolOutputImageBytes(input.event.turnItem),
+                      stripUnservedToolOutputImageBytes(
+                        input.event.rateLimited &&
+                          input.event.turnItem.type === "error" &&
+                          input.event.turnItem.retry
+                          ? {
+                              ...input.event.turnItem,
+                              retry: { ...input.event.turnItem.retry, rateLimited: true },
+                            }
+                          : input.event.turnItem,
+                      ),
                     ),
                   ),
                   runId: input.event.turnItem.runId,
@@ -944,8 +953,10 @@ export const layer: Layer.Layer<
                 item.runId !== input.event.runId ||
                 item.status === input.event.status ||
                 (item.status !== "pending" && item.status !== "completed") ||
-                // A launch notice the provider dropped unread stays pending so it is requeued.
-                (input.event.status === "cancelled" && isLaunchNoticeItem(item))
+                // A dropped prompt stays pending until it moves to the queue or a late receipt arrives.
+                (input.event.status === "cancelled" &&
+                  (isCompletionNoticeItem(item) ||
+                    (item.type === "user_message" && requeueIfUnread(item))))
               ) {
                 return [];
               }

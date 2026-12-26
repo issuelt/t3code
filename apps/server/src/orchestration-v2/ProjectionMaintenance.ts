@@ -71,6 +71,9 @@ export class ProjectionMaintenanceV2 extends Context.Service<
 const RETAINED_EVENT_HISTORY = Duration.days(1);
 // Small pages bound work on the reader worker and synchronous fallback.
 const PAGE_SIZE = 50;
+// Every delete rewrites index pages all over the file. A larger transaction writes a page that
+// several deletes share once, and this many still hold the writer only briefly.
+const EVENT_DELETE_BATCH_SIZE = 250;
 const REFERENCE_SCAN_WINDOW = 1000;
 const HEAD_SCAN_STREAMS = 500;
 // Bounds how long one purge statement holds the writer: on a real database a 500-row batch of
@@ -230,8 +233,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       }
       let referencesThrough = head;
       let deleted = 0;
+      const candidates: Array<number> = [];
       let cursor = throughSequence + 1;
-      while (cursor > 1) {
+      while (true) {
         const rows = yield* sql<{ readonly sequence: number; readonly prunable: number }>`
           SELECT
             event.sequence,
@@ -256,10 +260,14 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           ORDER BY event.sequence DESC
           LIMIT ${PAGE_SIZE}
         `.pipe(NodeSqliteClient.readOnly);
-        const candidates = rows.filter((row) => row.prunable === 1).map((row) => row.sequence);
+        for (const row of rows) if (row.prunable === 1) candidates.push(row.sequence);
+        const oldest = rows.at(-1)?.sequence ?? 1;
+        const done = rows.length < PAGE_SIZE || oldest <= 1;
         // Never hold a transaction or the reader lock across a yield or a rest.
         yield* Effect.yieldNow;
-        if (candidates.length > 0) {
+        const ready = () =>
+          candidates.length >= EVENT_DELETE_BATCH_SIZE || (done && candidates.length > 0);
+        while (ready()) {
           deleted += yield* sql.withTransaction(
             Effect.gen(function* () {
               // Rows appended since the reference scan may borrow a prompt from a candidate.
@@ -275,23 +283,31 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                   END AS prompt_sequence
                 FROM orchestration_events
                 WHERE sequence > ${referencesThrough}
+                ORDER BY sequence
+                LIMIT ${REFERENCE_SCAN_WINDOW}
               `;
               for (const row of appended) {
                 if (row.prompt_sequence !== null) referenced.add(row.prompt_sequence);
                 referencesThrough = Math.max(referencesThrough, row.sequence);
               }
-              const obsolete = candidates.filter((sequence) => !referenced.has(sequence));
+              // Release the writer between catch-up pages. Delete only after seeing the tail
+              // in this transaction, since a later page could still reference any candidate.
+              if (appended.length === REFERENCE_SCAN_WINDOW) return 0;
+              const obsolete = candidates
+                .splice(0, EVENT_DELETE_BATCH_SIZE)
+                .filter((sequence) => !referenced.has(sequence));
               if (obsolete.length === 0) return 0;
               yield* sql`DELETE FROM orchestration_events WHERE sequence IN ${sql.in(obsolete)}`;
               return obsolete.length;
             }),
           );
           yield* Effect.yieldNow;
+          if (ready()) yield* betweenPages;
         }
         // Rest after every page, including the last, so the next loop starts a fresh slice.
         yield* betweenPages;
-        if (rows.length < PAGE_SIZE) break;
-        cursor = rows.at(-1)?.sequence ?? 1;
+        if (done) break;
+        cursor = oldest;
       }
       return deleted;
     });

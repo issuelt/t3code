@@ -46,6 +46,7 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2FileOperation,
+  OrchestrationV2ProviderLimit,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
   OrchestrationV2UserInputQuestion,
@@ -329,6 +330,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
       "starting means the child's provider has not started its turn yet, so no work has begun.",
   }),
   workState: Schema.Literals(["working", "waiting_for_children", "result_available"]),
+  providerLimit: Schema.optional(OrchestrationV2ProviderLimit),
   hasPendingChildRuns: Schema.Boolean,
   latestTerminalRunId: Schema.NullOr(RunId),
   latestTerminalStatus: Schema.NullOr(OrchestratorMcpTerminalDelegatedTaskStatus),
@@ -623,6 +625,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   status: OrchestratorMcpThreadStatus,
   latestRunId: Schema.NullOr(RunId),
   activeRunId: Schema.NullOr(RunId),
+  providerLimit: Schema.optional(OrchestrationV2ProviderLimit),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   runtimeMode: RuntimeMode,
@@ -835,6 +838,7 @@ export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInp
 
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+  providerLimit: Schema.optional(OrchestrationV2ProviderLimit),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,

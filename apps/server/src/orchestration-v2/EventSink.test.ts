@@ -8,6 +8,7 @@ import {
   CheckpointRef,
   CheckpointScopeId,
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -93,6 +94,47 @@ const {
   layerCommandReceiptStore,
   layerAll: layerTest,
 } = makePersistenceLayers();
+
+it.effect("checks only the finishing run for coordination requests before reading tools", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("coordination-history");
+    const run = makeRun(threadId, RunId.make("current"), now, { ordinal: 2 });
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("created", makeThread(threadId, now)),
+        messageUpdatedEvent(
+          "requested",
+          makeMessage(threadId, MessageId.make("request"), now, {
+            runId: RunId.make("earlier"),
+            role: "user",
+            coordination: {
+              kind: "request",
+              requester: {
+                environmentId: EnvironmentId.make("remote"),
+                threadId: ThreadId.make("caller"),
+              },
+            },
+          }),
+        ),
+      ],
+    });
+    const reads: string[] = [];
+    yield* sink.write({ events: [runEvent("finished", "run.updated", run)] }).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        const [query] = statement.compile();
+        if (/FROM orchestration_v2_projection_(messages|turn_items)\b/.test(query))
+          reads.push(query);
+        return Effect.succeed(statement);
+      }),
+    );
+    assert.lengthOf(reads, 1);
+    const plan = yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${reads[0]}`);
+    assert.include(plan.map((row) => row.detail).join("\n"), "messages_run_idx (run_id=?)");
+  }).pipe(Effect.provide(Layer.fresh(layerTest))),
+);
 
 it.effect("rejects a planned fork whose source was deleted before it committed", () =>
   Effect.gen(function* () {

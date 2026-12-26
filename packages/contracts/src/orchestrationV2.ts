@@ -914,6 +914,24 @@ export const OrchestrationV2RestartCancelledBackgroundWork = Schema.Struct({
   kind: Schema.Literals(["subagent", "shell", "monitor", "task"]),
   label: TrimmedNonEmptyString,
   id: Schema.optional(TrimmedNonEmptyString),
+  /** A stopped shell or monitor to report on the next turn without waking the thread. */
+  sessionEnd: Schema.optionalKey(
+    Schema.Struct({
+      at: IsoDateTime,
+      reason: Schema.Literals([
+        "idle",
+        "settled",
+        "archived",
+        "delegate_finished",
+        "stopped",
+        "closed",
+        "unloaded",
+        "provider_exit",
+        "server_shutdown",
+        "server_restart",
+      ]),
+    }),
+  ),
   /** The agent was waiting on this work, so its restart note wakes the agent even for a shell. */
   awaited: Schema.optional(Schema.Literal(true)),
   /** The run that started this work, which can be earlier than the run this note is recorded on. */
@@ -988,6 +1006,8 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
+  /** An unread message started by app Stop. Stopping this run also stops the remaining messages. */
+  unreadAfterStopOfRunId: Schema.optional(RunId),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
@@ -1724,6 +1744,7 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
     Schema.Struct({
       kind: Schema.Literal("delegated_task"),
       taskIds: Schema.Array(NodeId),
+      providerLimit: Schema.optional(Schema.Literal(true)),
       childThreadId: Schema.optional(ThreadId),
     }),
     Schema.Struct({
@@ -2082,7 +2103,16 @@ export const OrchestrationV2ProviderFailure = Schema.Struct({
 });
 export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
 
+/** A live retry, separate from the quota reset time on a failed run. */
+export const OrchestrationV2ProviderLimit = Schema.Struct({
+  since: IsoDateTime,
+  repeated: Schema.optional(Schema.Literal(true)),
+  retryAt: Schema.optional(IsoDateTime),
+});
+export type OrchestrationV2ProviderLimit = typeof OrchestrationV2ProviderLimit.Type;
+
 export const OrchestrationV2ProviderRetry = Schema.Struct({
+  rateLimited: Schema.optional(Schema.Literal(true)),
   attempt: PositiveInt,
   maxAttempts: Schema.NullOr(PositiveInt),
   retryDelayMs: Schema.NullOr(NonNegativeInt),
@@ -2429,6 +2459,9 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       ...base,
       type: Schema.Literal("run_interrupt_request"),
       message: Schema.String,
+      /** A pending steer can join the queue after Stop has already held its other messages. */
+      holdQueue: Schema.optionalKey(Schema.Boolean),
+      resumeUnread: Schema.optionalKey(Schema.Boolean),
       /** The thread whose agent asked for the stop, when a person did not. */
       stoppedBy: Schema.optional(OrchestrationV2ThreadReference),
       /** Set when the provider did not confirm the stop in time; clients then offer Force stop. */
@@ -2874,6 +2907,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
     Schema.NullOr(Schema.Literals(["preparing", "starting", "running", "waiting"])),
   ),
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
+  providerLimit: Schema.optional(Schema.NullOr(OrchestrationV2ProviderLimit)),
   /** Set only while some run blocks a user-started move, a queued one held after Stop included. */
   handoffBlocked: Schema.optional(Schema.Literal(true)),
   status: OrchestrationV2ShellThreadStatus,
@@ -2970,6 +3004,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activityRunStartedAt: OrchestrationV2ThreadShell.fields.activityRunStartedAt,
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,
   blockedOnThreadWait: OrchestrationV2ThreadShell.fields.blockedOnThreadWait,
+  providerLimit: OrchestrationV2ThreadShell.fields.providerLimit,
   handoffBlocked: OrchestrationV2ThreadShell.fields.handoffBlocked,
   status: Schema.optionalKey(OrchestrationV2ThreadShell.fields.status),
   lastError: OrchestrationV2ThreadShell.fields.lastError,
@@ -3748,6 +3783,7 @@ export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJs
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
+    resumeUnread: Schema.optional(Schema.Boolean),
     commandId: CommandId,
     threadId: ThreadId,
     reason: Schema.optional(Schema.String),
@@ -4172,6 +4208,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("run.interrupt"),
+    resumeUnread: Schema.optional(Schema.Boolean),
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
@@ -4554,6 +4591,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
+    holdQueue: Schema.optional(Schema.Literal(true)),
     /** Replaces the Stop's own reason on the result, as Force stop does. */
     reason: Schema.optional(Schema.String),
     /** Set when only the turn was interrupted: its delegated tasks still work, unlike after Stop. */

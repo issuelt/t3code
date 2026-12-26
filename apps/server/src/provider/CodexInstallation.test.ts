@@ -145,13 +145,14 @@ it.effect.each(["0.156.0"])(
       expect((yield* h.installation.state).source).toBe("local");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
-it.effect("probes an installed Codex without the server's AppImage runtime", () =>
+it.effect("lets the server start while probing Codex outside the AppImage runtime", () =>
   Effect.gen(function* () {
     const nodeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const serverStarted = yield* Deferred.make<void>();
     const probeEnvs: Array<ChildProcess.CommandOptions["env"]> = [];
     const spawner = ChildProcessSpawner.make((command) => {
       if (command._tag === "StandardCommand") probeEnvs.push(command.options.env);
-      return nodeSpawner.spawn(command);
+      return Deferred.await(serverStarted).pipe(Effect.andThen(nodeSpawner.spawn(command)));
     });
     const appDir = "/tmp/.mount_T3-CodXXXX";
     const h = yield* makeHarness({
@@ -159,6 +160,7 @@ it.effect("probes an installed Codex without the server's AppImage runtime", () 
       spawner,
       environment: { APPIMAGE: "/home/ada/T3-Code.AppImage", APPDIR: appDir },
     });
+    yield* Deferred.succeed(serverStarted, undefined);
     expect((yield* h.installation.resolve()).source).toBe("local");
     expect(probeEnvs).toHaveLength(2);
     // The spawn extends process.env, so only an explicit undefined keeps these out of the child.
@@ -303,6 +305,7 @@ it.effect("rechecks a cached local executable when the shared manifest policy ch
 it.effect("preserves the invoked name of launcher symlinks", () =>
   Effect.gen(function* () {
     const h = yield* makeHarness({ local: { version: "0.156.1" } });
+    yield* h.installation.state;
     const launcher = `${h.baseDir}/volta-shim`;
     yield* h.fs.writeFileString(
       launcher,
@@ -495,11 +498,11 @@ it.effect("updates a managed install to OpenAI's newest release and never downgr
 
     // Without upstream information the older pin is not offered as a reinstall.
     const restarted = yield* makeHarness({ baseDir: h.baseDir });
-    expect(yield* h.fs.exists(previous.managedVersionDirectory!)).toBe(false);
     expect(yield* restarted.installation.state).toMatchObject({
       installedVersion: upstreamVersion,
       version: upstreamVersion,
     });
+    expect(yield* h.fs.exists(previous.managedVersionDirectory!)).toBe(false);
     yield* restarted.installation.start;
     expect(yield* terminalState(restarted.installation)).toMatchObject({
       phase: "succeeded",

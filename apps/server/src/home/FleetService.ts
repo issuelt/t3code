@@ -42,9 +42,9 @@ import {
   readThreadPage,
   reusedRequestIdConflicts,
   reusedRequestIdMessage,
+  stopThreadForAgent,
   threadListRowsWithinBudget,
   threadManagementFailure,
-  threadSettlement,
   threadStatus,
 } from "../mcp/OrchestratorMcpService.ts";
 import {
@@ -276,6 +276,7 @@ const make = Effect.gen(function* () {
           projectId,
           includeSubagents: input.includeSubagents !== false,
           archived,
+          settled: input.settled,
         })
         .pipe(Effect.mapError(threadManagementFailure));
       const nowMs = yield* Clock.currentTimeMillis;
@@ -283,7 +284,6 @@ const make = Effect.gen(function* () {
         input.titleContains === undefined ? undefined : foldSearchText(input.titleContains);
       const candidates = entries.filter(
         (thread) =>
-          (input.settled === undefined || threadSettlement(thread).settled === input.settled) &&
           (titleContains === undefined || foldSearchText(thread.title).includes(titleContains)) &&
           (input.snoozed !== true ||
             (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)),
@@ -507,6 +507,7 @@ const make = Effect.gen(function* () {
               requestMessageId: input.replyToMessageId,
               replyMessageId: MessageId.make(yield* commandId(actor, "send", input)),
               text: input.message,
+              ...(input.mode === "queue" ? { queue: true } : {}),
               ...(input.homeSignal === undefined ? { routine: true } : {}),
             },
             actor,
@@ -570,7 +571,7 @@ const make = Effect.gen(function* () {
           messageId,
           text: input.message,
           attachments: [],
-          mode: input.mode ?? (requester === undefined ? "auto" : "queue"),
+          mode: input.mode ?? "auto",
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
           createdBy: "agent",
           creationSource: "mcp",
@@ -592,6 +593,14 @@ const make = Effect.gen(function* () {
 
     "threads.interrupt": Effect.fn("FleetService.threads.interrupt")(function* (input, actor) {
       const shell = yield* loadShell(input.threadId);
+      if (input.stop) {
+        return yield* stopThreadForAgent(threads, {
+          commandId: yield* commandId(actor, "stop", input),
+          threadId: input.threadId,
+          reason: input.reason,
+          stoppedBy: isHere(actor) ? { threadId: actor.threadId } : actor,
+        }).pipe(Effect.mapError(commandFailure));
+      }
       const result = yield* threads
         .interruptThread({
           projectId: shell.projectId,

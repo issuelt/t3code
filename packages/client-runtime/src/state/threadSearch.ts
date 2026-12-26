@@ -8,6 +8,7 @@ import {
 import {
   OrchestrationSearchThreadsInput,
   type OrchestrationThreadSearchMatch,
+  type OrchestrationSearchThreadsResult,
 } from "@t3tools/contracts/threadSearch";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
@@ -16,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import {
+  compareWordCoverage,
   foldSearchQuery,
   foldWords,
   messageSearchTokens,
@@ -133,8 +135,38 @@ export class ThreadOpens extends Context.Service<ThreadOpens, ThreadOpenLedger>(
   static readonly layer = Layer.sync(ThreadOpens, makeThreadOpenLedger);
 }
 
-export interface EnvironmentThreadSearchMatch extends OrchestrationThreadSearchMatch {
-  readonly environmentId: EnvironmentId;
+type PartialTitle = NonNullable<OrchestrationSearchThreadsResult["partialTitles"]>[number];
+
+export type EnvironmentThreadSearchMatch = { readonly environmentId: EnvironmentId } & (
+  | OrchestrationThreadSearchMatch
+  | (PartialTitle & {
+      readonly source: "title";
+      readonly quality: 0;
+      readonly snippet: "";
+      readonly messageCreatedAt: null;
+      readonly messageId?: never;
+    })
+);
+
+export function environmentSearchMatches(
+  environmentId: EnvironmentId,
+  result: OrchestrationSearchThreadsResult,
+): EnvironmentThreadSearchMatch[] {
+  const matches: EnvironmentThreadSearchMatch[] = result.matches.map((match) => ({
+    ...match,
+    environmentId,
+  }));
+  for (const title of result.partialTitles ?? []) {
+    matches.push({
+      ...title,
+      environmentId,
+      source: "title",
+      quality: 0,
+      snippet: "",
+      messageCreatedAt: null,
+    });
+  }
+  return matches;
 }
 
 export interface ThreadSearchResultsState {
@@ -324,7 +356,7 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
         if (AsyncResult.isFailure(result)) failures += 1;
         const value = AsyncResult.getOrElse(result, () => null);
         if (value !== null) {
-          matches.push(...value.matches.map((match) => ({ ...match, environmentId })));
+          matches.push(...environmentSearchMatches(environmentId, value));
           if (value.threads !== undefined && value.threads.length > 0) {
             rows.push({
               environmentId,
@@ -334,6 +366,7 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
         }
       }
 
+      if (matches.some((match) => match.missingWords)) matches.sort(compareWordCoverage);
       return {
         matches,
         isLoading,

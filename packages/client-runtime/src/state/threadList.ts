@@ -1,7 +1,8 @@
 import { ProjectId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   foldSearchQuery,
-  isMessageWordMatch,
+  canLeadWithMessage,
+  mergeThreadMatches,
   rankSearchItems,
   scoreThreadSearch,
   type ThreadSearchSubject,
@@ -449,7 +450,14 @@ export function deriveThreadListShelves<
 }
 
 /** Message matches by `threadSearchMatchKey`, best first; `leads` marks `leadFor`. */
-export type ThreadListMessageMatches = ReadonlyMap<string, { readonly leads?: boolean }>;
+export type ThreadListMessageMatches = ReadonlyMap<
+  string,
+  {
+    readonly leads?: boolean;
+    readonly quality?: number | undefined;
+    readonly source?: EnvironmentThreadSearchMatch["source"] | undefined;
+  }
+>;
 
 export interface ThreadListSearchOptions<T> {
   readonly projectTitleOf?: (thread: T) => string | null | undefined;
@@ -498,7 +506,6 @@ export function searchThreadList<
     searchOptions?.titleLimit === undefined
       ? rankedTitles
       : rankedTitles.slice(0, searchOptions.titleLimit);
-  const listed = new Set(titleMatches.map(({ item }) => item));
   // In the order the server ranked their messages, as the palette lists them.
   const threadByKey = new Map(
     threads.map((thread) => [
@@ -507,19 +514,26 @@ export function searchThreadList<
     ]),
   );
   let lead: T | undefined;
-  const contentMatches = [...messageMatches].flatMap(([key, { leads }]) => {
+  const content = new Set<T>();
+  const hits = [...messageMatches].flatMap(([key, { leads, source, quality }]) => {
     const thread = threadByKey.get(key);
     if (leads) lead = thread;
-    return thread && !listed.has(thread) ? [thread] : [];
+    if (!thread) return [];
+    if (source !== "title") content.add(thread);
+    return [{ item: thread, quality }];
   });
-  const rows = [...titleMatches.map(({ item }) => item), ...contentMatches];
+  const { results: rows, fromHits } = mergeThreadMatches(
+    titleMatches.map(({ item, match }) => ({ item, quality: match.quality })),
+    hits,
+  );
+  const contentMatches = [...fromHits].filter((thread) => content.has(thread));
   if (lead === undefined) return { results: rows, contentMatches };
   const byName = new Set(
     titleMatches.flatMap(({ item, match }) => (match.contextOnly ? [item] : [])),
   );
   const results = insertLead(rows, lead, (thread) => byName.has(thread));
   // A title one typo away lists the lead too. Moved up for its messages, it shows one.
-  return results !== rows && listed.has(lead)
+  return results !== rows && !fromHits.has(lead)
     ? { results, contentMatches: [lead, ...contentMatches] }
     : { results, contentMatches };
 }
@@ -539,7 +553,7 @@ export function canLeadThreadList(input: {
   return (
     match !== undefined &&
     subject !== undefined &&
-    isMessageWordMatch(match.quality) &&
+    canLeadWithMessage(match) &&
     scopedThreadKey(scopeThreadRef(match.environmentId, match.threadId)) !== input.openThreadKey &&
     scoreThreadSearch(foldSearchQuery(input.query), subject, input.now, { picks: false }) === null
   );

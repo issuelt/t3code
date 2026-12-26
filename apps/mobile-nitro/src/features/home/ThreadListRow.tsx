@@ -48,7 +48,10 @@ import {
 } from "@t3tools/client-runtime/state/thread-provider-instance";
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
-import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
+import {
+  shouldRecedeThreadListRow,
+  threadLimitRetryTime,
+} from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import {
   isDefaultSidebarRowLayout,
@@ -601,6 +604,7 @@ function threadCardStatus(
         ? (thread.latestRun?.completedAt ?? null)
         : resolveThreadWorkingStartedAt(thread),
     showsTimer: busy,
+    retryTime: status === "limited" ? threadLimitRetryTime(thread) : "",
     recede,
     muteTitle:
       status === "ready" &&
@@ -910,7 +914,7 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
             >
               {card.showsWoke
                 ? m(msg({ context: "thread came back from snooze" })`Woke`)
-                : m(card.entry!.label)}
+                : m(card.entry!.label) + card.retryTime}
             </Text>
             {card.showsTimer ? (
               <View layout={MARGIN_LEFT_4_LAYOUT}>
@@ -1002,7 +1006,7 @@ function renderStatusControl(input: {
           ? m(msg({ context: "thread came back from snooze" })`Woke`)
           : card.entry === undefined
             ? input.timeLabel
-            : m(card.entry.label)}
+            : m(card.entry.label) + card.retryTime}
       </Text>
       {card.showsTimer ? (
         <View layout={MARGIN_LEFT_4_LAYOUT}>

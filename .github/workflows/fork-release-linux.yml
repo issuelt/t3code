@@ -150,28 +150,48 @@ jobs:
 
       - uses: ./.github/actions/setup-apt-mirrors
 
-      # Only the desktop needs these libraries. Start apt during setup, then
-      # check its exit status before packaging, as in release-desktop.yml.
       - name: Start installing Linux desktop build libraries
+        id: apt
+        background: true
+        timeout-minutes: 10
         shell: bash
         run: |
-          (
-            set +e
-            sudo apt-get update -o Acquire::Languages=none \
-              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
-              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
-              sudo apt-get install -y --no-install-recommends libsecret-1-dev pkg-config imagemagick
-            echo "$?" > "$RUNNER_TEMP/apt-status"
-          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+          sudo apt-get update -o Acquire::Languages=none \
+            -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+            -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+          sudo apt-get install -y --no-install-recommends libsecret-1-dev pkg-config imagemagick
 
       - name: Setup Vite+ and dependencies
+        id: deps
+        background: true
         uses: ./.github/actions/setup-ci-deps
         with:
+          install-args: --filter=@t3tools/desktop... --filter=@t3tools/web... --filter=t3... --filter=@t3tools/scripts --filter=@t3tools/monorepo
           save-pnpm-store: "false"
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: 1.99.1
+
+      # The CLI ships the same monitor as the desktop. Only the desktop needs the capture helpers.
+      - name: Build resource monitor
+        shell: bash
+        run: |
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml \
+            --target x86_64-unknown-linux-gnu
+
+      - name: Build Linux capture helpers
+        id: capture_helpers
+        background: true
+        shell: bash
+        run: |
+          for backend in kde hyprland; do
+            nice -n 10 cargo build --locked --release --manifest-path "native/$backend-snap-shot/Cargo.toml" \
+              --target x86_64-unknown-linux-gnu
+          done
+
+      - name: Wait for Vite+ and dependencies
+        wait: deps
 
       # Official builds bake T3 Connect's public Clerk and relay ids into the bundle;
       # without them, desktop and CLI builds ship with T3 Connect disabled.
@@ -188,8 +208,6 @@ jobs:
         run: |
           APP_VERSION="$VERSION" vp run build:desktop:bundle
           node scripts/apply-web-brand-assets.ts nightly apps/server/dist/client
-          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml \
-            --target x86_64-unknown-linux-gnu
 
       # setup-vp selects engines.node from package.json, the version the CLI executable embeds.
       - name: Build CLI single-executable
@@ -224,18 +242,14 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Finish installing Linux desktop build libraries
-        shell: bash
-        run: |
-          for _ in {1..600}; do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
-          cat "$RUNNER_TEMP/apt.log"
-          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish"; exit 1; }
-          exit "$(cat "$RUNNER_TEMP/apt-status")"
+      - name: Wait for Linux desktop prerequisites
+        wait: [apt, capture_helpers]
 
       - name: Build desktop artifact
         shell: bash
         env:
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          T3CODE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: "true"
         run: |
           vp run dist:desktop:artifact \
             --platform linux \
@@ -313,14 +327,16 @@ jobs:
             echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
           } >> "$GITHUB_ENV"
           sudo apt-get update -qq && sudo apt-get install -y -qq ccache
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the C++ compiler cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
           # Avoid a second copy on every dispatch. ccache checks individual compiler inputs.
           key: fork-android-ccache-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/package.json', 'apps/mobile/modules/**/cpp/**') }}
           restore-keys: fork-android-ccache-v1-
 
-      # The longest job, so saving the store here delays nothing.
+      # The other Linux builds restore this store without saving their own copy.
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
@@ -339,13 +355,16 @@ jobs:
           echo "Android runtime version: \`$runtime\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build APK
+        id: apk
         working-directory: apps/mobile
         run: |
           node_modules/.bin/expo prebuild --clean --platform android
           cd android
+          ccache --zero-stats
           ./gradlew assembleRelease --build-cache -PreactNativeArchitectures=arm64-v8a,x86_64 \
             "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m"
           ccache --show-stats
+          ccache --print-stats | awk '$1 == "cache_miss" { print "misses=" $2 }' >> "$GITHUB_OUTPUT"
 
       # Android installs an update only when it is signed with the installed
       # app's key, so every release APK is re-signed with the fork release key.
@@ -386,3 +405,11 @@ jobs:
           name: android-apk
           path: release-android/*.apk
           if-no-files-found: error
+
+      # Lockfile changes with no new object files would save a duplicate of the fallback.
+      - name: Save new C++ compiler output
+        if: steps.ccache.outputs.cache-hit != 'true' && steps.apk.outputs.misses > 0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}

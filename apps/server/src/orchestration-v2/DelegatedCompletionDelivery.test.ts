@@ -411,6 +411,40 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
     }),
   );
 
+  it.effect("defers a cancelled run's coordination results while its continuation is pending", () =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const parentThreadId = ThreadId.make("restart-request-parent");
+      const projectId = ProjectId.make("restart-request-project");
+      const parentRunId = RunId.make("restart-request-run");
+      const rootNodeId = NodeId.make("restart-request-root");
+      const now = yield* DateTime.now;
+      yield* seedParentWithTerminalTask({
+        threadId: parentThreadId,
+        projectId,
+        runId: parentRunId,
+        rootNodeId,
+        taskId: NodeId.make("restart-request-task"),
+        deliveryState: "acknowledged",
+        now,
+      });
+      const child = yield* seedRestartCancelledChild({
+        parentThreadId,
+        projectId,
+        parentRunId,
+        rootNodeId,
+        now,
+        name: "restart-request-child",
+        completionWake: "always",
+        continuationPending: true,
+      });
+      assert.equal(
+        yield* threads.restartContinuationState(child.childThreadId, child.childRunId),
+        "pending",
+      );
+    }),
+  );
+
   it.effect("returns a restarted request's answer from its continuation", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

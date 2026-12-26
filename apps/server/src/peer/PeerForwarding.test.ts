@@ -645,6 +645,12 @@ it.effect("an agent here works on a linked environment's threads within its own 
         ],
       });
 
+      const searched = yield* a.call("thread:laptop-full", "t3_thread_search", {
+        environmentId: box.environmentId,
+        query: "box auto",
+        allProjects: true,
+      });
+      expect(searched.structuredContent).toMatchObject({ matches: [{ threadId: boxThread }] });
       const threads = yield* a.call("thread:laptop-full", "t3_thread_list", {
         environmentId: box.environmentId,
         projectId: boxProject,

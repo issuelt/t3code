@@ -80,6 +80,7 @@ const make = Effect.gen(function* () {
             threadId: event.threadId,
             queuedRunId: run.id,
             targetRunId: target.id,
+            unattended: true,
           })
           .pipe(
             Effect.catchCause((cause) =>

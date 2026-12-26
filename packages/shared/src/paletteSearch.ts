@@ -513,7 +513,7 @@ function prepareToken(text: string): PreparedToken {
     typoStartMask,
     hasLetter: LETTER.test(text),
     ownBoundary: length > 0 && !ALPHANUMERIC.test(firstChar) && !SYMBOL.test(firstChar),
-    isFiller: FILLER_WORDS.has(text),
+    isFiller: isSearchFiller(text),
   };
 }
 
@@ -978,6 +978,7 @@ function preparedField(weighted: WeightedSearchField): SearchField {
 }
 
 const FILLER_WORDS = new Set(["a", "an", "and", "for", "in", "of", "on", "the", "to", "with"]);
+export const isSearchFiller = (word: string) => FILLER_WORDS.has(word);
 
 // Sorted, with overlapping ranges joined, and touching ones too unless `keepTouching`.
 function mergeRanges(ranges: ReadonlyArray<SearchRange>, keepTouching = false): SearchRange[] {
@@ -1464,8 +1465,19 @@ const MESSAGE_NEAR_BONUS = 0.1;
 const MESSAGE_NEAR_SPAN = 60;
 
 /** Holds the query's words, not just part of one. Older servers send no quality; theirs count as words. */
-export function isMessageWordMatch(quality: number | undefined): boolean {
+function isMessageWordMatch(quality: number | undefined): boolean {
   return (quality ?? 1) >= MESSAGE_PREFIX;
+}
+
+export function canLeadWithMessage(
+  match:
+    | {
+        readonly quality?: number | undefined;
+        readonly missingWords?: ReadonlyArray<string> | undefined;
+      }
+    | undefined,
+): boolean {
+  return match !== undefined && !match.missingWords && isMessageWordMatch(match.quality);
 }
 
 export function isMessagePhraseMatch(quality: number | undefined): boolean {
@@ -1661,13 +1673,14 @@ export interface MessageMatch {
 }
 
 /**
- * Grades messages against a query, so message hits rank like titles: null
- * when a token is missing or a short one never starts a word ("fts" in
- * "drafts"). Case and accents are ignored, as in the server's index. The
- * query is prepared once, since the server grades thousands of hits for it.
+ * By default every token must match. Pass a word collector to combine partial
+ * hits across a thread. Short tokens still have to start a word ("fts" never
+ * matches "drafts"), and a quoted phrase must be in one message.
  */
-export function messageMatcher(query: string): (text: string) => MessageMatch | null {
-  const { long, short, words, exact } = messageSearchTokens(query);
+export function messageMatcher(
+  query: string,
+): (text: string, matchedWords?: string[]) => MessageMatch | null {
+  const { long, short, exact } = messageSearchTokens(query);
   const tokens = [...long, ...short].map((token) => {
     const folded = stripCombiningAccents(foldInPlace(token));
     return {
@@ -1682,7 +1695,7 @@ export function messageMatcher(query: string): (text: string) => MessageMatch | 
     };
   });
   const findTogether = messagePhraseFinder(query);
-  return (text) => {
+  return (text, matchedWords) => {
     const plain = lowerInPlace(text);
     let folded: string | null = null;
     let quality = 1;
@@ -1712,18 +1725,27 @@ export function messageMatcher(query: string): (text: string) => MessageMatch | 
           found = foldedFound;
         }
       }
-      if (found === null) return null;
-      if (found.quality === MID_WORD && mustStartWord) return null;
+      if (found === null || (found.quality === MID_WORD && mustStartWord)) {
+        if (!matchedWords || exact) return null;
+        continue;
+      }
+      matchedWords?.push(token);
       if (grades) quality = Math.min(quality, found.quality);
       positions.push(found.at);
+    }
+    if (tokens.length === 1 && positions.length === 1) {
+      return exact && quality < 1 ? null : { quality, offset: positions[0]![0]! };
+    }
+    if (positions.length < tokens.length) {
+      if (positions.length === 0) return null;
+      return { quality, offset: positions[0]![0]! };
     }
     // Written together as typed: the snippet starts there.
     const together = findTogether(text, plain, () => (folded ??= foldInPlace(text)));
     if (together !== null) {
       return { quality: quality + MESSAGE_PHRASE_BONUS, offset: together.start };
     }
-    // An exact query matches only written together; a single word must be whole.
-    if (exact && (words.length > 1 || quality < 1)) return null;
+    if (exact) return null;
     // Else the shortest stretch that holds every word: the snippet starts
     // there, so it shows them all, and words close together rank above words
     // far apart ("lakebed perf"). A short filter word far from the rest would
@@ -1813,10 +1835,24 @@ export function findSearchTokenRanges(
     }
     return separateExactRanges(ranges);
   }
+  return searchWordRanges(text, long, exact, separateTouching);
+}
+
+/** Find opens on the actual word in this message, even if it only holds a short term. */
+export function findMessageWordRanges(text: string, word: string) {
+  return searchWordRanges(text, [word], false, true);
+}
+
+function searchWordRanges(
+  text: string,
+  words: ReadonlyArray<string>,
+  exact: boolean,
+  separateTouching: boolean,
+) {
   // Each folded token, and whether it must start a word; a spelling any token
   // allows mid-word lights up mid-word.
   const tokens = new Map<string, boolean>();
-  for (const token of long) {
+  for (const token of words) {
     const short = Array.from(token).length < MESSAGE_WORD_START_LENGTH;
     const word = foldWords(token);
     for (const key of [word, stripCombiningAccents(word)]) {
@@ -2667,10 +2703,22 @@ function messageMatchWeight(hits: number): number {
 
 const USER_MESSAGE_SOURCE_BOOST = 1.35;
 
+interface WordCoverage {
+  readonly missingWords?: ReadonlyArray<string>;
+  readonly rarity?: number;
+}
+
+export function compareWordCoverage(left: WordCoverage, right: WordCoverage) {
+  return (
+    (left.missingWords?.length ?? 0) - (right.missingWords?.length ?? 0) ||
+    (right.rarity ?? 0) - (left.rarity ?? 0)
+  );
+}
+
 /** `withoutTitleMatches` reserves message rows for threads with a better match in their messages. */
 export function rankMessageMatches<
-  T extends {
-    readonly source?: "user" | "assistant";
+  T extends WordCoverage & {
+    readonly source?: "user" | "assistant" | "title";
     readonly quality?: number;
     readonly hits?: number;
     readonly messageCreatedAt?: string | null;
@@ -2708,6 +2756,7 @@ export function rankMessageMatches<
     })
     .sort(
       (left, right) =>
+        compareWordCoverage(left.match, right.match) ||
         right.matchTier - left.matchTier ||
         right.pickedAt - left.pickedAt ||
         right.quality - left.quality ||
@@ -2715,6 +2764,32 @@ export function rankMessageMatches<
         (right.match.messageCreatedAt ?? "").localeCompare(left.match.messageCreatedAt ?? ""),
     )
     .map(({ match }) => match);
+}
+
+/** Whole titles, then exact phrases, then other title hits and ranked content, without duplicates. */
+export function mergeThreadMatches<T>(
+  titles: ReadonlyArray<{ readonly item: T; readonly quality: number }>,
+  hits: ReadonlyArray<{ readonly item: T; readonly quality?: number | undefined }>,
+) {
+  const order = new Set<T>();
+  if (hits.some(({ quality }) => isMessagePhraseMatch(quality))) {
+    for (const { item, quality } of titles) if (isWholeNameMatch(quality)) order.add(item);
+  }
+  const fromHits = new Set<T>();
+  for (const { item, quality } of hits) {
+    if (isMessagePhraseMatch(quality) && !order.has(item)) {
+      order.add(item);
+      fromHits.add(item);
+    }
+  }
+  for (const { item } of titles) order.add(item);
+  for (const { item } of hits) {
+    if (!order.has(item)) {
+      order.add(item);
+      fromHits.add(item);
+    }
+  }
+  return { results: [...order], fromHits };
 }
 
 /** Palette limits shared by web and mobile. */

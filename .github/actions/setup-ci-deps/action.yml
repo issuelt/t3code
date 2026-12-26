@@ -13,6 +13,10 @@ inputs:
     description: Arguments for `vp install`, such as filters. Empty installs the whole workspace.
     required: false
     default: ""
+  pnpm-store-dir:
+    description: Use a store managed by the caller instead of restoring or saving a shared store
+    required: false
+    default: ""
   save-pnpm-store:
     description: Set to "false" when a concurrent job with the same install args saves the pnpm store
     required: false
@@ -90,11 +94,16 @@ runs:
       shell: bash
       env:
         INSTALL_ARGS: ${{ inputs.install-args }}
+        STORE_DIR: ${{ inputs.pnpm-store-dir }}
       run: |
-        echo "path=$(vp pm cache dir)" >> "$GITHUB_OUTPUT"
         metadata_dir="${pnpm_config_cache_dir:-$RUNNER_TEMP/pnpm-metadata}"
         echo "pnpm_config_cache_dir=$metadata_dir" >> "$GITHUB_ENV"
         echo "verified=$metadata_dir/lockfile-verified.jsonl" >> "$GITHUB_OUTPUT"
+        if [[ -n "$STORE_DIR" ]]; then
+          echo "pnpm_config_store_dir=$STORE_DIR" >> "$GITHUB_ENV"
+          exit 0
+        fi
+        echo "path=$(vp pm cache dir)" >> "$GITHUB_OUTPUT"
         if [[ -z "$INSTALL_ARGS" ]]; then
           echo "namespace=full" >> "$GITHUB_OUTPUT"
         else
@@ -111,7 +120,7 @@ runs:
     # packages (server install: 38s restored, 25s without).
     - name: Restore pnpm store
       id: pnpm_cache
-      if: inputs.install == 'true' && runner.os != 'Windows'
+      if: inputs.install == 'true' && inputs.pnpm-store-dir == '' && runner.os != 'Windows'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.pnpm_store.outputs.path }}
@@ -159,7 +168,7 @@ runs:
     - name: Save pnpm store
       if: >-
         inputs.install == 'true' && inputs.save-pnpm-store == 'true' && runner.os != 'Windows' &&
-        github.event_name != 'pull_request' &&
+        inputs.pnpm-store-dir == '' && github.event_name != 'pull_request' &&
         steps.pnpm_cache.outputs.cache-hit != 'true' &&
         (steps.pnpm_store.outputs.namespace == 'full' ||
           steps.pnpm_cache.outputs.cache-matched-key != format('pnpm-full-v1-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json')))

@@ -44,6 +44,10 @@ import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import {
+  makeProviderRetryTurnItem,
+  makeProviderFailure,
+} from "@t3tools/provider-core/server/failure";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
@@ -70,10 +74,13 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as DelegatedTaskQuestionReactor from "../orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderRuntimeRecovery from "../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -4788,6 +4795,18 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
         ["thread:ordinary"],
       );
       assert.equal(listed.total, 1);
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("settle:ordinary"),
+        threadId: ThreadId.make("thread:ordinary"),
+      });
+      const active = yield* mcp.listThreads(client, { allProjects: true, settled: false });
+      assert.equal(active.total, 0);
+      const settled = yield* mcp.listThreads(client, { allProjects: true, settled: true });
+      assert.deepStrictEqual(
+        settled.threads.map((row) => row.threadId),
+        ["thread:ordinary"],
+      );
     }).pipe(Effect.provide(layerOrchestratorMcp())),
   );
 
@@ -5080,7 +5099,7 @@ describe("OrchestratorMcpService thread stop", () => {
                 completedAt: null,
               },
             }).pipe(Effect.asVoid),
-          steerTurn: () => Effect.die("unused"),
+          steerTurn: () => Effect.void,
           interruptTurn: () => Effect.void,
           respondToRuntimeRequest: () => Effect.die("unused"),
           readThreadSnapshot: () => Effect.die("unused"),
@@ -5089,6 +5108,215 @@ describe("OrchestratorMcpService thread stop", () => {
         };
       }),
   });
+
+  it.effect.each(["busy", "finished", "declined", "failed", "interrupted", "restart"] as const)(
+    "steers requests and accepts their own replies once (recipient %s)",
+    (state) =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("mcp-busy-requests");
+        const layerTest = layerIsolatedMcpEnvironment({
+          name: "mcp-busy-requests",
+          adapters: [liveAdapter(cwd)],
+        });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const first = ThreadId.make("requester-one");
+          const second = ThreadId.make("requester-two");
+          // The effect worker only returns results to requesters on its own environment.
+          const environmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
+            .getEnvironmentId;
+          const scope = (id: ThreadId): McpInvocationScope => ({
+            environmentId,
+            requestNamespace: `provider-session:${id}`,
+            thread: {
+              threadId: id,
+              providerSessionId: `provider-session:${id}`,
+              providerInstanceId: instanceId,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          });
+          const running = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" && event.payload.status === "running",
+            ),
+            Stream.take(3),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          for (const id of [first, second, threadId]) {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`create:${id}`),
+              threadId: id,
+              projectId: ProjectId.make("project:busy-requests"),
+              title: "Busy",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: cwd,
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`start:${id}`),
+              threadId: id,
+              messageId: MessageId.make(`message:${id}`),
+              text: "Work",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+          }
+          yield* worker.drain();
+          yield* Fiber.join(running);
+          const queued = yield* service.sendToThread(scope(first), {
+            threadId,
+            message: "Later",
+            mode: "queue",
+          });
+          if (queued.delivery !== "queued") return assert.fail("expected an explicit queue");
+          const a = yield* service.sendToThread(scope(first), { threadId, message: "First" });
+          if (state === "restart") yield* worker.drain();
+          const b = yield* service.sendToThread(scope(second), {
+            threadId,
+            message: "Second",
+            mode: "auto",
+          });
+          assert.deepEqual([a.delivery, b.delivery], ["steered", "steered"]);
+          if (state === "restart") {
+            // This adapter has no read receipts. Only the first request reached it.
+            const reply = yield* service.sendToThread(scope(threadId), {
+              threadId: first,
+              replyToMessageId: a.messageId,
+              message: "One",
+            });
+            assert.equal(reply.delivery, "steered");
+            const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+            yield* recovery.recover;
+            yield* orchestrator.recoverDelegatedTasks;
+            const held = (id: ThreadId) =>
+              orchestrator
+                .getThreadProjection(id)
+                .pipe(
+                  Effect.map(({ runs }) =>
+                    runs.filter((r) => r.queueHeld).map((r) => r.userMessageId),
+                  ),
+                );
+            assert.sameMembers(yield* held(threadId), [queued.messageId, b.messageId]);
+            assert.deepEqual(yield* held(first), [reply.messageId]);
+            return;
+          }
+          if (state !== "declined") yield* worker.drain();
+          const cutShort = state === "failed" || state === "interrupted";
+          if (cutShort) {
+            yield* service.sendToThread(scope(threadId), {
+              threadId: second,
+              replyToMessageId: b.messageId,
+              message: "Two",
+            });
+            yield* worker.drain();
+          }
+          if (state !== "busy") {
+            const status = cutShort ? state : "completed";
+            // Finish after acceptance, or just before the adapter without receipts takes the steer.
+            const before = yield* orchestrator.getThreadProjection(threadId);
+            const run = before.runs[0]!;
+            const turn = before.providerTurns[0]!;
+            const now = yield* DateTime.now;
+            const commandId = CommandId.make("finish-recipient");
+            yield* (yield* EventSink.EventSinkV2).write({
+              commandId,
+              events: [
+                {
+                  type: "provider-turn.updated",
+                  id: EventId.make("end-turn"),
+                  threadId,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: { ...turn, status, completedAt: now },
+                },
+                {
+                  type: "run.updated",
+                  id: EventId.make("end-run"),
+                  threadId,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: { ...run, status, completedAt: now },
+                },
+              ],
+            });
+            const outbox = yield* EffectOutbox.EffectOutboxV2;
+            const effects = yield* outbox.listByCommandId(commandId);
+            if (!cutShort)
+              assert.isFalse(effects.some(({ request }) => request.type === "coordination.result"));
+            yield* worker.drain();
+            if (state === "declined") {
+              const { runs } = yield* orchestrator.getThreadProjection(threadId);
+              for (const request of [a, b]) {
+                assert.isTrue(runs.some((r) => r.userMessageId === request.messageId));
+              }
+            }
+            yield* orchestrator.resumeQueuedRuns;
+            yield* worker.drain();
+          }
+          for (const [id, request, answer] of [
+            [second, b, "Two"],
+            [first, a, "One"],
+          ] as const) {
+            const reply = { threadId: id, replyToMessageId: request.messageId, message: answer };
+            const sent = yield* service.sendToThread(scope(threadId), reply);
+            assert.equal(sent.delivery, "steered");
+            yield* service.sendToThread(scope(threadId), reply);
+            const received = yield* orchestrator.getThreadProjection(id);
+            const responses = received.messages.filter(
+              (message) => message.coordination?.kind === "response",
+            );
+            if (cutShort && id === first) {
+              assert.lengthOf(responses, 2);
+              assert.match(responses[0]!.text, /Busy.*(failed|stopped).*First/);
+              assert.notEqual(responses[0]!.id, responses[1]!.id);
+              assert.equal(responses[1]!.text, answer);
+            } else {
+              assert.deepEqual(
+                responses.map((message) => message.text),
+                [answer],
+              );
+            }
+            assert.equal(received.runs.length, 1);
+          }
+          yield* worker.drain();
+          if (state !== "busy") return;
+          yield* orchestrator.dispatch({
+            type: "queued-run.cancel",
+            commandId: CommandId.make("cancel:later"),
+            threadId,
+            runId: RunId.make(queued.runId),
+          });
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          const cancellations = (yield* outbox.listByCommandId(
+            CommandId.make("cancel:later"),
+          )).flatMap(({ request }) => (request.type === "coordination.result" ? [request] : []));
+          assert.equal(cancellations.length, 1);
+          assert.equal(cancellations[0]?.requester.threadId, first);
+          assert.equal(cancellations[0]?.requestMessageId, queued.messageId);
+          assert.match(cancellations[0]!.text, /Busy.*Later.*never read/);
+          const restart = yield* service.sendToThread(scope(first), {
+            threadId,
+            message: "Replace the task",
+            mode: "restart",
+          });
+          assert.equal(restart.delivery, "restarted");
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
 
   it.effect(
     "t3_thread_interrupt stop reports the run it interrupted on a running turn with a queued message",
@@ -5193,6 +5421,13 @@ describe("OrchestratorMcpService thread stop", () => {
             runId: runningRun.id,
             status: "interrupt_requested",
           });
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(
+            after.runs
+              .filter((run) => run.status === "queued")
+              .map((run) => [run.userMessageId, run.queueHeld]),
+            [[MessageId.make("message:later"), true]],
+          );
           // An agent's Stop must not read as the user's, on its thread or a task it delegated.
           const interrupts = (id: ThreadId) =>
             orchestrator
@@ -5304,9 +5539,20 @@ describe("OrchestratorMcpService thread stop", () => {
     }),
   );
 
-  it.effect(
-    "task_cancel cancels a parent-queued follow-up and task_status accepts the listed id only from the owner",
-    () =>
+  it.effect.each([
+    {
+      name: "task_cancel cancels a parent-queued follow-up and task_status accepts the listed id only from the owner",
+      limit: null,
+    },
+    { name: "defers a limit until the idle parent on the same provider runs again", limit: "idle" },
+    { name: "keeps a limit notice from restarting an ACP parent", limit: "restart" },
+    { name: "keeps a limit notice from interrupting tools", limit: "tools" },
+    { name: "waits longer before reporting a single silent 429", limit: "single" },
+    { name: "groups eight staggered refusals into one steer", limit: "staggered" },
+    { name: "limits five recurring refusals to one steer per cooldown", limit: "recurring" },
+  ])(
+    "task_status on a delegated task after its parent finishes the launching turn, $name",
+    ({ limit }) =>
       Effect.gen(function* () {
         const driver = ProviderDriverKind.make("codex");
         const instanceId = ProviderInstanceId.make("codex");
@@ -5314,14 +5560,31 @@ describe("OrchestratorMcpService thread stop", () => {
         const cwd = yield* checkpointWorkspace("task-cancel-and-list");
         const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
         let onInterrupt: Effect.Effect<void> = Effect.void;
+        let steers = 0;
+        let interrupts = 0;
         const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
           instanceId,
           driver,
           model: modelSelection.model,
           cwd,
-          capabilities: CodexProviderCapabilities,
+          capabilities: {
+            ...CodexProviderCapabilities,
+            turns: {
+              ...CodexProviderCapabilities.turns,
+              supportsActiveSteering: limit !== "restart",
+              activeSteeringInterruptsTools: limit === "tools",
+            },
+          },
           turns,
-          onInterrupt: () => Effect.suspend(() => onInterrupt),
+          onSteer: () =>
+            Effect.sync(() => {
+              steers++;
+            }),
+          onInterrupt: () =>
+            Effect.suspend(() => {
+              interrupts++;
+              return onInterrupt;
+            }),
         });
         const layerTest = OrchestratorMcpService.layer.pipe(
           Layer.provideMerge(
@@ -5387,24 +5650,28 @@ describe("OrchestratorMcpService thread stop", () => {
           yield* worker.drain();
           yield* Fiber.join(parentRunning);
           const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
-          const childRunning = yield* turnRunning();
-          yield* orchestrator.dispatch({
-            type: "delegated_task.request",
-            commandId: CommandId.make("delegate"),
-            parentThreadId,
-            parentRunId: parentRun.id,
-            parentNodeId: parentRun.rootNodeId!,
-            task: "Run sleep 150",
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            completionWake: "always",
-            createdBy: "agent",
-            creationSource: "mcp",
-          });
-          yield* worker.drain();
-          yield* Fiber.join(childRunning);
-          const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
+          const childCount = limit === "staggered" ? 8 : 1;
+          for (let i = 0; i < childCount; i++) {
+            const childRunning = yield* turnRunning();
+            yield* orchestrator.dispatch({
+              type: "delegated_task.request",
+              commandId: CommandId.make(`delegate-${i}`),
+              parentThreadId,
+              parentRunId: parentRun.id,
+              parentNodeId: parentRun.rootNodeId!,
+              task: "Run sleep 150",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              completionWake: "always",
+              createdBy: "agent",
+              creationSource: "mcp",
+            });
+            yield* worker.drain();
+            yield* Fiber.join(childRunning);
+          }
+          const tasks = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents;
+          const task = tasks[0]!;
           const childThreadId = task.childThreadId!;
           const child = turns.find((entry) => entry.turn.threadId === childThreadId)!;
           const childTurn = (yield* orchestrator.getThreadProjection(childThreadId))
@@ -5421,12 +5688,18 @@ describe("OrchestratorMcpService thread stop", () => {
               event.payload.status !== "running",
           );
           const now = yield* DateTime.now;
+          const resetAt = DateTime.formatIso(DateTime.add(now, { seconds: 140 }));
+          const recoveryId = CommandId.make("arm-resume");
           yield* Effect.forEach(
             [
               {
                 type: "provider_turn.updated",
                 driver,
-                providerTurn: { ...parentTurn, status: "completed", completedAt: now },
+                providerTurn: {
+                  ...parentTurn,
+                  status: limit === "idle" ? "failed" : "completed",
+                  completedAt: now,
+                },
               },
               {
                 type: "turn.terminal",
@@ -5434,8 +5707,17 @@ describe("OrchestratorMcpService thread stop", () => {
                 providerThreadId: parentTurn.providerThreadId,
                 providerTurnId: parentTurn.id,
                 runOrdinal: parent.turn.runOrdinal,
-                status: "completed",
-                failure: null,
+                ...(limit === "idle"
+                  ? {
+                      status: "failed" as const,
+                      failureItemOrdinal: 2,
+                      failure: makeProviderFailure({
+                        class: "usage_limit",
+                        message: "Rate limit reached",
+                        resetAt,
+                      }),
+                    }
+                  : { status: "completed" as const, failure: null }),
                 threadDisposition: "reusable",
               },
             ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
@@ -5444,6 +5726,14 @@ describe("OrchestratorMcpService thread stop", () => {
           );
           yield* Fiber.join(parentSettled);
           yield* worker.drain();
+          if (limit === "idle") {
+            yield* orchestrator.dispatch({
+              type: "thread.metadata.update",
+              commandId: recoveryId,
+              threadId: parentThreadId,
+              limitRecovery: { runId: parentRun.id, resetAt, autoResume: true },
+            });
+          }
 
           const scopeOf = (threadId: ThreadId): McpInvocationScope => ({
             environmentId: defaultEnvDescriptor.environmentId,
@@ -5458,6 +5748,190 @@ describe("OrchestratorMcpService thread stop", () => {
             issuedAt: 1,
           });
           const owner = scopeOf(parentThreadId);
+          if (limit) {
+            yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor.pipe(
+              Effect.flatMap((reactor) => reactor.start()),
+              Effect.provide(DelegatedTaskQuestionReactor.layer),
+            );
+            const retry = Effect.fnUntraced(function* (
+              status: "running" | "completed",
+              attempt: number,
+              startedAt: DateTime.Utc,
+              target = task,
+            ) {
+              const childThreadId = target.childThreadId!;
+              const child = turns.find((entry) => entry.turn.threadId === childThreadId)!;
+              const childTurn = (yield* orchestrator.getThreadProjection(childThreadId))
+                .providerTurns[0]!;
+              const seen = yield* watch(
+                (event) =>
+                  event.type === "turn-item.updated" &&
+                  event.threadId === childThreadId &&
+                  event.payload.type === "error" &&
+                  event.payload.status === status &&
+                  event.payload.retry?.attempt === attempt,
+              );
+              yield* Queue.offer(child.events, {
+                type: "turn_item.updated",
+                driver,
+                rateLimited: true,
+                turnItem: makeProviderRetryTurnItem({
+                  driver,
+                  threadId: childThreadId,
+                  runId: child.turn.runId,
+                  nodeId: child.turn.rootNodeId,
+                  providerThreadId: childTurn.providerThreadId,
+                  providerTurnId: childTurn.id,
+                  itemOrdinal: 2,
+                  failure: makeProviderFailure({
+                    class: "transport_error",
+                    message: "Reconnecting",
+                    retryable: true,
+                  }),
+                  retry: { attempt, maxAttempts: 5, retryDelayMs: 90000 },
+                  status,
+                  startedAt,
+                  updatedAt: yield* DateTime.now,
+                }),
+              });
+              yield* Fiber.join(seen);
+            });
+            const notices = orchestrator
+              .getThreadProjection(parentThreadId)
+              .pipe(
+                Effect.map((parent) =>
+                  parent.messages.filter(
+                    ({ notification }) =>
+                      notification?.source.kind === "delegated_task" &&
+                      notification.source.providerLimit,
+                  ),
+                ),
+              );
+            const resume = Effect.gen(function* () {
+              const running = yield* turnRunning();
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make("resume-parent"),
+                threadId: parentThreadId,
+                messageId: MessageId.make("message:resume-parent"),
+                text: "Continue",
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+                ...(limit === "idle"
+                  ? {
+                      createdBy: "agent" as const,
+                      creationSource: "server" as const,
+                      usageLimitContinuationOfRunId: parentRun.id,
+                      usageLimitRecoveryRequestId: recoveryId,
+                    }
+                  : { createdBy: "user" as const, creationSource: "web" as const }),
+              });
+              yield* worker.drain();
+              yield* Fiber.join(running);
+            });
+            if (limit !== "idle") yield* resume;
+            if (limit === "staggered") {
+              for (const target of tasks) {
+                const start = yield* DateTime.now;
+                yield* retry("running", 1, start, target);
+                yield* retry("running", 2, start, target);
+                yield* TestClock.adjust("4 seconds");
+              }
+              yield* TestClock.adjust("70 seconds");
+              yield* worker.drain();
+              const messages = yield* notices;
+              assert.lengthOf(messages, 1);
+              for (const target of tasks) assert.include(messages[0]!.text, target.id);
+              assert.equal(steers, 1);
+              yield* retry("completed", 2, now);
+              const next = yield* DateTime.now;
+              yield* retry("running", 1, next);
+              yield* retry("running", 2, next);
+              yield* TestClock.adjust("14 minutes");
+              assert.lengthOf(yield* notices, 1);
+              yield* TestClock.adjust("22 seconds");
+              const grouped = yield* notices;
+              assert.lengthOf(grouped, 2);
+              assert.notInclude(grouped[1]!.text, "next try");
+              for (const target of tasks) assert.include(grouped[1]!.text, target.id);
+              return;
+            }
+            if (limit === "recurring") {
+              const episode = Effect.gen(function* () {
+                const start = yield* DateTime.now;
+                yield* retry("running", 1, start);
+                yield* retry("running", 2, start);
+                yield* TestClock.adjust("70 seconds");
+                yield* retry("completed", 2, start);
+                yield* TestClock.adjust("1 second");
+              });
+              for (let i = 0; i < 5; i++) yield* episode;
+              assert.lengthOf(yield* notices, 1);
+              yield* TestClock.adjust("11 minutes");
+              assert.lengthOf(yield* notices, 1);
+              yield* episode;
+              assert.lengthOf(yield* notices, 2);
+              return;
+            }
+            yield* retry("running", 1, now);
+            yield* TestClock.adjust("10 seconds");
+            yield* retry("completed", 1, now);
+            yield* TestClock.adjust("1 minute");
+            assert.isEmpty(yield* notices);
+            const since = yield* DateTime.now;
+            yield* retry("running", 1, since);
+            const limited = yield* service.taskStatus(owner, task.id);
+            assert.equal(limited.status, "running");
+            assert.deepEqual(limited.providerLimit, {
+              since: DateTime.formatIso(since),
+              retryAt: DateTime.formatIso(DateTime.add(since, { seconds: 90 })),
+            });
+            const waiting = yield* service
+              .waitForThread(owner, { threadId: childThreadId, timeoutMs: 1 })
+              .pipe(Effect.forkScoped);
+            yield* TestClock.adjust(Duration.millis(1));
+            assert.deepEqual((yield* Fiber.join(waiting)).providerLimit, limited.providerLimit);
+            if (limit === "single") {
+              yield* TestClock.adjust("2 minutes");
+              assert.isEmpty(yield* notices);
+              yield* TestClock.adjust("65 seconds");
+              assert.lengthOf(yield* notices, 1);
+              return;
+            }
+            yield* TestClock.adjust("40 seconds");
+            yield* retry("running", 2, since);
+            assert.isEmpty(yield* notices);
+            yield* TestClock.adjust("25 seconds");
+            const parentState = yield* orchestrator.getThreadProjection(parentThreadId);
+            if (limit === "idle") {
+              assert.deepEqual(
+                parentState.runs.map((run) => run.status),
+                ["failed"],
+              );
+              assert.equal(parentState.thread.limitRecovery?.requestId, recoveryId);
+              yield* TestClock.adjust("5 seconds");
+              yield* resume;
+              yield* TestClock.adjust("5 seconds");
+              yield* worker.drain();
+              assert.equal(steers, 1);
+            } else {
+              assert.deepEqual(
+                parentState.runs.map((run) => run.status),
+                ["completed", "running", "queued"],
+              );
+              yield* worker.drain();
+              assert.equal(interrupts, 0);
+              assert.equal(steers, 0);
+            }
+            yield* retry("running", 3, since);
+            yield* TestClock.adjust("1 minute");
+            assert.lengthOf(yield* notices, 1);
+            yield* retry("completed", 3, since);
+            const recovered = yield* service.taskStatus(owner, task.id);
+            assert.equal(recovered.status, "running");
+            assert.isUndefined(recovered.providerLimit);
+            return;
+          }
           const listed = yield* service.listThreads(owner, { allProjects: true });
           const row = (
             listed.threads.find((thread) => thread.threadId === parentThreadId)!

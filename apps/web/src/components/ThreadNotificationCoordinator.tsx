@@ -422,7 +422,7 @@ export function startThreadNotifications(
       // A side chat's requests notify through its parent.
       const needsAttention =
         status === "failed" ||
-        status === "limited" ||
+        (status === "limited" && !thread.runtime?.providerLimit) ||
         (!sideChat &&
           (status === "input" ||
             status === "action" ||

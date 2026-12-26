@@ -89,6 +89,8 @@ import {
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
   latestStartedRun,
+  reportableBackgroundWork,
+  stoppedBackgroundWork,
   mergeRestartCancelledBackgroundWork,
 } from "./RestartBackgroundNote.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
@@ -199,6 +201,21 @@ export const ProviderSessionReleaseReason = Schema.Literals([
   "server_shutdown",
 ]);
 export type ProviderSessionReleaseReason = typeof ProviderSessionReleaseReason.Type;
+
+type SessionEnd = NonNullable<Work["sessionEnd"]>;
+
+function sessionEndReason(
+  reason: ProviderSessionReleaseReason,
+  thread: OrchestrationV2AppThread,
+  detail?: string,
+): SessionEnd["reason"] | undefined {
+  if (reason === "runtime_error" || reason === "server_shutdown") return undefined;
+  if (reason === "idle_timeout") return "idle";
+  if (thread.archivedAt !== null) return "archived";
+  if (thread.settledOverride === "settled") return "settled";
+  if (detail === "Delegated task finished.") return "delegate_finished";
+  return "closed";
+}
 
 // Tool calls that only a live provider process can end.
 const releasedToolCallTypes: ReadonlyArray<OrchestrationV2TurnItem["type"]> = [
@@ -1455,6 +1472,7 @@ export const layerWithOptions = (
         "ProviderSessionManager.readReleasedProviderThreads",
       )(
         function* (input: {
+          readonly detail?: string;
           readonly entry: LiveSessionEntry;
           readonly reason: ProviderSessionReleaseReason;
           readonly detachedThreadId?: ThreadId;
@@ -1468,39 +1486,69 @@ export const layerWithOptions = (
           const providerSessionId = input.entry.runtime.providerSessionId;
           const released = [];
           for (const threadId of releasedThreadIds(input)) {
-            const projection = yield* projectionStore.getThreadRecords(threadId, [
-              "providerThreads",
-            ]);
-            const sessionThreads = projection.providerThreads.filter(
-              (providerThread) => providerThread.providerSessionId === providerSessionId,
+            const unexpected = input.reason === "runtime_error";
+            const projection = yield* projectionStore.getThreadRecords(
+              threadId,
+              ["providerThreads", "turnItems"],
+              {
+                turnItemTypes: unexpected ? lostWorkItemTypes : ["command_execution"],
+                turnItemStatuses: activeTurnItemStatuses,
+              },
             );
-            // Read before subscribers fail: a run's consumer may end this work first.
-            const openItems =
-              input.reason === "runtime_error" && sessionThreads.length > 0
-                ? (yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
-                    turnItemTypes: lostWorkItemTypes,
-                    turnItemStatuses: activeTurnItemStatuses,
-                  })).turnItems
-                : [];
-            for (const providerThread of sessionThreads) {
+            const { thread } = projection;
+            for (const providerThread of projection.providerThreads) {
+              if (providerThread.providerSessionId !== providerSessionId) continue;
+              const tasks = providerThread.pendingBackgroundTasks ?? [];
               const noteLostWork =
-                input.reason === "runtime_error" && providerThread.ownerNodeId === null;
+                providerThread.ownerNodeId === null &&
+                providerThread.appThreadId === threadId &&
+                thread.deletedAt === null;
+              const lostTasks = noteLostWork
+                ? tasks.filter(
+                    (task) =>
+                      unexpected ||
+                      (task.parentTaskId === undefined &&
+                        (task.kind === "command" || task.kind === "monitor")),
+                  )
+                : [];
+              const lostItems = noteLostWork
+                ? projection.turnItems.filter(
+                    (item) =>
+                      item.providerThreadId === providerThread.id &&
+                      (item.type !== "subagent" || item.origin === "provider_native") &&
+                      !lostTasks.some(
+                        (task) =>
+                          task.taskId === item.nativeItemRef?.nativeId ||
+                          (task.nativeItemId !== undefined &&
+                            task.nativeItemId === item.nativeItemRef?.nativeId),
+                      ),
+                  )
+                : [];
+              // A shell can exit after starting a listener, leaving no running tool or roster entry.
+              const lostWork = lostTasks.map(cancelledRosterTaskWork);
+              if (
+                noteLostWork &&
+                input.reason === "manual_shutdown" &&
+                !input.entry.supportsMultipleProviderThreads &&
+                thread.activeProviderThreadId === providerThread.id &&
+                lostWork.length === 0 &&
+                lostItems.length === 0 &&
+                (yield* hasListeningAgentServerFor(new Set([threadId])))
+              ) {
+                lostWork.push({
+                  kind: "shell",
+                  label: "a listening server started in this thread",
+                });
+              }
               released.push({
                 threadId,
                 providerSessionId,
                 providerThreadId: providerThread.id,
                 driver: providerThread.driver,
-                taskIds: new Set(
-                  (providerThread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
-                ),
-                lostTasks: noteLostWork ? (providerThread.pendingBackgroundTasks ?? []) : [],
-                lostItems: noteLostWork
-                  ? openItems.filter(
-                      (item) =>
-                        item.providerThreadId === providerThread.id &&
-                        (item.type !== "subagent" || item.origin === "provider_native"),
-                    )
-                  : [],
+                taskIds: new Set(tasks.map((task) => task.taskId)),
+                lostWork,
+                lostItems,
+                endReason: sessionEndReason(input.reason, thread, input.detail),
               });
             }
           }
@@ -1733,29 +1781,50 @@ export const layerWithOptions = (
         });
       });
 
-      // Like restart recovery: an unexpected exit records the work it cancelled on the run that
-      // started it and wakes that run, so the agent restarts awaited work instead of waiting on it.
+      // Only unexpected exits may wake a run. A deliberate release leaves one note for its next turn.
       const writeReleasedWorkNote = Effect.fn("ProviderSessionManager.writeReleasedWorkNote")(
         function* (
           released: Pick<
             ReleasedProviderThread,
-            "threadId" | "providerSessionId" | "providerThreadId" | "lostTasks" | "lostItems"
+            | "threadId"
+            | "providerSessionId"
+            | "providerThreadId"
+            | "lostWork"
+            | "lostItems"
+            | "endReason"
           >,
+          endedAt?: DateTime.Utc,
         ) {
-          const { threadId, providerSessionId, lostTasks, lostItems } = released;
-          if (lostTasks.length === 0 && lostItems.length === 0) return;
-          const { runs, turnItems } = yield* projectionStore.getThreadRecords(
-            threadId,
-            ["runs", "turnItems"],
-            { turnItemTypes: lostWorkItemTypes, turnItemStatuses: lostTurnItemStatuses },
-          );
+          const { threadId, providerSessionId, lostWork, lostItems, endReason } = released;
+          if (lostWork.length === 0 && lostItems.length === 0) return;
+          const now = yield* DateTime.now;
+          const { thread, runs, turnItems, providerTurns } =
+            yield* projectionStore.getThreadRecords(
+              threadId,
+              ["runs", "turnItems", "providerTurns"],
+              {
+                providerTurnIds: lostItems.flatMap((item) => item.providerTurnId ?? []),
+                turnItemTypes: lostWorkItemTypes,
+                turnItemStatuses: lostItems.length === 0 ? [] : lostTurnItemStatuses,
+              },
+            );
+          if (thread.deletedAt !== null) return;
           // Either this release or the run's consumer ended it; a late completion means it finished.
-          const lostItemIds = new Set(lostItems.map((item) => item.id));
+          // A foreground tool cut off with its turn is already explained by that turn's outcome.
+          const completedTurns = new Set(
+            providerTurns.filter((turn) => turn.status === "completed").map((turn) => turn.id),
+          );
+          const lostItemIds = new Set(
+            lostItems
+              .filter(
+                (item) =>
+                  item.type === "subagent" ||
+                  (item.providerTurnId !== null && completedTurns.has(item.providerTurnId)),
+              )
+              .map((item) => item.id),
+          );
           const lost = [
-            ...lostTasks.map((task) => ({
-              providerThreadId: released.providerThreadId,
-              work: cancelledRosterTaskWork(task),
-            })),
+            ...lostWork.map((work) => ({ providerThreadId: released.providerThreadId, work })),
             ...turnItems.flatMap((item) => {
               const work = lostItemIds.has(item.id) ? cancelledTurnItemWork(item) : undefined;
               const providerThreadId = awaitingProviderThreadId(item, runs);
@@ -1769,14 +1838,21 @@ export const layerWithOptions = (
             const run = latestStartedRun(runs, providerThreadId);
             if (run === undefined) continue;
             const entry = workByRun.get(run.id) ?? { run, work: [] };
-            entry.work.push(work);
+            entry.work.push(
+              stoppedBackgroundWork(work, endReason ?? "provider_exit", endedAt ?? now),
+            );
             workByRun.set(run.id, entry);
           }
           if (workByRun.size === 0) return;
-          const now = yield* DateTime.now;
           const events: Array<OrchestrationV2DomainEvent> = [];
           const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
           for (const { run, work } of workByRun.values()) {
+            const report = yield* reportableBackgroundWork(
+              projectionStore.getThreadRecords,
+              run,
+              work,
+            );
+            if (report.length === 0) continue;
             events.push({
               id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
               type: "run.background-work-cancelled",
@@ -1788,10 +1864,11 @@ export const layerWithOptions = (
                 runId: run.id,
                 restartCancelledBackgroundWork: mergeRestartCancelledBackgroundWork(
                   run.restartCancelledBackgroundWork ?? [],
-                  work,
+                  report,
                 ),
               },
             });
+            if (endReason !== undefined) continue;
             effects.push({
               id: `effect:restart-continuation:${run.id}`,
               commandId: CommandId.make(`command:provider-exit-continuation:${run.id}`),
@@ -1803,7 +1880,7 @@ export const layerWithOptions = (
               },
             });
           }
-          yield* eventSink.writeWithEffects({ events, effects });
+          if (events.length > 0) yield* eventSink.writeWithEffects({ events, effects });
         },
       );
 
@@ -1817,7 +1894,7 @@ export const layerWithOptions = (
             writeReleasedRosterEvents(providerThread).pipe(
               Effect.andThen(writeReleasedToolCallEvents(providerThread, releasedAt)),
               Effect.andThen(writeReleasedSubagentEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedWorkNote(providerThread)),
+              Effect.andThen(writeReleasedWorkNote(providerThread, releasedAt)),
             ),
           { discard: true },
         );
@@ -2019,6 +2096,7 @@ export const layerWithOptions = (
                   const releasedProviderThreads = yield* readReleasedProviderThreads({
                     entry,
                     reason: input.reason,
+                    ...(input.detail === undefined ? {} : { detail: input.detail }),
                     ...detachedThread,
                   });
                   if (input.cancelIdleFiber !== false) {
@@ -3704,8 +3782,9 @@ export const layerWithOptions = (
                 threadId: nativeEvent.threadId,
                 providerSessionId: entry.runtime.providerSessionId,
                 providerThreadId: nativeEvent.providerThreadId,
-                lostTasks: nativeEvent.tasks,
+                lostWork: nativeEvent.tasks.map(cancelledRosterTaskWork),
                 lostItems: [],
+                endReason: nativeEvent.unloaded ? "unloaded" : undefined,
               }).pipe(
                 Effect.mapError(
                   (cause) =>

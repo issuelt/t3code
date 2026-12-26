@@ -9,9 +9,11 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2Command,
+  OrchestrationV2ConversationMessage,
   OrchestrationV2LinkedSender,
   OrchestrationV2Notification,
   OrchestrationV2RemoteTaskChild,
@@ -110,11 +112,13 @@ const delegatedTask = (
   );
 
 interface SendOptions {
+  readonly context?: OrchestrationMessageContext;
   readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
-  readonly createdBy?: "user" | "agent";
+  readonly createdBy?: "user" | "agent" | "system";
   readonly creationSource?: "web" | "mcp" | "provider" | "server";
   readonly senderThreadId?: ThreadId;
+  readonly coordination?: OrchestrationV2ConversationMessage["coordination"];
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly deliveryIntent?: "auto" | "steer" | "restart";
   readonly freshContext?: boolean;
@@ -141,8 +145,10 @@ const dispatchMessage = (
   messageId: ctx.nextMessageId(prefix),
   text,
   attachments: [...(options.attachments ?? [])],
+  ...(options.context === undefined ? {} : { context: options.context }),
   ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
   ...(options.senderThreadId === undefined ? {} : { senderThreadId: options.senderThreadId }),
+  ...(options.coordination === undefined ? {} : { coordination: options.coordination }),
   ...(options.linkedSender === undefined ? {} : { linkedSender: options.linkedSender }),
   ...(options.deliveryIntent === undefined ? {} : { deliveryIntent: options.deliveryIntent }),
   ...(options.freshContext === undefined ? {} : { freshContext: options.freshContext }),
@@ -276,12 +282,19 @@ export const Thread = {
     }),
   }),
 
-  stop: (threadId: ThreadId): CommandBuilder => ({
+  stop: (threadId: ThreadId, stoppedBy?: ThreadId): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "thread.stop",
     threadId,
     build: (ctx, tid) =>
-      Effect.succeed({ type: "thread.stop", commandId: ctx.nextCommandId("stop"), threadId: tid }),
+      Effect.succeed({
+        type: "thread.stop",
+        commandId: ctx.nextCommandId("stop"),
+        threadId: tid,
+        ...(stoppedBy === undefined
+          ? { resumeUnread: true }
+          : { stoppedBy: { threadId: stoppedBy } }),
+      }),
   }),
 
   stopSubagent: (parentThreadId: ThreadId, child: ThreadId): CommandBuilder => ({

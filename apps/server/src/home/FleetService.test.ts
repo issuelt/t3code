@@ -840,13 +840,13 @@ it.effect(
       expect(sent[0]).toMatchObject({
         senderThreadId: here.threadId,
         coordination: { kind: "request", requester: here },
-        mode: "queue",
+        mode: "auto",
       });
       expect(sent[1]?.commandId).toBe(sent[0]?.commandId);
       expect(sent[2]?.commandId).not.toBe(sent[0]?.commandId);
       expect(sent[2]).toMatchObject({
         linkedSender: { ...other, title: "Home on the desk" },
-        mode: "queue",
+        mode: "auto",
       });
       expect(sent[2]?.coordination).toBeUndefined();
       expect(sent[2]?.senderThreadId).toBeUndefined();
@@ -1011,6 +1011,11 @@ it.effect(
       yield* create("shelved", "first");
       yield* create("elsewhere", "second");
       yield* commands.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("fleet-archived:settle"),
+        threadId: ThreadId.make("elsewhere"),
+      });
+      yield* commands.dispatch({
         type: "thread.archive",
         commandId: CommandId.make("fleet-archived:archive"),
         threadId: ThreadId.make("shelved"),
@@ -1031,6 +1036,8 @@ it.effect(
             ),
           );
         const first = ProjectId.make("first");
+        expect(yield* list({ settled: false })).toEqual(["kept"]);
+        expect(yield* list({ settled: true })).toEqual(["elsewhere"]);
         for (const archived of [undefined, false]) {
           const input = archived === undefined ? {} : { archived };
           expect(yield* list(input)).toEqual(["elsewhere", "kept"]);
@@ -1119,6 +1126,24 @@ it.effect("refuses a reused send request ID with different text, as t3_thread_se
       message:
         "clientRequestId same-key was already used for a different message, so this message was not sent. Use a new clientRequestId.",
     });
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("Home uses a full Stop instead of interrupting a named run when stop is true", () => {
+  const { layer, dispatched } = setup({
+    stopDelegatedTasks: () => Effect.void,
+  });
+  return Effect.gen(function* () {
+    const fleet = yield* FleetService.FleetService;
+    const result = yield* fleet.execute({
+      actor,
+      request: {
+        op: "threads.interrupt",
+        input: { threadId, stop: true, runId: RunId.make("stale") },
+      },
+    });
+    expect(dispatched).toMatchObject([{ type: "thread.stop", threadId, stoppedBy: actor }]);
+    expect(result).toMatchObject({ threadId, runId: null, status: "no_active_run" });
   }).pipe(Effect.provide(layer));
 });
 

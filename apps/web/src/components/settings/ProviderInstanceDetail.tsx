@@ -264,11 +264,12 @@ export function ProviderInstanceDetail({
   const canRunUpdate = run !== null && onRunUpdate !== undefined;
   const strongAdvisory = view.hasCompatibilityWarning || isReinstall;
   // The account rows below offer the install or the sign-in.
+  const canManageAccount = provider !== undefined && canManageProviderAccount(provider);
   const fixedByAccountRow =
     !readOnly &&
     provider !== undefined &&
     (provider.installed
-      ? provider.auth.status === "unauthenticated" && canManageProviderAccount(provider)
+      ? provider.auth.status === "unauthenticated" && canManageAccount
       : provider.setup?.canInstall === true);
   const showsProblem =
     (tone === "warning" || tone === "danger") && !fixedByAccountRow && !isReinstall && !progress;
@@ -590,14 +591,16 @@ export function ProviderInstanceDetail({
         className="has-[>[data-slot=settings-group]:empty]:hidden"
       >
         {accountRows}
-        <ProviderLoginRow
-          environmentId={environmentId}
-          instanceId={instanceId}
-          driver={instance.driver}
-          providerName={name}
-          isAuthenticated={provider?.auth.status === "authenticated"}
-          readOnly={readOnly}
-        />
+        {canManageAccount ? null : (
+          <ProviderLoginRow
+            environmentId={environmentId}
+            instanceId={instanceId}
+            driver={instance.driver}
+            providerName={name}
+            isAuthenticated={provider?.auth.status === "authenticated"}
+            readOnly={readOnly}
+          />
+        )}
         {driverOption ? (
           <div {...inertWhenReadOnly} className={cn("empty:hidden", inertWhenReadOnly.className)}>
             <ProviderSettingsForm

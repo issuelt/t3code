@@ -159,6 +159,11 @@ export const searchThreads = Effect.fn("mcp.searchThreads")(function* (
   const { matches } = yield* threadSearch.searchThreads(input).pipe(Effect.mapError(unavailable));
   return {
     currentThreadId,
+    ...(input.projectId !== undefined && matches.length === 0
+      ? {
+          next: "To search every project, retry t3_thread_search with allProjects: true and omit projectId.",
+        }
+      : {}),
     matches: matches.map((match) => ({
       ...match,
       link: formatThreadLink({ environmentId, threadId: match.threadId }, match.title),

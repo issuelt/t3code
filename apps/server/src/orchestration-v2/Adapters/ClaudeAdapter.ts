@@ -11975,14 +11975,27 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (input.status === "completed" && input.context.appContextOffered !== undefined) {
             deliveredAppContext.set(input.context.nativeThreadId, input.context.appContextOffered);
           }
-          // A live Claude still runs a steer queued at a completed result, and Stop drops them unread
-          // with a notice below. A steer whose process exited stays pending: nothing can read it now,
-          // so the orchestrator sends it as the next turn.
+          // A live query can still consume its queue after a successful result. Otherwise
+          // the next turn needs the same attachment budget as the unread offer.
           const droppedSteers = [...input.context.pendingSteers];
           input.context.pendingSteers.clear();
           const currentQuery = yield* Ref.get(queryContext);
-          for (const [, { messageId, liveQuery }] of droppedSteers) {
+          let refunded = false;
+          for (const [
+            ,
+            { messageId, liveQuery, pdfReservation, requeuedIfUnread },
+          ] of droppedSteers) {
             const exited = liveQuery !== currentQuery || liveQuery.streamEnded;
+            if (
+              requeuedIfUnread &&
+              (exited || input.status !== "completed") &&
+              pdfReservation.delivered &&
+              !pdfReservation.refunded &&
+              pdfReservation.bytes > 0
+            ) {
+              pdfReservation.refund();
+              refunded = true;
+            }
             if (input.status !== "interrupted" && exited) continue;
             yield* emitSteerStatus(
               input.context,
@@ -11990,6 +12003,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               input.status === "completed" ? "completed" : "cancelled",
             );
           }
+          if (refunded) yield* persistAttachmentBudget(input.context.nativeThreadId);
           if (input.context.compaction?.status === "running") {
             const reason = input.result?.subtype === "success" ? input.result.result.trim() : "";
             yield* emitProviderEvent({
@@ -18199,7 +18213,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ).pipe(
               Effect.onError(() =>
                 currentTurn.pendingSteers.delete(steerUuid)
-                  ? // A steer Claude did not take was not read; a person's steer shows the failure.
+                  ? // Only a steer without a follow-up settles here.
                     emitSteerStatus(
                       currentTurn,
                       messageId,

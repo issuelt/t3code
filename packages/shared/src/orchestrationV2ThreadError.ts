@@ -1,6 +1,7 @@
 import type {
   OrchestrationV2LimitRecovery,
   OrchestrationV2ProviderFailure,
+  OrchestrationV2ProviderLimit,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
@@ -11,6 +12,60 @@ type ErrorTurnItem = Extract<OrchestrationV2TurnItem, { type: "error" }>;
 type FailureScanTurnItem =
   | ErrorTurnItem
   | { readonly type: Exclude<OrchestrationV2TurnItem["type"], "error"> };
+
+const limitCodes = new Set(["429", "api_error_429", "rate_limit", "provider.rate-limit"]);
+
+function isProviderLimitFailure(failure: OrchestrationV2ProviderFailure): boolean {
+  return (
+    failure.class === "usage_limit" ||
+    limitCodes.has(failure.code ?? "") ||
+    /\b(?:HTTP(?: status)?[: ]+429|too many requests|rate limit (?:exceeded|reached))\b/i.test(
+      failure.message,
+    )
+  );
+}
+
+export function isProviderRefusal(failure: OrchestrationV2ProviderFailure): boolean {
+  return (
+    isProviderLimitFailure(failure) ||
+    failure.code === "serverOverloaded" ||
+    failure.code === "api_error_529" ||
+    failure.code === "overloaded"
+  );
+}
+
+export function providerLimitForRetry(item: ErrorTurnItem): OrchestrationV2ProviderLimit | null {
+  if (
+    item.status !== "running" ||
+    !item.retry ||
+    (!item.retry.rateLimited && !isProviderLimitFailure(item.failure))
+  )
+    return null;
+  const delay = item.retry.retryDelayMs;
+  return {
+    since: DateTime.formatIso(item.startedAt ?? item.updatedAt),
+    ...(item.retry.attempt > 1 ? { repeated: true as const } : {}),
+    ...(delay == null
+      ? {}
+      : { retryAt: DateTime.formatIso(DateTime.add(item.updatedAt, { milliseconds: delay })) }),
+  };
+}
+
+export function activeProviderLimit(
+  run: Pick<OrchestrationV2Run, "id" | "rootNodeId" | "status"> | null,
+  turnItems: ReadonlyArray<FailureScanTurnItem>,
+): OrchestrationV2ProviderLimit | null {
+  if (run?.status !== "running" || run.rootNodeId === null) return null;
+  const retry = turnItems.findLast(
+    (item): item is ErrorTurnItem =>
+      item.type === "error" &&
+      item.status === "running" &&
+      item.runId === run.id &&
+      item.nodeId === run.rootNodeId &&
+      item.retry !== undefined,
+  );
+  return retry ? providerLimitForRetry(retry) : null;
+}
 
 export function latestRootProviderFailure(
   run: OrchestrationV2Run | null,

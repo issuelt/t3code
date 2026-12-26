@@ -140,6 +140,8 @@ describe("Spec: Queue and Holds", () => {
         // Agent message with no explicit model inherits the selection picked while waiting.
         Story.runningTurn(t1, "active"),
         Story.when(Thread.queue(t1, "agent msg", { createdBy: "agent", creationSource: "mcp" })),
+        Story.when(Thread.queue(t1, "user msg")),
+        Story.when(Thread.queue(t1, "pinned", { modelSelection: codexModel })),
         Story.when(Thread.setModel(t1, picked)),
         Story.emit(Provider.turnCompleted(t1)),
         Story.call(story.providers.codex.applyModelSelection, { threadId: t1 }),
@@ -152,6 +154,15 @@ describe("Spec: Queue and Holds", () => {
           assert.deepEqual(p.runs[1]?.modelSelection, picked);
           assert.deepEqual(p.thread.modelSelection, picked);
         }),
+
+        Story.turnStarts(t1, "user msg"),
+        Story.projection(t1, (p) => {
+          assert.deepEqual(p.runs[2]?.modelSelection, picked);
+          assert.deepEqual(p.runs[3]?.modelSelection, codexModel);
+        }),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, "pinned", { model: codexModel.model }),
+        Story.emit(Provider.turnCompleted(t1)),
 
         // Scheduled task delivery follows a provider/model change made while the queue was held.
         Story.runningTurn(t2, "busy"),

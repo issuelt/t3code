@@ -11,7 +11,7 @@ import {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   foldSearchQuery,
-  isMessageWordMatch,
+  canLeadWithMessage,
   PALETTE_MESSAGE_LIMIT,
   rankMessageMatches,
   type ThreadSearchSubject,
@@ -33,6 +33,7 @@ import {
   searchThreadList,
 } from "../../packages/client-runtime/src/state/threadList.ts";
 import {
+  environmentSearchMatches,
   leadFor,
   nextShownOrder,
   threadSearchMatchKey,
@@ -210,7 +211,7 @@ export const searchRows = Effect.fn("threadSearch.searchRows")(function* (entry:
 
   const { threads: shells } = yield* yield* projections.readShellSnapshot({ location: "active" });
   const threads = shells.map((shell) => presentThreadShell(environmentId, shell));
-  const { matches } = yield* search.search({ query });
+  const matches = environmentSearchMatches(environmentId, yield* search.search({ query }));
   const subjects = new Map(
     threads.map((thread) => [
       thread.id,
@@ -237,7 +238,7 @@ export const searchRows = Effect.fn("threadSearch.searchRows")(function* (entry:
   const palette = shownOrder(
     rankMessages({ withoutTitleMatches: true }),
     PALETTE_MESSAGE_LIMIT,
-    (id) => !openTitles.has(id) && isMessageWordMatch(matchByThread.get(id)?.quality),
+    (id) => !openTitles.has(id) && canLeadWithMessage(matchByThread.get(id)),
   );
   const messageKeys = palette.ids;
   const projectTitles = [...new Set(entry.threads.map((thread) => thread.project))];
@@ -286,6 +287,7 @@ export const searchRows = Effect.fn("threadSearch.searchRows")(function* (entry:
       threadSearchItems: webThreads,
       threadMessageItems: messageKeys.map((id) => {
         const { source, snippet, quality } = matchByThread.get(id)!;
+        if (source === "title") return webThreadById.get(ThreadId.make(id))!;
         return {
           ...webThreadById.get(ThreadId.make(id))!,
           threadContentMatch: { source, snippet, query, quality },
@@ -331,7 +333,11 @@ export const searchRows = Effect.fn("threadSearch.searchRows")(function* (entry:
     new Map(
       listOrder.ids.map((id) => [
         threadSearchMatchKey({ environmentId, threadId: ThreadId.make(id) }),
-        { leads: id === listOrder.lead },
+        {
+          leads: id === listOrder.lead,
+          source: matchByThread.get(id)?.source,
+          quality: matchByThread.get(id)?.quality,
+        },
       ]),
     ),
     nowMs,

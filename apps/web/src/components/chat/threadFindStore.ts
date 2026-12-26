@@ -4,6 +4,7 @@ import type { OrchestrationThreadSearchMatch } from "@t3tools/contracts/threadSe
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   findMessagePhrase,
+  findMessageWordRanges,
   findSearchTokenRanges,
   isMessagePhraseMatch,
   isMessageWordAt,
@@ -247,9 +248,12 @@ export function findForMessageMatch(
   // The snippet collapses paragraph breaks, which find does not search across.
   const together = quality === undefined || isMessagePhraseMatch(quality);
   const tokens = messageSearchTokens(query);
-  const long = tokens.long.toSorted((a, b) => b.length - a.length);
-  const word = long.find((token) => findSearchTokenRanges(snippet, token)[0]) ?? long[0] ?? query;
-  const words = findSearchTokenRanges(snippet, word, true);
+  const wordsByLength = tokens.words.toSorted((a, b) => b.length - a.length);
+  const word =
+    wordsByLength.find((token) => findMessageWordRanges(snippet, token)[0]) ??
+    wordsByLength[0] ??
+    query;
+  const words = findMessageWordRanges(snippet, word);
   const shown =
     (tokens.exact ? findSearchTokenRanges(snippet, query)[0] : undefined) ??
     (together ? findMessagePhrase(snippet, query) : null) ??

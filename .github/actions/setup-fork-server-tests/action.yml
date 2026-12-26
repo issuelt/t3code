@@ -1,0 +1,57 @@
+name: Set up fork server tests
+description: Install the server and package test dependencies and reuse transformed modules across shards.
+inputs:
+  prime:
+    description: Populate the cache on main even when the merge reuses pull request results
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Restore server dependencies and Vitest modules
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/server-store
+          node_modules/.vitest-cache
+        key: fork-server-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
+        # pnpm can reuse unchanged packages after a lockfile update. Vitest checks
+        # the installed lockfile before it reuses any transformed modules.
+        restore-keys: fork-server-v1-${{ runner.os }}-${{ runner.arch }}-
+        lookup-only: ${{ inputs.prime == 'true' }}
+
+    - name: Check out sources only when priming a missing cache
+      if: inputs.prime == 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: git sparse-checkout set --no-cone '/*' '!/.repos/' '!/apps/mobile/modules/t3-terminal/Vendor/**/*.a'
+
+    # Main starts fresh on a miss. Shards fall back to the full store only if no filtered store exists.
+    - name: Install server dependencies
+      if: inputs.prime != 'true' || steps.cache.outputs.cache-hit != 'true'
+      uses: ./.github/actions/setup-ci-deps
+      with:
+        install-args: --filter=t3... --filter=./packages/*... --filter=@t3tools/monorepo --filter=@t3tools/scripts --filter=!@t3tools/web
+        pnpm-store-dir: ${{ (inputs.prime == 'true' || steps.cache.outputs.cache-matched-key != '') && format('{0}/server-store', runner.temp) || '' }}
+        save-pnpm-store: "false"
+
+    # Collecting both benchmarks loads the common server imports. No test results enter the cache.
+    - name: Warm the Vitest module cache
+      if: inputs.prime == 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: apps/server
+      run: |
+        vp test list --no-static-parse benchmarks/transferBudgetV2.integration.test.ts benchmarks/wireTransferBenchmark.integration.test.ts
+        test -s ../../node_modules/.vitest-cache/_metadata.json
+        test -d "$RUNNER_TEMP/server-store"
+
+    - name: Save server dependencies and Vitest modules
+      if: >-
+        inputs.prime == 'true' && steps.cache.outputs.cache-hit != 'true' &&
+        github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/server-store
+          node_modules/.vitest-cache
+        key: ${{ steps.cache.outputs.cache-primary-key }}

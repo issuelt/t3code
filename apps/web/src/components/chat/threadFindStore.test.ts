@@ -154,6 +154,7 @@ describe("findForMessageMatch", () => {
     const cut = "Please fix the sidebar…";
     expect(findForMessageMatch({ snippet: cut }, "fix configuracion").query).toBe("fix");
     expect(findForMessageMatch({ snippet: cut }, "fix sidebar").query).toBe("sidebar");
+    expect(findForMessageMatch({ snippet: "Try T3" }, "t3 slow lag").query).toBe("T3");
   });
 
   it("keeps touching hits of an unquoted query apart, so find keeps the query as typed", () => {

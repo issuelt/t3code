@@ -280,7 +280,7 @@ it.effect("turning Home off holds the old Home's queue, then stops its run", () 
     yield* home.disable;
     expect(dispatched).toMatchObject([
       { type: "queue.hold", threadId: busy },
-      { type: "run.interrupt", threadId: busy },
+      { type: "run.interrupt", threadId: busy, holdQueue: true },
     ]);
     // Each command needs its own id; a reused id would replay the hold's receipt.
     expect(dispatched[0]?.commandId).not.toBe(dispatched[1]?.commandId);
@@ -633,7 +633,7 @@ it.effect("returns the run's own answer to Home whatever it sent on the way", ()
     const requester = { environmentId, threadId: ThreadId.make("home:current") };
     const send = (replyToMessageId?: string, failed = false) =>
       requestResults({
-        failed,
+        status: failed ? "failed" : "completed",
         sourceRunId: RunId.make("current-run"),
         text: "Final answer B",
         messages: [{ id: MessageId.make("B"), coordination: { kind: "request", requester } }],

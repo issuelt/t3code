@@ -11,7 +11,7 @@ import {
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts/keybindings";
 import {
   foldSearchQuery,
-  isMessageWordMatch,
+  canLeadWithMessage,
   PALETTE_MESSAGE_LIMIT,
   rankMessageMatches,
   splitSearchText,
@@ -605,7 +605,7 @@ export function CommandPalette(props: {
     {
       locked: selection !== null || search.isSettled,
       canLead: (key) =>
-        isMessageWordMatch(contentMatchByKey.get(key)?.quality) &&
+        canLeadWithMessage(contentMatchByKey.get(key)) &&
         (activeThread == null ||
           key !== scopedThreadKey(activeThread.environmentId, activeThread.id)),
     },

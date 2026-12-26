@@ -1,11 +1,17 @@
 import { Persistence } from "@t3tools/client-runtime/platform";
 import { EnvironmentQueryStore } from "@t3tools/client-runtime/state/query-persistence";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { vi } from "vite-plus/test";
 
+import {
+  v2ShellSnapshot,
+  v2ThreadShell,
+} from "../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures";
 import { makeThreadProjectionFixture } from "../test-fixtures";
 import * as ConnectionStorage from "./storage";
 
@@ -45,6 +51,100 @@ describe("IndexedDB connection catalog", () => {
         return yield* (yield* Persistence.ConnectionTargetStore).listPinned;
       }).pipe(reload);
       expect(pinned.toSorted()).toEqual([a, b]);
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("IndexedDB shell cache", () => {
+  const open = Effect.map(Layer.build(ConnectionStorage.layer), (context) =>
+    Context.get(context, Persistence.EnvironmentCacheStore),
+  );
+  const threads = Array.from({ length: 12 }, (_, index) => ({
+    ...v2ThreadShell,
+    id: ThreadId.make(`shell-${index}`),
+  }));
+  const initial = { ...v2ShellSnapshot, eventLogId: "history", threads };
+  const origin = {
+    serverVersion: "1.0.0",
+    databaseMigration: 160,
+    omitIdleSubagents: true,
+    omitOlderSettled: true,
+    snapshotAt: 1_000,
+  };
+
+  it.effect(
+    "restarts with all saved changes and the matching replay cursor after an interrupted save",
+    () =>
+      Effect.gen(function* () {
+        const environmentId = EnvironmentId.make("shell-restart");
+        const cache = yield* open;
+        yield* cache.saveShell(environmentId, initial, origin);
+        const first = threads.with(1, { ...threads[1]!, title: "Renamed" });
+        yield* cache.saveShell(
+          environmentId,
+          { ...initial, threads: first, snapshotSequence: 5 },
+          origin,
+        );
+        const latest = {
+          ...initial,
+          threads: first.with(3, { ...threads[3]!, itemCount: 20 }),
+          snapshotSequence: 10,
+        };
+        yield* cache.saveShell(environmentId, latest, origin);
+        const reload = Effect.flatMap(open, (store) => store.loadShell(environmentId)).pipe(
+          Effect.scoped,
+        );
+        expect(Option.getOrThrow(yield* reload)).toMatchObject({ ...latest, origin });
+
+        const restored = {
+          ...initial,
+          threads: threads.slice(4),
+          eventLogId: "restored",
+          snapshotSequence: 2,
+        };
+        // Interrupt both an incremental save and a replacement that deletes the old records.
+        for (const pending of [{ ...initial, snapshotSequence: 11 }, restored]) {
+          const put = IDBObjectStore.prototype.put;
+          using _abort = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(function (
+            this: IDBObjectStore,
+            value,
+            key,
+          ) {
+            const request = put.call(this, value, key);
+            this.transaction.abort();
+            return request;
+          });
+          yield* cache.saveShell(environmentId, pending).pipe(Effect.flip);
+          expect(Option.getOrThrow(yield* reload)).toMatchObject({ ...latest, origin });
+        }
+        yield* cache.saveShell(environmentId, restored);
+        const reloaded = Option.getOrThrow(yield* reload);
+        expect(reloaded).toMatchObject(restored);
+        expect(reloaded.origin).toBeUndefined();
+        yield* cache.clear(environmentId);
+        expect(yield* reload).toEqual(Option.none());
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("never applies one tab's changes to another tab's thread list", () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("shell-tabs");
+      const first = yield* open;
+      const second = yield* open;
+      yield* first.saveShell(environmentId, initial);
+      yield* second.saveShell(environmentId, {
+        ...initial,
+        threads: threads.toReversed(),
+        eventLogId: "other",
+      });
+      const next = {
+        ...initial,
+        threads: threads.with(1, { ...threads[1]!, title: "Updated" }),
+        snapshotSequence: 2,
+      };
+      yield* first.saveShell(environmentId, next);
+      expect(Option.getOrThrow(yield* second.loadShell(environmentId))).toMatchObject(next);
+      yield* first.clear(environmentId);
     }).pipe(Effect.scoped),
   );
 });

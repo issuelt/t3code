@@ -42,7 +42,7 @@ const runSelection = {
 const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function* (
   name: string,
   canRestart = false,
-  canSteer = true,
+  canSteer: boolean | "interruptsTools" = true,
   interruptTurn: Effect.Effect<void> = Effect.void,
   steeringAcceptsAttachments = true,
   nativeGoals?: boolean,
@@ -64,7 +64,8 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     ...CodexProviderCapabilities,
     turns: {
       ...CodexProviderCapabilities.turns,
-      supportsActiveSteering: canSteer,
+      supportsActiveSteering: canSteer !== false,
+      ...(canSteer === "interruptsTools" ? { activeSteeringInterruptsTools: true } : {}),
       supportsSteeringByInterruptRestart: canRestart,
       activeSteeringAcceptsAttachments: steeringAcceptsAttachments,
       ...(nativeGoals === undefined ? {} : { supportsNativeGoals: nativeGoals }),
@@ -237,6 +238,60 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   });
   return { cwd, events, started, steered, steeredSelections, interrupted, layer, startFirstTurn };
 });
+
+it.effect.each(["restart", "interruptsTools"] as const)(
+  "Home leaves a report queued on a provider with unsafe steering (%s)",
+  (mode) =>
+    Effect.gen(function* () {
+      const home = ThreadId.make("home:unsafe-promotion");
+      const { startFirstTurn, interrupted, steered, layer } = yield* nextTurnSelectionHarness(
+        "home-unsafe-promotion",
+        true,
+        mode === "restart" ? false : mode,
+        Effect.void,
+        true,
+        undefined,
+        undefined,
+        home,
+      );
+      yield* Effect.gen(function* () {
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const reactor = yield* HomeDeliveryReactor.HomeDeliveryReactor;
+        const running = yield* engine.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* startFirstTurn;
+        yield* engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("report"),
+          threadId: home,
+          messageId: MessageId.make("home-report:queued"),
+          text: "Report",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          deliveryIntent: "auto",
+          createdBy: "system",
+          creationSource: "server",
+        });
+        // The running event may reach the reactor after the report joins the queue.
+        const [event] = yield* Fiber.join(running);
+        yield* reactor.handle(event!);
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        assert.isEmpty(interrupted);
+        assert.isEmpty(steered);
+        const { runs } = yield* engine.getThreadProjection(home);
+        assert.deepEqual(
+          runs.map((run) => run.status),
+          ["running", "queued"],
+        );
+      }).pipe(Effect.provide(HomeDeliveryReactor.layer.pipe(Layer.provideMerge(layer))));
+    }),
+);
 
 it.effect.each([
   {

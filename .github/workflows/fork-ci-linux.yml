@@ -57,12 +57,21 @@ jobs:
 
       # Always, because it also fails when a required Home case is missing or skipped.
       - name: Check Home delivery and workflow retry
-        run: vp run check:home
-      - name: Install test browsers
-        if: env.FULL_SUITE != 'true'
+        shell: bash
         run: |
-          node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
-          node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+          set -euo pipefail
+          # Only the changed-file tests need Chromium. Join the install even if Home fails.
+          if [[ "$FULL_SUITE" != true ]]; then
+            (
+              node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+              node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+            ) &
+            browsers=$!
+          fi
+          home_status=0
+          vp run check:home || home_status=$?
+          if [[ "$FULL_SUITE" != true ]]; then wait "$browsers"; fi
+          exit "$home_status"
       - name: Check changed files
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}

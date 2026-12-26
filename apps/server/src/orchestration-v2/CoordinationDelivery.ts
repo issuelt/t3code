@@ -101,15 +101,15 @@ function answeredBySend(
 }
 
 /**
- * One result per requester: a run that took in several requests from the same thread answers
- * them together, so the requester receives that answer once, for its latest request. A
+ * Home groups requests from its turn. Other steered requests use explicit replies. A
  * requester whose `t3_thread_send` was the run chain's last completed tool work has its answer and
  * gets none. Home always gets the run's own answer: it can ask or report more than the send did.
  */
 export function requestResults(input: {
   readonly messages: ReadonlyArray<Message>;
+  readonly steered?: ReadonlySet<MessageId>;
   readonly sourceRunId: RunId;
-  readonly failed?: boolean;
+  readonly status?: OrchestrationV2Run["status"];
   readonly text: string;
   /** The run chain's tool items; the last completed one decides whether a send was the answer. */
   readonly toolItems: ReadonlyArray<ToolItem>;
@@ -126,7 +126,15 @@ export function requestResults(input: {
   for (const message of input.messages) {
     if (message.coordination?.kind !== "request") continue;
     const { requester } = message.coordination;
-    const key = JSON.stringify([requester.environmentId, requester.threadId]);
+    // Ending a shared turn does not answer a steer. If the turn was cut short,
+    // send a separate notice for each request, leaving its reply id free.
+    const steer = input.steered?.has(message.id) && !isHomeThreadId(requester.threadId);
+    if (steer && (input.status === undefined || input.status === "completed")) continue;
+    const key = JSON.stringify([
+      requester.environmentId,
+      requester.threadId,
+      steer ? message.id : null,
+    ]);
     const group = byRequester.get(key);
     if (group) group.ids.push(message.id);
     else byRequester.set(key, { requester, ids: [message.id] });
@@ -134,17 +142,34 @@ export function requestResults(input: {
   return [...byRequester.values()].flatMap(({ requester, ids }) => {
     const requestMessageId = ids.at(-1)!;
     const home = isHomeThreadId(requester.threadId);
-    if (!home && answeredBySend(input.toolItems, requester, requestMessageId)) return [];
+    const steerNotice = !home && input.steered?.has(requestMessageId);
+    if (!home && !steerNotice && answeredBySend(input.toolItems, requester, requestMessageId))
+      return [];
     return [
       {
         requester,
         requestMessageId,
+        ...(steerNotice ? { steerNotice: true as const } : {}),
         ...(home && ids.length > 1 ? { requestMessageIds: ids } : {}),
         sourceRunId: input.sourceRunId,
         text: input.text,
       },
     ];
   });
+}
+
+export function requestNotice(
+  title: string,
+  request: string,
+  outcome: "unread" | "failed" | "stopped",
+) {
+  const excerpt = (value: string) => {
+    const line = value.replace(/\s+/gu, " ").trim();
+    return JSON.stringify(line.length > 80 ? line.slice(0, 79) + "…" : line);
+  };
+  return outcome === "unread"
+    ? `Thread ${excerpt(title)} cancelled your queued request ${excerpt(request)}. It was never read.`
+    : `Thread ${excerpt(title)} ${outcome} before answering ${excerpt(request)}.`;
 }
 
 export function isCoordinationRun(

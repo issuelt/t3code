@@ -745,7 +745,12 @@ function itemSummary(
   resolve: M,
   locale?: string,
 ): string {
-  if (item.type === "notification") return item.summary;
+  if (item.type === "notification") {
+    if (item.source.kind === "delegated_task" && item.source.providerLimit) {
+      return resolve(msg`Retrying provider (${{ progress: item.summary }})`);
+    }
+    return item.summary;
+  }
   if (item.type === "system_notice") return item.message;
   if (item.type === "compaction") return contextCompactionLabel(item, resolve, locale);
   if (item.type === "error") return providerErrorPresentation(item, resolve, locale).label;

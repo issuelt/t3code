@@ -35,6 +35,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
 
+import { longThreadCommand } from "./long-thread.ts";
 import { DOM_CENSUS, Census, ProbeReading, RENDER_PROBE, rendersOf } from "./probes.ts";
 import {
   CASES,
@@ -2141,7 +2142,14 @@ Interactions (each a few measured steps inside one thread):
 
 Trust a change only from \`ab\` on one machine; calibrate floors with \`noise\` on A/A runs.`,
   ),
-  Command.withSubcommands([runCommand, abCommand, compareCommand, noiseCommand, summaryCommand]),
+  Command.withSubcommands([
+    runCommand,
+    abCommand,
+    compareCommand,
+    noiseCommand,
+    summaryCommand,
+    longThreadCommand,
+  ]),
 );
 
 if (import.meta.main) {

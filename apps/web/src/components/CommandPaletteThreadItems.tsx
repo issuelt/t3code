@@ -8,7 +8,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-search";
 import {
   foldSearchQuery,
-  isMessageWordMatch,
+  canLeadWithMessage,
   PALETTE_MESSAGE_LIMIT,
   pickedQuery,
   rankMessageMatches,
@@ -38,7 +38,11 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import type { SidebarThreadSummary } from "../types";
-import { buildThreadActionItems, ITEM_ICON_CLASS } from "./CommandPalette.logic";
+import {
+  buildThreadActionItems,
+  ITEM_ICON_CLASS,
+  type CommandPaletteActionItem,
+} from "./CommandPalette.logic";
 import { useEnvironmentLookups, useProjectLookups } from "./CommandPaletteLookups";
 import { ThreadCommandSubtitle } from "./ThreadCommandSubtitle";
 import {
@@ -280,9 +284,10 @@ export function useCommandPaletteThreadItems(input: {
     foldSearchQuery(threadSearchQuery),
     now,
     { withoutTitleMatches: true },
-  ).flatMap((match) => {
+  ).flatMap<CommandPaletteActionItem>((match) => {
     const item = itemForMatch(match);
     if (!item) return [];
+    if (match.source === "title") return [item];
     // The snippet replaces the project line, so a message row is as tall as a title row.
     const { description: _description, ...rest } = item;
     return [
@@ -297,6 +302,7 @@ export function useCommandPaletteThreadItems(input: {
           snippet: match.snippet,
           query: messageSearch.query,
           quality: match.quality,
+          missingWords: match.missingWords,
         },
         // Opens the thread with find on the word at the matched message, so it is in view.
         run: async () => {
@@ -320,7 +326,7 @@ export function useCommandPaletteThreadItems(input: {
       locked: hasInteractedWithResults || messageSearch.isSettled,
       canLead: (value) => {
         const item = messageItemByValue.get(value);
-        return !item?.secondary && isMessageWordMatch(item?.threadContentMatch.quality);
+        return !item?.secondary && canLeadWithMessage(item?.threadContentMatch);
       },
     },
   );

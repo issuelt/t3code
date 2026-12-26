@@ -2469,7 +2469,7 @@ const latestRunResultsSkipUnfinishedRuns = Effect.gen(function* () {
   });
   const addRun = Effect.fn("addRun")(function* (
     ordinal: number,
-    status: "completed" | "running" | "rolled_back",
+    status: "completed" | "running" | "rolled_back" | "failed" | "cancelled",
     messages: ReadonlyArray<{ readonly text: string; readonly streaming: boolean }>,
     finishedAfterSeconds = 0,
   ) {
@@ -2495,7 +2495,7 @@ const latestRunResultsSkipUnfinishedRuns = Effect.gen(function* () {
         activeAttemptId: null,
         status,
         requestedAt: now,
-        startedAt: now,
+        startedAt: status === "cancelled" ? null : now,
         completedAt: finished ? DateTime.add(now, { seconds: finishedAfterSeconds }) : null,
         checkpointId: null,
         contextHandoffId: null,
@@ -2539,13 +2539,22 @@ const latestRunResultsSkipUnfinishedRuns = Effect.gen(function* () {
   yield* addRun(3, "running", [{ text: "Still checking", streaming: true }]);
   yield* addRun(4, "completed", [{ text: "Finished first.", streaming: false }], 10);
 
-  assert.deepEqual(
-    (yield* store.getLatestRunsWithResult([
-      threadId,
-      ThreadId.make("thread:latest-run-results:none"),
-    ])).map((run) => run.id),
-    [reported],
+  const latest = store
+    .getLatestRunsWithResult([threadId, ThreadId.make("thread:latest-run-results:none")])
+    .pipe(Effect.map((runs) => runs.map((run) => run.id)));
+  const traced = traceSqlStatements();
+  assert.deepEqual(yield* latest.pipe(Effect.withTracer(traced.tracer)), [reported]);
+  const plan = yield* queryPlan(
+    traced.statements.find((query) => query.includes("SELECT run.payload_json")),
   );
+  assert.include(plan.join("\n"), "runs_last_executed_idx (thread_id=? AND <expr>=?");
+  assert.include(plan.join("\n"), "runs_thread_status_idx (thread_id=? AND status=?)");
+
+  // A reply on a cancellation before start is outside the last-executed index. It wins a tie by ordinal.
+  const cancelled = yield* addRun(5, "cancelled", [{ text: "Cancelled.", streaming: false }], 60);
+  assert.deepEqual(yield* latest, [cancelled]);
+  const failed = yield* addRun(6, "failed", [], 70);
+  assert.deepEqual(yield* latest, [failed]);
 });
 const guestShareLookupUsesAnIndex = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -8268,23 +8277,52 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
         VALUES ('list-running', ${activeThreadId}, 1, ${driver}, ${providerInstanceId}, 'running', ${now}, '{}'),
                ('list-queued', ${otherThreadId}, 1, ${driver}, ${providerInstanceId}, 'queued', ${now}, '{}')`;
-      const candidates = yield* projectionStore.listActiveThreads(undefined, true);
+      const candidates = yield* projectionStore.listActiveThreads({ liveCandidatesOnly: true });
       assert.includeMembers(
         candidates.map((thread) => thread.id),
         [activeThreadId, otherThreadId],
       );
-      const projectCandidates = yield* projectionStore.listActiveThreads(projectId, true);
+      const projectCandidates = yield* projectionStore.listActiveThreads({
+        projectId,
+        liveCandidatesOnly: true,
+      });
       assert.isTrue(projectCandidates.some((thread) => thread.id === activeThreadId));
       assert.isTrue(projectCandidates.every((thread) => thread.projectId === projectId));
       assert.isFalse(projectCandidates.some((thread) => thread.id === forkThreadId));
-      const ordinary = yield* projectionStore.listActiveThreads(projectId);
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.settledOverride', 'settled')
+        WHERE thread_id = ${forkThreadId}`;
+      const ordinary = yield* projectionStore.listActiveThreads({ projectId });
       assert.isTrue(ordinary.some((thread) => thread.id === forkThreadId));
       assert.isFalse(ordinary.some((thread) => thread.id === archivedThreadId));
       assert.deepEqual(
-        (yield* projectionStore.listActiveThreads(projectId, false, undefined, true)).map(
+        (yield* projectionStore.listActiveThreads({ projectId, archived: true })).map(
           (thread) => thread.id,
         ),
         [archivedThreadId],
+      );
+      const traced = traceSqlStatements();
+      const unsettled = yield* projectionStore
+        .listActiveThreads({ settled: false })
+        .pipe(Effect.withTracer(traced.tracer));
+      assert.deepEqual(
+        unsettled.filter((thread) => thread.projectId === projectId),
+        ordinary.filter((thread) => thread.settledOverride !== "settled"),
+      );
+      const query = traced.statements.find((statement) =>
+        statement.includes("AS settled_override"),
+      );
+      assert.isDefined(query);
+      // The unfiltered list can scan the same index but still read every payload.
+      assert.include(
+        query,
+        "json_extract(t.payload_json, '$.settledOverride') END IS NOT 'settled'",
+      );
+      const plan = yield* queryPlan(query);
+      assert.include(plan.join("\n"), "orchestration_v2_projection_threads_active_shell_idx");
+      assert.deepEqual(
+        yield* projectionStore.listActiveThreads({ projectId, settled: true }),
+        ordinary.filter((thread) => thread.settledOverride === "settled"),
       );
 
       // A page can cut through a timestamp tie whose ids sort differently in SQLite and JS.
@@ -15206,7 +15244,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const mayBeLive = Effect.gen(function* () {
           const ids = new Set<string>(cases.map(([id]) => id));
           const index = yield* store.listActiveShellIndex();
-          const live = yield* store.listActiveThreads(projectId, true);
+          const live = yield* store.listActiveThreads({ projectId, liveCandidatesOnly: true });
           const flagged = index.filter((entry) => ids.has(entry.id));
           assert.deepEqual(
             live.map((entry) => entry.id).toSorted(),

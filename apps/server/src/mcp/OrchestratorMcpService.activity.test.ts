@@ -980,7 +980,8 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           });
         const input = "echo /api/hooks/task/token\nprintf '😀'";
         const output = "😀a".repeat(30_000);
-        const rows = Array.from({ length: 60 }, (_, position) =>
+        const rowCount = 60;
+        const rows = Array.from({ length: rowCount }, (_, position) =>
           makeTimelineRow({
             position,
             visibility: "local",
@@ -989,7 +990,10 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             runId: activeRunId,
             // Command titles can carry a whole command.
             title: position === 1 ? "標".repeat(60_000) : null,
-            content: position === 0 ? { input, output } : `${position} `.padEnd(3_000, "x"),
+            content:
+              position === 0 || position === rowCount - 1
+                ? { input, output }
+                : `${position} `.padEnd(3_000, "x"),
           }),
         );
 
@@ -1014,6 +1018,15 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
 
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const latest = yield* service.readThread(makeScope(), {
+            threadId: parentThreadId,
+            view: "activity",
+            limit: 100,
+            maxCharsPerItem: 50_000,
+          });
+          expect(latest.earlierPosition).toBe(rows.at(-1)?.position);
+          expect(Buffer.byteLength(JSON.stringify(latest))).toBeLessThanOrEqual(30_000);
+
           const positions: Array<number> = [];
           let afterPosition: number | undefined;
           for (let page = 0; page < rows.length; page++) {
@@ -1025,7 +1038,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
               afterPosition: afterPosition ?? -1,
             });
             // Claude Code rejects MCP results over 25k tokens; CJK text is about a token per char.
-            expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(50_000);
+            expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(30_000);
             if (page === 0) expect(result.hasMore).toBe(true);
             positions.push(...result.items.map((item) => item.position));
             if (!result.hasMore) break;
@@ -1052,7 +1065,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
                 textOffset,
                 maxCharsPerItem: 50_000,
               });
-              expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(50_000);
+              expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(30_000);
               const [item] = result.items;
               expect(item?.commandOutput?.isWellFormed()).toBe(true);
               texts.push(item!.text);

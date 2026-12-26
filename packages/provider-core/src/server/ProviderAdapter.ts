@@ -248,9 +248,10 @@ export const ProviderAdapterEvent = Schema.Union([
     providerTurnId: ProviderTurnId,
     pending: Schema.Boolean,
   }),
-  // The query process exited under a live session before this work reported back.
+  // The query exited or a native thread unloaded while the provider session stayed live.
   Schema.Struct({
     type: Schema.Literal("background_work.lost"),
+    unloaded: Schema.optionalKey(Schema.Literal(true)),
     driver: ProviderDriverKind,
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,

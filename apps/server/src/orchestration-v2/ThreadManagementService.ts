@@ -48,6 +48,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import type {
   ActiveThreadListEntry,
+  ActiveThreadListQuery,
   ProjectionRecordField,
   ProjectionRecordFilter,
   ProjectionRecords,
@@ -149,6 +150,15 @@ export function withCreationProvenance(
   provenance: ThreadManagementProvenance,
 ): OrchestrationV2Command {
   switch (command.type) {
+    case "thread.stop":
+    case "run.interrupt":
+      return {
+        ...command,
+        resumeUnread:
+          provenance.createdBy === "user" &&
+          (provenance.creationSource === "web" || provenance.creationSource === "mobile") &&
+          command.stoppedBy === undefined,
+      };
     case "thread.create": {
       // Only the server can supply these fields when launching a thread.
       const {
@@ -247,6 +257,8 @@ export interface CoordinationResultInput {
   readonly requestMessageId: MessageId;
   readonly sourceRunId?: RunId | undefined;
   readonly failed?: boolean;
+  /** A shared turn was cut short. The request may still receive a real reply. */
+  readonly steerNotice?: true;
   /**
    * The run completed, or the responder answered without a `homeSignal`. Home saves such a reply
    * in Activity instead of waking, unless it asks something, or Home waits for this answer or
@@ -255,6 +267,7 @@ export interface CoordinationResultInput {
   readonly routine?: boolean;
   /** The responder waits on a question or approval, or its answer could not be read whole. */
   readonly asks?: boolean;
+  readonly queue?: boolean;
   /** Names a direct reply, so each one is delivered once. */
   readonly replyMessageId?: MessageId;
   readonly text: string;
@@ -634,14 +647,9 @@ export interface ThreadManagementServiceShape {
   readonly getLatestRunResults: Orchestrator.OrchestratorV2["Service"]["getLatestRunResults"];
   readonly getThreadTitles: Orchestrator.OrchestratorV2["Service"]["getThreadTitles"];
   /** Omit `projectId` to list every project's threads. Side chats and workflow steps are never listed. */
-  readonly listProjectThreads: (input: {
-    readonly threadId?: ThreadId | undefined;
-    readonly projectId?: ProjectId | undefined;
-    readonly includeSubagents: boolean;
-    readonly liveCandidatesOnly?: boolean;
-    /** Lists archived threads instead of active ones. */
-    readonly archived?: boolean;
-  }) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ThreadManagementError>;
+  readonly listProjectThreads: (
+    input: ActiveThreadListQuery & { readonly includeSubagents: boolean },
+  ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ThreadManagementError>;
   readonly registerCoordinationRequest: (input: {
     readonly requesterThreadId: ThreadId;
     readonly responder: FleetActor;
@@ -1134,30 +1142,28 @@ const make = Effect.gen(function* () {
     );
 
   const listProjectThreads: ThreadManagementServiceShape["listProjectThreads"] = (input) =>
-    orchestrator
-      .listActiveThreads(input.projectId, input.liveCandidatesOnly, input.threadId, input.archived)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new ThreadManagementProjectThreadsListError({
-              projectId: input.projectId,
-              cause,
-            }),
-        ),
-        Effect.map((threads) =>
-          threads
-            .filter((thread) =>
-              input.includeSubagents
-                ? thread.lineage.sideChat !== true && thread.lineage.workflowStep !== true
-                : isListedThreadLineage(thread.lineage) && !isDelegatedAppThread(thread),
-            )
-            .toSorted(
-              (left, right) =>
-                DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
-                right.id.localeCompare(left.id),
-            ),
-        ),
-      );
+    orchestrator.listActiveThreads(input).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ThreadManagementProjectThreadsListError({
+            projectId: input.projectId,
+            cause,
+          }),
+      ),
+      Effect.map((threads) =>
+        threads
+          .filter((thread) =>
+            input.includeSubagents
+              ? thread.lineage.sideChat !== true && thread.lineage.workflowStep !== true
+              : isListedThreadLineage(thread.lineage) && !isDelegatedAppThread(thread),
+          )
+          .toSorted(
+            (left, right) =>
+              DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
+              right.id.localeCompare(left.id),
+          ),
+      ),
+    );
 
   const dispatchMessage = Effect.fn("ThreadManagementService.dispatchMessage")(function* (
     input: ThreadManagementSendInput,
@@ -1586,11 +1592,15 @@ const make = Effect.gen(function* () {
 
   const restartContinuationState = Effect.fn("ThreadManagementService.restartContinuationState")(
     function* (threadId: ThreadId, runId: RunId) {
-      const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
-      if (runs.some((run) => run.restartContinuationOfRunId === runId)) return "continued" as const;
-      const run = runs.find((candidate) => candidate.id === runId);
-      return run?.status === "interrupted" && (yield* orchestrator.restartContinuationPending(run))
-        ? ("pending" as const)
+      // Recovery cancels the old run. Check its effect first: a continuation committed
+      // while we read must win over a terminal result from the cut run.
+      if (yield* orchestrator.restartContinuationPending({ id: runId })) return "pending" as const;
+      const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"], {
+        runIds: [runId],
+        includeRestartContinuations: true,
+      });
+      return runs.some((run) => run.restartContinuationOfRunId === runId)
+        ? ("continued" as const)
         : ("none" as const);
     },
   );
@@ -1625,8 +1635,14 @@ const make = Effect.gen(function* () {
         CommandId.make(
           `coordination-${kind}:${[input.threadId, actor.environmentId, actor.threadId, ...parts].map(encodeURIComponent).join(":")}`,
         );
+      const replyId = resultCommandId(actor, input.requestMessageId);
+      if (input.steerNotice && (yield* hasAcceptedReceipt(replyId))) {
+        return { delivery: "recorded" as const, message: { id: MessageId.make(replyId) } };
+      }
       const id = !forHome
-        ? resultCommandId(actor, input.requestMessageId)
+        ? input.steerNotice
+          ? commandFor("steer-notice", input.requestMessageId)
+          : replyId
         : runId === undefined
           ? commandFor("reply", input.requestMessageId, input.replyMessageId ?? "")
           : commandFor(failed ? "failure" : "end", runId);
@@ -1694,8 +1710,7 @@ const make = Effect.gen(function* () {
         },
         text: input.text,
         attachments: [],
-        // Home answers the user's turn as results arrive; elsewhere a result waits its turn.
-        mode: forHome ? "auto" : "queue",
+        mode: !forHome && input.queue ? "queue" : "auto",
         createdBy: "system",
         creationSource: "server",
       });
@@ -1918,7 +1933,7 @@ const make = Effect.gen(function* () {
     const watchRunInterrupt = (run: OrchestrationV2Run) => {
       Queue.offerUnsafe(runInterrupts, run);
     };
-    // Stop discards an unread steer after its run ended, and a delivery effect settles without an
+    // A steer may move to the queue after its run ends, and a delivery effect settles without an
     // event. Watched only while a steer blocks the wait, as turn items stream constantly.
     const steerDeliveries = yield* Queue.sliding<{
       readonly runId: RunId;
@@ -2721,6 +2736,7 @@ const make = Effect.gen(function* () {
                 threadId: input.threadId,
                 runId: run.id,
                 reason: FORCE_STOP_REASON,
+                holdQueue: true,
                 allowAlreadySettled: true,
               })
             : orchestrator.dispatch({
@@ -2729,6 +2745,7 @@ const make = Effect.gen(function* () {
                 threadId: input.threadId,
                 providerThreadId: providerTurn.providerThreadId,
                 providerTurnId: providerTurn.id,
+                holdQueue: true,
                 reason: FORCE_STOP_REASON,
               });
       }

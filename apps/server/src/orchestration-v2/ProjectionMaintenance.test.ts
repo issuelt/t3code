@@ -340,14 +340,72 @@ it.effect.each([false, true])(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("bounds each delete and keeps prompts borrowed after a page was read", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:prune-late-borrower");
+    yield* sink.write({ events: [threadCreated(makeThread(threadId, now), now)] });
+    const insertEvents = (stream: string, count: number) => sql`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${count})
+      INSERT INTO orchestration_events (
+        event_id, aggregate_kind, stream_id, stream_version, event_type,
+        occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+      )
+      SELECT ${stream} || ':' || i, 'thread', ${stream}, i, 'message.updated',
+        ${DateTime.formatIso(now)}, 'server', '{}', '{}', 2 FROM n
+    `;
+    yield* insertEvents(threadId, 310);
+    yield* sink.write({ events: subagentEvents(threadId, now, 0) });
+    yield* sink.write({ events: [itemEvent(threadId, now, itemSpecs[0], 0)] });
+    yield* maintenance.pruneEventStore();
+    yield* TestClock.adjust("1 day");
+
+    const deletes: number[] = [];
+    let pages = 0;
+    let catchUpPages = 0;
+    const observe: Statement.Transformer = (statement) => {
+      const [query, params] = statement.compile();
+      if (query.includes("AS prunable")) pages++;
+      if (query.includes("AS prompt_sequence") && query.includes("WHERE sequence >"))
+        catchUpPages++;
+      if (query.includes("DELETE FROM orchestration_events WHERE sequence IN"))
+        deletes.push(params.length);
+      return Effect.succeed(statement);
+    };
+    const betweenPages = Effect.gen(function* () {
+      if (pages !== 1) return;
+      yield* insertEvents("other", 1_100);
+      yield* sink.write({ events: subagentEvents(threadId, now, 0, "late") });
+    }).pipe(Effect.orDie);
+    const result = yield* maintenance
+      .pruneEventStore(betweenPages)
+      .pipe(Effect.provideService(Statement.CurrentTransformer, observe));
+    assert.equal(result.deletedEventCount, 310);
+    assert.deepEqual(yield* remainingEventIds(threadId), [
+      "event:turn-item-compaction:thread",
+      "event:turn-item-compaction:subagent:0",
+      "event:turn-item-compaction:subagent-item:0",
+      "event:turn-item-compaction:command:0",
+      "event:turn-item-compaction:subagent:late",
+      "event:turn-item-compaction:subagent-item:late",
+    ]);
+    assert.deepEqual(deletes, [248, 62]);
+    assert.isAbove(catchUpPages, deletes.length);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each([
-  { offline: false, otherStreams: 0 },
-  { offline: true, otherStreams: 0 },
+  // Online cleanup deletes several read pages per transaction and must finish the partial last one.
+  { offline: false, otherStreams: 0, olderEvents: 1_130 },
+  { offline: true, otherStreams: 0, olderEvents: 1_130 },
   // Online cleanup reads stream heads a page at a time, newest stream key first.
-  { offline: false, otherStreams: 600 },
+  { offline: false, otherStreams: 600, olderEvents: 0 },
 ])(
-  "keeps the anchor a retained stream head borrows from (offline=$offline, other streams=$otherStreams)",
-  ({ offline, otherStreams }) =>
+  "keeps the anchor a retained stream head borrows from (offline=$offline, other streams=$otherStreams, older events=$olderEvents)",
+  ({ offline, otherStreams, olderEvents }) =>
     Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;
       const eventStore = yield* EventStore.EventStoreV2;
@@ -370,6 +428,18 @@ it.effect.each([
         FROM n
         WHERE ${otherStreams} > 0
       `;
+      yield* sql`
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${olderEvents})
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+        )
+        SELECT
+          'event:older:' || i, 'thread', 'thread:older', i, 'message.updated',
+          ${DateTime.formatIso(now)}, 'server', '{}', '{}', 2
+        FROM n
+        WHERE ${olderEvents} > 0
+      `;
       yield* sink.write({ events: [threadCreated(makeThread(threadId, now), now)] });
       yield* sink.write({ events: subagentEvents(threadId, now, 0) });
       // The stream's newest row borrows prompt A, so it is kept below the boundary.
@@ -378,6 +448,10 @@ it.effect.each([
       yield* TestClock.adjust("1 day");
       assert.isAbove((yield* prune()).deletedEventCount, 0);
 
+      assert.deepEqual(
+        yield* remainingEventIds(ThreadId.make("thread:older")),
+        olderEvents === 0 ? [] : [`event:older:${olderEvents}`],
+      );
       assert.include(
         yield* remainingEventIds(threadId),
         "event:turn-item-compaction:subagent-item:0",

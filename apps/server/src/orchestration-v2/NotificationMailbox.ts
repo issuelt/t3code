@@ -3,6 +3,7 @@ import {
   latestProviderTurnForAttempt,
   withMessageSenderNote,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2NotificationSource,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
@@ -60,27 +61,52 @@ export function withMessageReferences<Message extends PromptMessage>(
   return text.length < message.text.length ? { ...message, text } : message;
 }
 
-export function isLaunchCompletion(
+export function requeueIfUnread(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    | "createdBy"
+    | "scheduledTaskId"
+    | "coordination"
+    | "linkedSender"
+    | "senderThreadId"
+    | "creationSource"
+  >,
+) {
+  return (
+    message.createdBy === "user" ||
+    message.scheduledTaskId !== undefined ||
+    (message.creationSource === "mcp" && message.senderThreadId !== undefined) ||
+    message.coordination !== undefined ||
+    message.linkedSender !== undefined
+  );
+}
+
+function isCompletionSource(source: OrchestrationV2NotificationSource) {
+  return (
+    source.kind === "command" ||
+    source.kind === "subagent" ||
+    (source.kind === "system" && source.launchedThreadId !== undefined)
+  );
+}
+
+// Provider-created wakes drain output buffered by that provider and need their own turn.
+export function isCompletionNotice(
   message: Pick<OrchestrationV2ConversationMessage, "creationSource" | "notification">,
 ) {
   return (
     message.creationSource === "server" &&
-    message.notification?.source.kind === "system" &&
-    message.notification.source.launchedThreadId !== undefined
+    message.notification !== undefined &&
+    isCompletionSource(message.notification.source)
   );
 }
 
-export function isLaunchNoticeItem(item: OrchestrationV2TurnItem) {
-  return (
-    item.type === "notification" &&
-    item.source.kind === "system" &&
-    item.source.launchedThreadId !== undefined
-  );
+export function isCompletionNoticeItem(item: OrchestrationV2TurnItem) {
+  return item.type === "notification" && isCompletionSource(item.source);
 }
 
 export function isUnreadSteer(item: OrchestrationV2TurnItem) {
   if (item.type === "notification") {
-    return isLaunchNoticeItem(item) && item.status === "pending";
+    return isCompletionNoticeItem(item) && item.status === "pending";
   }
   return (
     item.type === "user_message" &&

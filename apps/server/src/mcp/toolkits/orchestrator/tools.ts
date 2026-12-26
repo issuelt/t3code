@@ -172,7 +172,7 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
 
 const BackgroundWaitTool = Tool.make("t3_background_wait", {
   description:
-    "Keep thread Working for background shells/Monitors (not subagents, dev servers). `waiting=false` clears.",
+    "Wait on shells/monitors by task ID (Codex `session_id`). Skip detached servers. `waiting=false` clears.",
   parameters: Schema.Struct({
     taskIds: Schema.Array(TrimmedNonEmptyString).check(
       Schema.isMinLength(1),
@@ -353,7 +353,7 @@ const ThreadWaitTool = Tool.make("t3_thread_wait", {
 
 const ThreadInterruptTool = Tool.make("t3_thread_interrupt", {
   description:
-    "Interrupt the given or latest active top-level turn; idle has no effect. Use `task_cancel` for delegates. Home can interrupt across environments.",
+    "Interrupt a top-level thread. `stop:true` ignores `runId`, holds its queue, and stops delegates. For a delegate: `task_cancel`. Home: any environment.",
   parameters: OrchestratorMcpThreadInterruptInput,
   success: OrchestratorMcpThreadInterruptResult,
   failure: OrchestratorMcpFailure,

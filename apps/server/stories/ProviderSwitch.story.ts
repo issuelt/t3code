@@ -309,6 +309,26 @@ describe("Spec: Provider Switch & Context Handoff", () => {
     },
   );
 
+  it.effect("a provider change keeps an unread steer on the new provider", () => {
+    const t = Thread.ref("provider-switch-receipts");
+    return story(
+      Story.runningTurn(t, "start"),
+      Story.when(Thread.steer(t, "pending payload")),
+      Story.call(codex.steerTurn, { threadId: t }),
+      Story.succeed(codex.steerTurn),
+      Story.emit(Provider.steerUpdated(t, { status: "pending" })),
+      Story.when(Thread.restart(t, "switch", { modelSelection: claudeModel })),
+      Story.turnInterrupts(t),
+      Story.call(codex.unloadThread, { threadId: t }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(t, /^(?![\s\S]*pending payload)[\s\S]*switch/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "pending payload", { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed", "completed"]),
+    );
+  });
+
   it.effect(
     "a queued message steered onto another provider hands over every run in context",
     () => {

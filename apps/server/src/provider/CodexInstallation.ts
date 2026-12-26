@@ -396,6 +396,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     ),
   );
   const acquire = Effect.fn("CodexInstallation.acquire")(function* () {
+    yield* ready;
     return yield* Effect.acquireRelease(
       gate.withPermit(
         resolve().pipe(
@@ -538,6 +539,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     Effect.orElseSucceed(() => null),
   );
   const resolve = Effect.fn("CodexInstallation.resolve")(function* () {
+    yield* ready;
     const local = yield* resolveLocal();
     return local ?? (yield* resolveManaged());
   });
@@ -887,6 +889,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     .pipe(Effect.mapError(wrapFailure("start", "Could not start the Codex installation.")));
 
   const cancel = Effect.fn("CodexInstallation.cancel")(function* (operationId: string) {
+    yield* ready;
     return yield* gate.withPermit(
       Effect.gen(function* () {
         const current = yield* SubscriptionRef.get(state);
@@ -906,6 +909,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
 
   const remove = Effect.fn("CodexInstallation.remove")(
     function* (protectedBinaryPaths: ReadonlyArray<string> = []) {
+      yield* ready;
       yield* gate.withPermit(
         Effect.gen(function* () {
           if (isRunning(yield* SubscriptionRef.get(state)) || leases.size > 0) {
@@ -955,7 +959,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     ),
   );
 
-  yield* Effect.gen(function* () {
+  const initialize = Effect.gen(function* () {
     // Shared-home installs do not refresh parent mtimes; remove only staging directories far older than the 45-minute download cap.
     let canRemove = false;
     if (yield* fs.exists(managedDirectory)) {
@@ -1013,19 +1017,27 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     ),
   );
 
-  // A startup install prunes when it activates; pruning now could delete the release it is verifying.
-  if (!isRunning(yield* SubscriptionRef.get(state))) yield* pruneInactiveReleases;
+  // A launcher on PATH can spend seconds locating Codex. Only callers of the
+  // installer need to wait for that probe and the managed runtime it selects.
+  const initialized = yield* Effect.forkScoped(
+    Effect.gen(function* () {
+      yield* initialize;
+      // A startup install prunes when it activates; pruning now could delete the release it is verifying.
+      if (!isRunning(yield* SubscriptionRef.get(state))) yield* pruneInactiveReleases;
+    }),
+  );
+  const ready = Fiber.join(initialized);
 
   return CodexInstallation.of({
     managedDirectory,
     resolve,
     acquire,
     compatibility,
-    start,
+    start: Effect.andThen(ready, start),
     cancel,
-    state: SubscriptionRef.get(state),
-    changes: SubscriptionRef.changes(state),
-    checkForUpdate,
+    state: Effect.andThen(ready, SubscriptionRef.get(state)),
+    changes: Stream.unwrap(Effect.as(ready, SubscriptionRef.changes(state))),
+    checkForUpdate: Effect.andThen(ready, checkForUpdate),
     remove,
   });
 });
