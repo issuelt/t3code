@@ -3192,6 +3192,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // Queue positions only order messages within their lane. Keep Send now ahead of older
   // notifications until the rewind waiter has reacquired the thread lock.
   const rewindStarts = new Map<ThreadId, { runId: RunId; selected: boolean }>();
+  const stoppingRestarts = new Map<
+    ThreadId,
+    { runId: RunId; settled: boolean; held: boolean | undefined }
+  >();
 
   /**
    * Only the newest completed run is checked, so every run that can end with nothing to show (a
@@ -3247,6 +3251,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly userStarted?: boolean;
       },
     ) {
+      // Send now names a specific message. Automatic starts must wait for the missing queue entries.
+      if (options?.queuedRunId === undefined && stoppingRestarts.has(threadId)) return;
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,
@@ -4573,7 +4579,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
-  const stoppingRestarts = new Set<RunId>();
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -4607,6 +4612,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId,
       unread.flatMap((item) => byItem.get(item.id)?.id ?? []),
     );
+    const stopping = stoppingRestarts.get(threadId);
     const placed = [];
     for (const item of unread) {
       const run = projection.runs.find((candidate) => candidate.id === item.runId);
@@ -4616,7 +4622,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         message === undefined ||
         message.runId !== run.id ||
         isActiveRun(run) ||
-        stoppingRestarts.has(run.id) ||
+        (stopping?.runId === run.id && !stopping.settled) ||
         (yield* awaitsCheckpointCapture(run))
       ) {
         continue;
@@ -4749,17 +4755,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     threadId: ThreadId,
     runId: RunId,
     effectId: string,
+    held: boolean | undefined,
   ) {
-    if (stoppingRestarts.has(runId)) return;
-    stoppingRestarts.add(runId);
+    const stopping = { runId, settled: false, held };
+    stoppingRestarts.set(threadId, stopping);
     yield* effectOutbox.awaitSettled(effectId).pipe(
       Effect.ignore({ log: true }),
       Effect.andThen(
         threadDispatch.withLock(
           threadId,
-          Effect.suspend(() => {
-            stoppingRestarts.delete(runId);
-            return requeueUnreadSteers(threadId, [runId]);
+          Effect.gen(function* () {
+            stopping.settled = true;
+            yield* requeueUnreadSteers(threadId, [runId]).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (stoppingRestarts.get(threadId) === stopping)
+                    stoppingRestarts.delete(threadId);
+                }),
+              ),
+            );
+            yield* startNextQueuedRun(threadId, {
+              latestRunEnded: true,
+              userStarted: stopping.held === false,
+            });
           }),
         ),
       ),
@@ -9052,6 +9070,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return runs.toSorted((a, b) => b.ordinal - a.ordinal)[0] ?? source;
   });
 
+  const isClientSend = (command: Extract<OrchestrationV2Command, { type: "message.dispatch" }>) =>
+    command.steerFollowUpOfRunId === undefined &&
+    command.createdBy === "user" &&
+    (command.creationSource === "web" || command.creationSource === "mobile") &&
+    command.scheduledTaskId === undefined;
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -9077,7 +9101,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     yield* ensureWithinTurnInputLimit(command, command.text);
+    const stopping = stoppingRestarts.get(command.threadId);
     const keepRunIds = [
+      stopping?.runId,
       command.manualContinuationOfRunId,
       command.restartContinuationOfRunId,
       command.usageLimitContinuationOfRunId,
@@ -9148,7 +9174,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       const message = projection.messages.find((candidate) => candidate.id === command.messageId);
       const request = yield* runInterruptRequest(command, events, command.steerFollowUpOfRunId);
+      const held = stopping?.runId === command.steerFollowUpOfRunId ? stopping.held : undefined;
       resumeUnread =
+        held !== true &&
         request?.resumeUnread === true &&
         source?.status !== "cancelled" &&
         message?.createdBy === "user" &&
@@ -9157,7 +9185,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         message.askingProviderThreadId === undefined;
       // An older server did not record the distinction. Preserve its hold.
       holdFollowUp =
-        !resumeUnread && request !== undefined && (completionNotice || request.holdQueue !== false);
+        held ??
+        (!resumeUnread &&
+          request !== undefined &&
+          (completionNotice || request.holdQueue !== false));
       if (
         source === undefined ||
         command.dispatchMode.type !== "queue_after_active" ||
@@ -9617,11 +9648,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.senderThreadId !== undefined && command.senderThreadId !== command.threadId));
     // A user composer steer or inter-thread send reaching Stop waits in the queue.
     // Keep explicit restarts and user steers aimed at a specific run on their normal path.
-    const sentByUserFromClient =
-      command.steerFollowUpOfRunId === undefined &&
-      command.createdBy === "user" &&
-      (command.creationSource === "web" || command.creationSource === "mobile") &&
-      command.scheduledTaskId === undefined;
+    const sentByUserFromClient = isClientSend(command);
     // The thread lock keeps this answer true for the whole dispatch, so a steer reads it once.
     let runWithoutStop: RunId | undefined;
     if (
@@ -10144,7 +10171,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       deferred === undefined || command.restartContinuationOfRunId !== undefined
         ? undefined
         : projection.runs.find((run) => run.id === deferred.runId && run.status === "queued");
-    const queueBehindRun = activeRun ?? worktreeMissingRun ?? steerFollowUpSource ?? deferredRun;
+    const stoppingRun =
+      stopping === undefined || (stopping.held && sentByUserFromClient)
+        ? undefined
+        : projection.runs.find((run) => run.id === stopping.runId);
+    const queueBehindRun =
+      activeRun ?? worktreeMissingRun ?? steerFollowUpSource ?? deferredRun ?? stoppingRun;
     const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
     const startsOrQueuesRun =
       dispatchMode.type === "defer_start" ||
@@ -17288,6 +17320,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return;
   });
 
+  type CancellationPlan = {
+    readonly threadIds?: ReadonlyArray<ThreadId>;
+    readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
+    readonly reason: string;
+    readonly restartInterrupt?: { readonly runId: RunId; readonly effectId: string };
+  };
+
   const dispatchRunInterrupt = Effect.fn("Orchestrator.dispatchRunInterrupt")(function* (
     command: RunInterruptCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -17623,6 +17662,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         if (previous !== undefined) supersededTurn = interruptedByAttempt.get(previous.id);
       }
+      let restartInterrupt: CancellationPlan["restartInterrupt"];
       const supersededOwner =
         supersededTurn === undefined
           ? undefined
@@ -17641,6 +17681,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         )
       ) {
         const id = `effect:${command.commandId}:provider-turn.interrupt:${supersededTurn.id}`;
+        // A restart can switch providers. Stop must wait for the original turn's interrupt.
+        if (attempt.reason === "steering_restart" && attempt.startedAt === null) {
+          restartInterrupt = { runId: run.id, effectId: id };
+        }
         if (!otherProviderInterrupts.some((effect) => effect.id === id)) {
           otherProviderInterrupts.push({
             id,
@@ -17675,10 +17719,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return {
         effectTypes: ["provider-turn.start", "provider-turn.restart"],
         reason: `Run ${run.id} was interrupted before its provider turn started.`,
-      } satisfies {
-        readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
-        readonly reason: string;
-      };
+        ...(restartInterrupt === undefined ? {} : { restartInterrupt }),
+      } satisfies CancellationPlan;
     }
 
     if (providerTurn === undefined) {
@@ -19768,11 +19810,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     {
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
       readonly effects: ReadonlyArray<PendingOrchestrationEffectV2>;
-      readonly cancelUnsettledEffects?: {
-        readonly threadIds?: ReadonlyArray<ThreadId>;
-        readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
-        readonly reason: string;
-      };
+      readonly cancelUnsettledEffects?: CancellationPlan;
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
     },
     OrchestratorV2Error
@@ -19785,13 +19823,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const events = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
     const effects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
-    let cancelUnsettledEffects:
-      | {
-          readonly threadIds?: ReadonlyArray<ThreadId>;
-          readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
-          readonly reason: string;
-        }
-      | undefined;
+    let cancelUnsettledEffects: CancellationPlan | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
     switch (command.type) {
       case "thread.create": {
@@ -20872,31 +20904,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandThreadId: commandThreadId(command),
       });
     }
+    // The provider can still be deciding which messages to return when the user changes the queue.
+    const stopping = stoppingRestarts.get(commandThreadId(command));
+    if (stopping) {
+      if (command.type === "queue.hold" || command.type === "thread.stop") stopping.held = true;
+      if (
+        command.type === "queue.resume" ||
+        command.type === "queued-run.start" ||
+        (command.type === "message.dispatch" &&
+          isClientSend(command) &&
+          committed.storedEvents.some(
+            ({ event }) =>
+              event.type === "run.created" && event.payload.userMessageId === command.messageId,
+          ))
+      )
+        stopping.held = false;
+    }
     // No run update follows a Stop that reaches a failed restart continuation before its retry
     // or a restart-cancelled run held open by a recovered question.
     if (command.type === "thread.stop" || command.type === "run.interrupt") {
+      const restart = plan.cancelUnsettledEffects?.restartInterrupt;
       let stoppedRun = false;
       for (const { event } of committed.storedEvents) {
-        if (
-          event.type === "run-attempt.updated" &&
-          event.payload.reason === "steering_restart" &&
-          event.payload.status === "interrupted" &&
-          event.payload.startedAt === null
-        ) {
-          const interrupt = plan.effects.find(
-            ({ request }) =>
-              request.type === "provider-turn.interrupt" &&
-              request.providerThreadId === event.payload.providerThreadId,
-          );
-          if (interrupt)
-            yield* waitForRestartInterrupt(event.threadId, event.payload.runId, interrupt.id);
-        }
         if (
           event.type === "turn-item.updated" &&
           event.payload.type === "run_interrupt_request" &&
           event.payload.runId !== null
         ) {
           stoppedRun = true;
+          if (restart?.runId === event.payload.runId) {
+            yield* waitForRestartInterrupt(
+              command.threadId,
+              restart.runId,
+              restart.effectId,
+              event.payload.holdQueue && !event.payload.resumeUnread ? true : undefined,
+            );
+          }
           yield* signalRunInterrupt(event.payload.runId);
           // The provider answers outside the thread lock.
           yield* threadReactions.run(

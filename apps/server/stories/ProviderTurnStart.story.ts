@@ -274,14 +274,19 @@ describe("Spec: Provider turn startup", () => {
   );
 
   it.effect.each([
-    { dropped: true, stopped: false },
-    { dropped: false, stopped: false },
-    { dropped: true, stopped: true },
-    { dropped: false, stopped: true },
+    { dropped: true, stop: "none" },
+    { dropped: false, stop: "none" },
+    { dropped: true, stop: "resume" },
+    { dropped: false, stop: "resume" },
+    { dropped: true, stop: "switch" },
+    { dropped: true, stop: "remote" },
+    { dropped: true, stop: "send" },
   ])(
-    "Restart delivers joined messages once (original dropped: $dropped, restart stopped: $stopped)",
-    ({ dropped, stopped }) => {
+    "Restart delivers joined messages once in order (dropped: $dropped, Stop: $stop)",
+    ({ dropped, stop }) => {
       const thread = Thread.ref("joined-restart");
+      const stopped = stop !== "none";
+      const claude = { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" };
       const finish = [Story.emit(Provider.turnCompleted(thread)), Story.resumeQueuedRuns()];
       const interrupt = [
         Story.call(Provider.interruptTurn, { threadId: thread }),
@@ -289,8 +294,10 @@ describe("Spec: Provider turn startup", () => {
       ];
       return Story.make({
         name: "joined-restart",
+        defaultModel: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
         providers: {
           codex: { scriptOpenSession: true, reportsSteerAcceptance: true },
+          claude: { driver: "claudeAgent" },
         },
       })(
         Story.when(Thread.create(thread)),
@@ -303,15 +310,29 @@ describe("Spec: Provider turn startup", () => {
         Story.when(Thread.steer(thread, "C")),
         Story.call(Provider.steerTurn, { threadId: thread, text: "C" }),
         Story.succeed(Provider.steerTurn),
-        Story.when(Thread.restart(thread, "replacement")),
+        ...(stopped && stop !== "send"
+          ? [Story.when(Thread.queue(thread, "D", { explicitQueue: true }))]
+          : []),
+        Story.when(
+          Thread.restart(
+            thread,
+            "replacement",
+            stop === "switch" ? { modelSelection: claude } : {},
+          ),
+        ),
         interrupt,
-        ...(stopped ? [Story.when(Thread.stop(thread)), ...interrupt] : []),
+        ...(stopped
+          ? [
+              Story.when(Thread.stop(thread, stop === "remote" ? Thread.ref("other") : undefined)),
+              ...interrupt,
+              Story.when(stop === "send" ? Thread.send(thread, "D") : Thread.resumeQueue(thread)),
+            ]
+          : []),
         Story.emit(Provider.turnInterrupted(thread, dropped ? { promptDropped: true } : {})),
         ...(stopped
           ? [
               Story.resumeQueuedRuns(),
-              Story.when(Thread.resumeQueue(thread)),
-              ...(dropped ? [/A$/, /B$/, /C$/] : [/C$/]).flatMap((text) => [
+              ...(dropped ? [/A$/, /B$/, /C$/, /D$/] : [/C$/, /D$/]).flatMap((text) => [
                 ...Story.turnStarts(thread, text),
                 ...finish,
               ]),
@@ -332,7 +353,7 @@ describe("Spec: Provider turn startup", () => {
           "cancelled",
           "cancelled",
           ...(stopped && dropped ? (["completed", "completed"] as const) : []),
-          ...(stopped ? (["completed"] as const) : []),
+          ...(stopped ? (["completed", "completed"] as const) : []),
           "completed",
         ]),
       );
