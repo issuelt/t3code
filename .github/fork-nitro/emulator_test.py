@@ -321,13 +321,22 @@ def upgrade_checks():
     for _ in range(4):
         if len(fields) < 2 or not tap_action("Add environment", FORK):
             break
-        title = wait_for(THREAD_TITLE, 25, package=FORK)
-        if title is not None:
+        # The form closes once pairing finishes; then the header button is gone.
+        time.sleep(10)
+        if find(r"^Add environment$", package=FORK) is None:
             break
-    if title is None and len(fields) >= 2:
-        # Pairing can leave the app in Settings; reopening it shows the thread list.
-        adb("shell", "monkey", "-p", FORK, "-c", "android.intent.category.LAUNCHER", "1")
-        title = wait_for(THREAD_TITLE, 30, package=FORK)
+    if len(fields) >= 2:
+        title = wait_for(THREAD_TITLE, 15, package=FORK)
+    # The old app can stay off the thread list after pairing; Back returns to it. Press it only
+    # while the old app has focus, so it never lands in Nitro.
+    for _ in range(4):
+        if title is not None or len(fields) < 2:
+            break
+        if FORK in adb("shell", "dumpsys", "window", "displays", check=False).split("mCurrentFocus", 1)[-1][:200]:
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        else:
+            adb("shell", "monkey", "-p", FORK, "-c", "android.intent.category.LAUNCHER", "1")
+        title = wait_for(THREAD_TITLE, 20, package=FORK)
     body = typed = None
     if title is not None:
         tap(title)
