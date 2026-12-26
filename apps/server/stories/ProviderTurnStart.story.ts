@@ -192,9 +192,14 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
-  it.effect.each([true, false])(
-    "a steer joined during setup resumes only if Stop drops the prompt (%s)",
-    (dropped) => {
+  it.effect.each([
+    { late: false, dropped: true },
+    { late: false, dropped: false },
+    { late: true, dropped: true },
+    { late: true, dropped: false },
+  ])(
+    "a steer joined during setup resumes only if dropped ($dropped), running event after Stop: $late",
+    ({ dropped, late }) => {
       const thread = Thread.ref("joined-steer-stop");
       const startup = Story.make({
         name: "joined-steer-stop",
@@ -208,15 +213,23 @@ describe("Spec: Provider turn startup", () => {
         Story.call(Provider.openSession, { threadId: thread }),
         Story.when(Thread.steer(thread, "important")),
         Story.succeed(Provider.openSession),
-        Story.turnStarts(thread, "first\n\nimportant"),
-        Story.when(Thread.stop(thread)),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\nimportant" }),
+        Story.succeed(Provider.startTurn),
+        ...(late
+          ? [Story.when(Thread.stop(thread)), Story.emit(Provider.turnRunning(thread))]
+          : [Story.emit(Provider.turnRunning(thread)), Story.when(Thread.stop(thread))]),
         Story.call(Provider.interruptTurn, { threadId: thread }),
         Story.succeed(Provider.interruptTurn),
         Story.emit(Provider.turnInterrupted(thread, dropped ? { promptDropped: true } : {})),
         Story.resumeQueuedRuns(),
         dropped
           ? [...Story.turnStarts(thread, /important$/), Story.emit(Provider.turnCompleted(thread))]
-          : Story.runs(thread, ["interrupted", "cancelled"]),
+          : [
+              Story.when(Thread.send(thread, "next")),
+              ...Story.turnStarts(thread, /next$/),
+              Story.emit(Provider.turnCompleted(thread)),
+              Story.runs(thread, ["interrupted", "cancelled", "completed"]),
+            ],
       );
     },
   );

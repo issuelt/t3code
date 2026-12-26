@@ -729,6 +729,11 @@ export const RunExecutionServiceV2Error = Schema.Union([
 ]);
 export type RunExecutionServiceV2Error = typeof RunExecutionServiceV2Error.Type;
 
+interface JoinedSteers {
+  readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly requeueAfterStop: Effect.Effect<void>;
+}
+
 export interface RunExecutionServiceV2StartRootRunInput {
   readonly commandId: CommandId;
   readonly appThread: OrchestrationV2AppThread;
@@ -789,9 +794,9 @@ export interface RunExecutionServiceV2StartRootRunInput {
     ProviderAdapter.ProviderAdapterError
   >;
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
-  /** Joins the write that stores the provider's turn, which then waits until the prompt is taken. */
+  /** Removes the joined steers from the queue once the provider takes the prompt. */
   readonly onPromptAccepted?: Effect.Effect<
-    ReadonlyArray<OrchestrationV2TurnItem>,
+    JoinedSteers,
     EventSink.EventSinkV2Error | IdAllocator.IdAllocatorV2Error | ProjectionStoreV2Error
   >;
   readonly modelSelection: ModelSelection;
@@ -905,7 +910,7 @@ export const layer: Layer.Layer<
         readonly lostToolCalls?: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly handoffTool?: WorktreeHandoffTool;
         readonly restoredHandoffs?: ReadonlyArray<OrchestrationV2ContextHandoff>;
-        readonly joinedSteers?: ReadonlyArray<OrchestrationV2TurnItem>;
+        readonly joinedSteers?: JoinedSteers | undefined;
         readonly terminal: ProviderTerminalEvent;
         readonly completedAt?: DateTime.Utc;
         readonly failureItemPersisted: boolean;
@@ -939,9 +944,40 @@ export const layer: Layer.Layer<
                 })),
               )
             : Effect.succeed([]);
+        // A provider can acknowledge startup and still drop the whole prompt on Stop.
+        // Reopen only the steers moved into this attempt, atomically with its terminal write.
+        const unreadSteers: Array<OrchestrationV2DomainEvent> = [];
+        if (input.terminal.promptDropped) {
+          for (const item of input.joinedSteers?.items ?? []) {
+            if (item.type !== "user_message") continue;
+            unreadSteers.push({
+              id: yield* allocateEventId(),
+              type: "turn-item.updated",
+              threadId: input.run.threadId,
+              runId: input.run.id,
+              nodeId: input.rootNode.id,
+              providerInstanceId: input.run.providerInstanceId,
+              occurredAt: completedAt,
+              payload: { ...item, status: "pending", completedAt: null, updatedAt: completedAt },
+            });
+          }
+        }
+        // Stop can settle the run before the provider reports that it dropped the prompt.
+        const restoreAfterStop = Effect.fnUntraced(function* () {
+          if (!input.joinedSteers || unreadSteers.length === 0) return;
+          const result = yield* eventSink.writeIfRunCurrent({
+            threadId: input.run.threadId,
+            runId: input.run.id,
+            activeAttemptId: input.attempt.id,
+            expectedStatus: "interrupted",
+            events: unreadSteers,
+          });
+          if (result.committed) yield* input.joinedSteers.requeueAfterStop;
+        });
         const shouldFinalizeRun =
           input.shouldFinalizeRun === undefined ? true : yield* input.shouldFinalizeRun();
         if (!shouldFinalizeRun) {
+          yield* restoreAfterStop();
           const restoredHandoffEvents = yield* buildRestoredHandoffEvents();
           const unpairedInterruptEvents =
             input.terminal.status === "interrupted" &&
@@ -1036,24 +1072,6 @@ export const layer: Layer.Layer<
           updatedAt: completedAt,
         };
         const restoredHandoffEvents = yield* buildRestoredHandoffEvents();
-        // A provider can acknowledge startup and still drop the whole prompt on Stop.
-        // Reopen only the steers moved into this attempt, atomically with its terminal write.
-        const unreadSteers: Array<OrchestrationV2DomainEvent> = [];
-        if (input.terminal.promptDropped) {
-          for (const item of input.joinedSteers ?? []) {
-            if (item.type !== "user_message") continue;
-            unreadSteers.push({
-              id: yield* allocateEventId(),
-              type: "turn-item.updated",
-              threadId: input.run.threadId,
-              runId: input.run.id,
-              nodeId: input.rootNode.id,
-              providerInstanceId: input.run.providerInstanceId,
-              occurredAt: completedAt,
-              payload: { ...item, status: "pending", completedAt: null, updatedAt: completedAt },
-            });
-          }
-        }
         // Detaching can interrupt the tool before it can report success. Commit its outcome
         // with the handoff run so a racing Stop rejects both updates together.
         const handoffEvents: Array<OrchestrationV2DomainEvent> = [];
@@ -1288,6 +1306,7 @@ export const layer: Layer.Layer<
             keepStoredContextUsage: true,
           });
           if (!result.committed) {
+            yield* restoreAfterStop();
             if (restoredHandoffEvents.length > 0) {
               yield* eventSink.writeWithEffects({
                 effects: [],
@@ -1544,7 +1563,12 @@ export const layer: Layer.Layer<
         const childSnapshotPendingWork = new Set<ProviderThreadId>();
         let rootTurnOwnershipChecked = false;
         const promptAccepted = yield* Deferred.make<boolean>();
-        let joinedSteers: ReadonlyArray<OrchestrationV2TurnItem> = [];
+        let joinedSteers: JoinedSteers | undefined;
+        const settlePrompt = input.onPromptAccepted?.pipe(
+          Effect.map((joined) => {
+            joinedSteers = joined;
+          }),
+        );
         const usage = makeTurnUsageCheckpoints();
         // The turn and threshold whose background compaction trigger was last stored at once.
         let compactionTrigger: string | undefined;
@@ -2391,9 +2415,8 @@ export const layer: Layer.Layer<
           const shouldStartProviderTurn = input.shouldStartProviderTurn;
           if (deliveredEvent && startedRootTurn !== undefined && shouldStartProviderTurn) {
             rootTurnOwnershipChecked = true;
-            const { onPromptAccepted } = input;
             // Some providers report the turn before a send that can still be refused.
-            if (onPromptAccepted && !(yield* Deferred.await(promptAccepted))) return;
+            if (settlePrompt && !(yield* Deferred.await(promptAccepted))) return;
             // Stop plans under this lock from stored turns. Storing the first turn and rechecking
             // the attempt under it means Stop either saw the turn or already settled the run.
             const storeTurn = Effect.all([
@@ -2402,17 +2425,9 @@ export const layer: Layer.Layer<
             ]);
             const [stored, owned] = yield* threadCommands.withLock(
               input.run.threadId,
-              onPromptAccepted === undefined
-                ? storeTurn
-                : eventSink.withProviderBatch(
-                    Effect.tap(storeTurn, ([, owned]) =>
-                      owned
-                        ? Effect.map(onPromptAccepted, (items) => {
-                            joinedSteers = items;
-                          })
-                        : Effect.void,
-                    ),
-                  ),
+              settlePrompt !== undefined && joinedSteers === undefined
+                ? eventSink.withProviderBatch(Effect.tap(storeTurn, () => settlePrompt))
+                : storeTurn,
             );
             storedEventCount = stored;
             if (!owned) {
@@ -2915,6 +2930,13 @@ export const layer: Layer.Layer<
                     ),
                   );
         yield* Effect.andThen(shouldStart, startTurn).pipe(
+          // An accepted prompt can precede the running event. Stop must not release the
+          // joined messages for another send while that event is still in transit.
+          Effect.tap(() =>
+            settlePrompt !== undefined && !rootTurnOwnershipChecked
+              ? threadCommands.withLock(input.run.threadId, settlePrompt)
+              : Effect.void,
+          ),
           // An interrupted send may have arrived, so only an error counts as a refusal.
           Effect.onExit((exit) =>
             Deferred.succeed(

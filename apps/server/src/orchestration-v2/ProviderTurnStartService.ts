@@ -71,6 +71,7 @@ import {
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EventSink from "./EventSink.ts";
+import { OrchestratorV2 } from "./Orchestrator.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import {
   backgroundCompactionApplyReason,
@@ -483,6 +484,7 @@ export const layer: Layer.Layer<
   | ProjectStore.ProjectStoreV2
   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
   | ProviderAuthService.ProviderAuthService
+  | OrchestratorV2
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
@@ -506,6 +508,7 @@ export const layer: Layer.Layer<
     // Optional so the orchestration core keeps running without the provider registry in tests.
     const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
+    const orchestrator = yield* OrchestratorV2;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
@@ -847,6 +850,13 @@ export const layer: Layer.Layer<
       steers: Effect.Success<ReturnType<typeof joinWaitingSteers>>["steers"],
     ) {
       const { threadId, providerInstanceId } = run;
+      const requeueAfterStop = orchestrator.requeueAfterStop(threadId, run.id);
+      const current = yield* projectionStore.getRun(threadId, run.id);
+      if (
+        current?.activeAttemptId !== run.activeAttemptId ||
+        (current.status !== "running" && current.status !== "interrupted")
+      )
+        return { items: [], requeueAfterStop };
       const { runs, attempts, nodes, messages } = yield* projectionStore.getThreadRecords(
         threadId,
         ["runs", "attempts", "nodes", "messages"],
@@ -920,7 +930,7 @@ export const layer: Layer.Layer<
           });
       }
       if (events.length > 0) yield* eventSink.write({ events });
-      return joined;
+      return { items: joined, requeueAfterStop };
     });
 
     /**

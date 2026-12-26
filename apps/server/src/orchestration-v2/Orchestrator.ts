@@ -559,6 +559,7 @@ export interface OrchestratorV2DispatchResult {
 }
 
 export interface OrchestratorV2Shape {
+  readonly requeueAfterStop: (threadId: ThreadId, runId: RunId) => Effect.Effect<void>;
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
@@ -21911,6 +21912,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     resumeQueuedRuns,
+    requeueAfterStop: Effect.fn("OrchestratorV2.requeueAfterStop")(function (threadId, runId) {
+      return threadDispatch.withLock(threadId, requeueUnreadSteers(threadId, [runId])).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to requeue steers dropped after Stop", {
+            threadId,
+            runId,
+            cause,
+          }),
+        ),
+      );
+    }),
     recoverDelegatedTasks,
     recoverDelegatedTask,
     cancelDelegatedTask,
