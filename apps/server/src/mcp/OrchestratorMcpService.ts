@@ -1408,7 +1408,7 @@ export function threadReadPageFor(
       : input.beforePosition < itemCount);
   return {
     ...read,
-    thread: laterPage ? { threadId, title, ...(link === undefined ? {} : { link }) } : read.thread,
+    thread: laterPage ? { threadId, title, link } : read.thread,
     items: read.items.map((item) => agentReadItem(threadId, item)),
   };
 }
@@ -1951,7 +1951,7 @@ export const readThreadPage = Effect.fn("OrchestratorMcp.readThreadPage")(functi
   );
   const page = timeline.items.slice(start, start + items.length);
   const earlierPosition = timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;
-  const result = pageFor({
+  const read: OrchestratorMcpThreadReadResult = {
     thread,
     recentRuns,
     items,
@@ -1959,8 +1959,8 @@ export const readThreadPage = Effect.fn("OrchestratorMcp.readThreadPage")(functi
     hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
     ...(earlierPosition === null ? {} : { earlierPosition }),
     ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
-  });
-  return { result, items, page };
+  };
+  return { read, result: pageFor(read), items, page };
 });
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
 

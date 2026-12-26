@@ -389,7 +389,7 @@ const make = Effect.gen(function* () {
       return (yield* readThreadPage(threads, target, shell, input, link, {
         newestFirst: input.beforePosition !== undefined || input.afterPosition === undefined,
         threadGroups: threadGroupsEnabled,
-      })).result;
+      })).read;
     }),
 
     "threads.wait": Effect.fn("FleetService.threads.wait")(function* (input) {
