@@ -235,9 +235,14 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
-  it.effect.each(["once", "until running"] as const)(
-    "joined messages stay delivered when the acceptance read fails %s",
-    (failure) => {
+  it.effect.each([
+    { failure: "one read", stop: false },
+    { failure: "reads", stop: false },
+    { failure: "reads", stop: true },
+    { failure: "write", stop: true },
+  ])(
+    "joined messages stay delivered after failed $failure with Stop before running: $stop",
+    ({ failure, stop }) => {
       const thread = Thread.ref("joined-steer-read");
       let failReads = false;
       let failed = false;
@@ -252,7 +257,7 @@ describe("Spec: Provider turn startup", () => {
             Effect.suspend(() => {
               if (!failReads) return store.getRun(threadId, runId);
               failed = true;
-              failReads = failure === "until running";
+              failReads = failure === "reads";
               return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
             }),
         }),
@@ -264,22 +269,35 @@ describe("Spec: Provider turn startup", () => {
         Story.when(Thread.steer(thread, "B")),
         Story.succeed(Provider.openSession),
         Story.call(Provider.startTurn, { threadId: thread, text: "first\n\nA\n\nB" }),
-        Story.projection(thread, () => {
-          failReads = true;
-        }),
+        failure === "write"
+          ? Story.failWrites(true)
+          : Story.projection(thread, () => {
+              failReads = true;
+            }),
         Story.succeed(Provider.startTurn),
-        Story.projection(thread, ({ runs }) => {
-          assert.isTrue(failed);
-          assert.equal(runs[0]?.status, "running");
-          failReads = false;
-        }),
-        ...(failure === "once" ? [Story.runs(thread, ["running", "cancelled", "cancelled"])] : []),
-        Story.emit(Provider.turnRunning(thread)),
-        Story.emit(Provider.turnCompleted(thread)),
+        failure === "write"
+          ? Story.failWrites(false)
+          : Story.projection(thread, ({ runs }) => {
+              assert.isTrue(failed);
+              assert.equal(runs[0]?.status, "running");
+              failReads = false;
+            }),
+        ...(failure === "one read"
+          ? [Story.runs(thread, ["running", "cancelled", "cancelled"])]
+          : []),
+        stop
+          ? Story.when(Thread.stop(thread))
+          : [Story.emit(Provider.turnRunning(thread)), Story.emit(Provider.turnCompleted(thread))],
         Story.when(Thread.send(thread, "next")),
-        Story.turnStarts(thread, "next"),
+        Story.turnStarts(thread, /next$/),
         Story.emit(Provider.turnCompleted(thread)),
-        Story.runs(thread, ["completed", "cancelled", "cancelled", "completed"]),
+        Story.resumeQueuedRuns(),
+        Story.runs(thread, [
+          stop ? "interrupted" : "completed",
+          "cancelled",
+          "cancelled",
+          "completed",
+        ]),
       );
     },
   );

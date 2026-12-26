@@ -2180,6 +2180,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(Effect.map((policy) => policy.cwd));
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const settleAcceptedSteers = (threadId: ThreadId) =>
+    threadDispatch.pendingJoinedSteers
+      .get(threadId)
+      ?.pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))) ??
+    Effect.void;
   // Usage snapshots repeat the running turn. Once the queue is empty, only parking
   // another steer under the thread lock can give this attempt something to deliver.
   const checkedSteers = new Map<
@@ -4267,7 +4272,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // A second pass starts the first run exempt from the provider failure hold.
   const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
-    startNextQueuedRunOnce(...args).pipe(
+    Effect.suspend(() => settleAcceptedSteers(args[0])).pipe(
+      Effect.andThen(startNextQueuedRunOnce(...args)),
       Effect.flatMap((runLeftUnheld) =>
         runLeftUnheld === true ? startNextQueuedRunOnce(args[0]) : Effect.void,
       ),
@@ -20561,6 +20567,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cancelledTask?: OrchestrationV2Subagent,
     pendingRestartStop?: PendingRestartStop,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
+    // Stop must still reach the provider while storage is recovering. Only commands
+    // that can reuse a queued message need to wait for its delivery record.
+    if (
+      command.type === "message.dispatch" ||
+      command.type === "queued-message.promote-to-steer" ||
+      command.type === "queued-run.start" ||
+      command.type === "queue.resume" ||
+      command.type === "queued-run.edit" ||
+      command.type === "queued-run.cancel"
+    ) {
+      yield* settleAcceptedSteers(command.threadId);
+    }
     // Invalidate before planning: a turn may start while this command holds the lock.
     if (
       command.type === "message.dispatch" ||

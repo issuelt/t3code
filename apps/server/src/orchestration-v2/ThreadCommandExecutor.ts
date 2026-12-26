@@ -8,6 +8,8 @@ import * as Semaphore from "effect/Semaphore";
 export class ThreadCommandExecutor extends Context.Service<
   ThreadCommandExecutor,
   KeyedLock.KeyedLock<ThreadId> & {
+    /** Under the thread lock, finish recording an accepted prompt before reusing its queue. */
+    readonly pendingJoinedSteers: Map<ThreadId, Effect.Effect<void, unknown>>;
     /**
      * One thread deletion plans and commits at a time: each decides what its deleted fork
      * sources keep for the forks still alive. A fork takes it too, as it can add to what is kept.
@@ -21,6 +23,7 @@ export const make = Effect.gen(function* () {
   const deletion = yield* Semaphore.make(1);
   return ThreadCommandExecutor.of({
     ...(yield* KeyedLock.make<ThreadId>()),
+    pendingJoinedSteers: new Map(),
     withDeletionLock: Effect.fn("ThreadCommandExecutor.withDeletionLock")(function* <A, E, R>(
       effect: Effect.Effect<A, E, R>,
     ) {

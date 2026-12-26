@@ -1564,12 +1564,35 @@ export const layer: Layer.Layer<
         let rootTurnOwnershipChecked = false;
         const promptAccepted = yield* Deferred.make<boolean>();
         let joinedSteers: JoinedSteers | undefined;
+        const pendingSteers = threadCommands.pendingJoinedSteers;
         const settlePrompt = input.onPromptAccepted?.pipe(
-          // A running event can share this transaction. Only retry before any writes.
           Effect.retry({ times: 2, while: (error) => error._tag === "ProjectionStoreReadError" }),
-          Effect.map((joined) => {
+          Effect.map((joined): void => {
             joinedSteers = joined;
+            if (pendingSteers.get(input.run.threadId) === settlePrompt) {
+              pendingSteers.delete(input.run.threadId);
+            }
           }),
+        );
+        // Stop and a new send can precede the first running event. Keep the accepted
+        // messages reserved under the thread lock until their delivery is recorded.
+        const recordPrompt = Effect.fn("RunExecutionService.recordPrompt")(
+          function* (dropped: boolean) {
+            if (!settlePrompt || joinedSteers) return;
+            yield* settlePrompt.pipe(
+              Effect.catchCause(() => {
+                if (!dropped) pendingSteers.set(input.run.threadId, settlePrompt);
+                else if (pendingSteers.get(input.run.threadId) === settlePrompt) {
+                  pendingSteers.delete(input.run.threadId);
+                }
+                return Effect.logWarning("Failed to record accepted messages", {
+                  runId: input.run.id,
+                  attemptId: input.attempt.id,
+                });
+              }),
+            );
+          },
+          (effect) => threadCommands.withLock(input.run.threadId, effect),
         );
         const usage = makeTurnUsageCheckpoints();
         // The turn and threshold whose background compaction trigger was last stored at once.
@@ -2415,22 +2438,25 @@ export const layer: Layer.Layer<
               ? event.providerTurn
               : undefined;
           const shouldStartProviderTurn = input.shouldStartProviderTurn;
+          // A terminal can be the first event. Settle before it releases the queue, even
+          // when this provider never reports a running turn.
+          if (
+            settlePrompt &&
+            !joinedSteers &&
+            (startedRootTurn || event.type === "turn.terminal")
+          ) {
+            if (!(yield* Deferred.await(promptAccepted))) return;
+            yield* recordPrompt(event.type === "turn.terminal" && event.promptDropped === true);
+          }
           if (deliveredEvent && startedRootTurn !== undefined && shouldStartProviderTurn) {
             rootTurnOwnershipChecked = true;
-            // Some providers report the turn before a send that can still be refused.
-            if (settlePrompt && !(yield* Deferred.await(promptAccepted))) return;
             // Stop plans under this lock from stored turns. Storing the first turn and rechecking
             // the attempt under it means Stop either saw the turn or already settled the run.
             const storeTurn = Effect.all([
               ingestDelivered(event, deliveredEvent),
               shouldStartProviderTurn().pipe(Effect.orElseSucceed(() => true)),
             ]);
-            const [stored, owned] = yield* threadCommands.withLock(
-              input.run.threadId,
-              settlePrompt !== undefined && joinedSteers === undefined
-                ? eventSink.withProviderBatch(Effect.tap(storeTurn, () => settlePrompt))
-                : storeTurn,
-            );
+            const [stored, owned] = yield* threadCommands.withLock(input.run.threadId, storeTurn);
             storedEventCount = stored;
             if (!owned) {
               // Steering also supersedes an attempt. Only a recorded Stop should end its children.
@@ -2938,18 +2964,7 @@ export const layer: Layer.Layer<
               return Deferred.succeed(promptAccepted, Cause.hasInterruptsOnly(exit.cause));
             }
             const accepted = Deferred.succeed(promptAccepted, true);
-            if (!settlePrompt || rootTurnOwnershipChecked) return accepted;
-            // Settle before Stop can release the messages. If storage fails, keep the
-            // consumer alive to retry with the first running event.
-            return threadCommands.withLock(input.run.threadId, settlePrompt).pipe(
-              Effect.catchCause(() =>
-                Effect.logWarning("Failed to record joined messages before the running event", {
-                  runId: input.run.id,
-                  attemptId: input.attempt.id,
-                }),
-              ),
-              Effect.ensuring(accepted),
-            );
+            return settlePrompt ? recordPrompt(false).pipe(Effect.ensuring(accepted)) : accepted;
           }),
           Effect.tap(() => launches.accepted(input.attempt.id)),
           // Wait for acceptance so abandoned startup cannot leave a refresher

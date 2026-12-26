@@ -854,7 +854,10 @@ export const layer: Layer.Layer<
       const current = yield* projectionStore.getRun(threadId, run.id);
       if (
         current?.activeAttemptId !== run.activeAttemptId ||
-        (current.status !== "running" && current.status !== "interrupted")
+        (current.status !== "running" &&
+          current.status !== "interrupted" &&
+          current.status !== "completed" &&
+          current.status !== "failed")
       )
         return { items: [], requeueAfterStop };
       const { runs, attempts, nodes, messages } = yield* projectionStore.getThreadRecords(
@@ -910,7 +913,7 @@ export const layer: Layer.Layer<
         };
         joined.push(item);
         const cancelled = {
-          ...Struct.omit(queued, ["steerWhenReadyRunId"]),
+          ...Struct.omit(queued, ["steerWhenReadyRunId", "queueHeld"]),
           ...settled,
           queuePosition: null,
         };
