@@ -3192,17 +3192,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // Queue positions only order messages within their lane. Keep Send now ahead of older
   // notifications until the rewind waiter has reacquired the thread lock.
   const rewindStarts = new Map<ThreadId, { runId: RunId; selected: boolean }>();
-  const stoppingPrompts = new Map<
-    ThreadId,
-    {
-      runId: RunId;
-      settled: boolean;
-      held: boolean | undefined;
-      beforeStart: boolean;
-      confirmation: Deferred.Deferred<void> | undefined;
-      overrideRunId?: RunId;
-    }
-  >();
+  type StoppedPrompt = {
+    runId: RunId;
+    phase: "waiting" | "placing" | "released";
+    held: boolean | undefined;
+    beforeStart: boolean;
+    overrideRunId?: RunId;
+  };
+  // Several explicitly started turns can end before the first provider answers Stop.
+  const stoppingPrompts = new Map<ThreadId, Map<RunId, StoppedPrompt>>();
+  const blockingPrompt = (threadId: ThreadId) =>
+    stoppingPrompts
+      .get(threadId)
+      ?.values()
+      .find((prompt) => prompt.phase !== "released");
 
   /**
    * Only the newest completed run is checked, so every run that can end with nothing to show (a
@@ -3259,18 +3262,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     ) {
       // Send now names a specific message. Automatic starts must wait for the missing queue entries.
-      const stopping = stoppingPrompts.get(threadId);
-      if (options?.queuedRunId === undefined && stopping) {
-        // An explicit send already ran to completion. A silent older stream must
-        // not keep the rest of this thread waiting after the user moved on.
-        if (
-          stopping.confirmation &&
-          stopping.overrideRunId &&
-          stopping.overrideRunId === options?.endedRunId
-        )
-          yield* Deferred.succeed(stopping.confirmation, undefined);
-        return;
-      }
+      if (options?.queuedRunId === undefined && blockingPrompt(threadId)) return;
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,
@@ -4640,7 +4632,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         message === undefined ||
         message.runId !== run.id ||
         isActiveRun(run) ||
-        (stopping?.runId === run.id && !stopping.settled) ||
+        stopping?.get(run.id)?.phase === "waiting" ||
         (yield* awaitsCheckpointCapture(run))
       ) {
         continue;
@@ -4776,14 +4768,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     confirmation: Deferred.Deferred<void> | undefined,
     held: boolean | undefined,
   ) {
-    const stopping = {
+    const stopping: StoppedPrompt = {
       runId,
-      settled: false,
+      phase: "waiting",
       held,
       beforeStart: interruptId === undefined,
-      confirmation,
     };
-    stoppingPrompts.set(threadId, stopping);
+    const prompts = stoppingPrompts.get(threadId) ?? new Map<RunId, StoppedPrompt>();
+    prompts.set(runId, stopping);
+    stoppingPrompts.set(threadId, prompts);
     // A timed-out interrupt says nothing about delivery. The consumer confirms
     // the outcome at the terminal event or when the provider stream closes.
     const interrupted =
@@ -4795,11 +4788,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadDispatch.withLock(
           threadId,
           Effect.gen(function* () {
-            stopping.settled = true;
+            if (prompts.get(runId) !== stopping) return;
+            stopping.phase = "placing";
             yield* requeueUnreadSteers(threadId, [runId]).pipe(
               Effect.ensuring(
                 Effect.sync(() => {
-                  if (stoppingPrompts.get(threadId) === stopping) stoppingPrompts.delete(threadId);
+                  prompts.delete(runId);
+                  if (prompts.size === 0) stoppingPrompts.delete(threadId);
                 }),
               ),
             );
@@ -9130,7 +9125,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     yield* ensureWithinTurnInputLimit(command, command.text);
-    const stopping = stoppingPrompts.get(command.threadId);
+    const stopping = blockingPrompt(command.threadId);
     const keepRunIds = [
       stopping?.runId,
       command.manualContinuationOfRunId,
@@ -9203,7 +9198,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       const message = projection.messages.find((candidate) => candidate.id === command.messageId);
       const request = yield* runInterruptRequest(command, events, command.steerFollowUpOfRunId);
-      const held = stopping?.runId === command.steerFollowUpOfRunId ? stopping.held : undefined;
+      const held = stoppingPrompts.get(command.threadId)?.get(command.steerFollowUpOfRunId)?.held;
       resumeUnread =
         held !== true &&
         request?.resumeUnread === true &&
@@ -20934,8 +20929,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     // The provider can still be deciding which messages to return when the user changes the queue.
-    const stopping = stoppingPrompts.get(commandThreadId(command));
-    if (stopping) {
+    for (const stopping of stoppingPrompts.get(commandThreadId(command))?.values() ?? []) {
       if (command.type === "queue.hold" || command.type === "thread.stop") stopping.held = true;
       if (command.type === "queue.resume" || command.type === "queued-run.start")
         stopping.held = false;
@@ -21494,7 +21488,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : Effect.void
             ).pipe(
               Effect.andThen(
-                requeueUnreadSteers(threadId, [run.id]).pipe(
+                Effect.suspend(() => {
+                  const runIds = [run.id];
+                  // Finishing a manual send releases automatic starts, but only the
+                  // old stream can settle its prompt. Late drops still follow Pause.
+                  for (const prompt of stoppingPrompts.get(threadId)?.values() ?? []) {
+                    if (prompt.phase !== "waiting" || prompt.overrideRunId !== run.id) continue;
+                    prompt.phase = "released";
+                    runIds.push(prompt.runId);
+                  }
+                  return requeueUnreadSteers(threadId, runIds);
+                }).pipe(
                   Effect.catchCause((cause) =>
                     Effect.logWarning("Failed to read unread steers", { threadId, cause }),
                   ),

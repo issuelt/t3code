@@ -289,6 +289,56 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
+  it.effect.each(["pause", "stop", "send now"] as const)(
+    "an earlier drop still respects the hold after a replacement turn ends (%s)",
+    (action) => {
+      const thread = Thread.ref("held-after-recovery");
+      const selected = action === "send now";
+      const interrupt = [
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+      ];
+      return Story.make({
+        name: "held-after-recovery",
+        providers: { codex: { scriptOpenSession: true } },
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "detail")),
+        Story.succeed(Provider.openSession),
+        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\ndetail" }),
+        ...(selected ? [Story.when(Thread.queue(thread, "next", { explicitQueue: true }))] : []),
+        Story.when(Thread.queue(thread, "later", { explicitQueue: true })),
+        Story.succeed(Provider.startTurn),
+        Story.when(Thread.stop(thread)),
+        Story.when(selected ? Thread.startQueued(thread) : Thread.send(thread, "next")),
+        Story.turnStarts(thread, /next$/),
+        ...(action === "stop"
+          ? [
+              Story.when(Thread.stop(thread)),
+              ...interrupt,
+              Story.emit(Provider.turnInterrupted(thread)),
+            ]
+          : [Story.when(Thread.holdQueue(thread)), Story.emit(Provider.turnCompleted(thread))]),
+        Story.emit(Provider.fromPreviousTurn(Provider.turnRunning(thread))),
+        interrupt,
+        Story.emit(
+          Provider.fromPreviousTurn(Provider.turnInterrupted(thread, { promptDropped: true })),
+        ),
+        Story.resumeQueuedRuns(),
+        Story.projection(thread, ({ runs }) => {
+          assert.equal(runs.filter((run) => run.status === "queued" && run.queueHeld).length, 2);
+        }),
+        Story.when(Thread.resumeQueue(thread)),
+        Story.turnStarts(thread, /detail$/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.turnStarts(thread, /later$/),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
+
   it.effect.each([true, false])(
     "Stop before the start reply keeps only unsent messages queued (offered: %s)",
     (offered) => {
