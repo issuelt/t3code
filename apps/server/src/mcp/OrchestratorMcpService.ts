@@ -1970,13 +1970,16 @@ export const readThreadPage = Effect.fn("OrchestratorMcp.readThreadPage")(functi
           .toSorted((left, right) => right.ordinal - left.ordinal)
           .slice(0, effectiveRunLimit)
           .map((run) => threadRun(target, run));
+  // Cutting a newest-first page can add an earlier cursor. Its last position bounds both cursors.
+  const lastPosition = timeline.items.at(-1)?.position ?? 0;
+  const mayHaveEarlier = timeline.hasEarlier || (newestFirst && timeline.items.length > 1);
   const { items, start } = timelineItemsWithinBudget(
     {
       thread,
       recentRuns,
-      nextPosition: null,
+      nextPosition: visible.items.length > 0 ? lastPosition : null,
       hasMore: timeline.hasMore,
-      ...(timeline.hasEarlier ? { earlierPosition: 0 } : {}),
+      ...(mayHaveEarlier ? { earlierPosition: lastPosition } : {}),
       note: THREAD_READ_TRUNCATED_NOTE,
     },
     timeline.items.map((row) => ({
