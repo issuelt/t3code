@@ -43,6 +43,8 @@ jobs:
   version:
     if: inputs.stage == 'version'
     runs-on: ubuntu-24.04
+    # It can download a reused Linux build, so a stalled transfer must not hold the run.
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
