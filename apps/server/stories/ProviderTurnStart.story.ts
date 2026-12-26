@@ -273,10 +273,20 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
-  it.effect.each([true, false])(
-    "Restart carries joined messages only when the first prompt was dropped (%s)",
-    (dropped) => {
+  it.effect.each([
+    { dropped: true, stopped: false },
+    { dropped: false, stopped: false },
+    { dropped: true, stopped: true },
+    { dropped: false, stopped: true },
+  ])(
+    "Restart delivers joined messages once (original dropped: $dropped, restart stopped: $stopped)",
+    ({ dropped, stopped }) => {
       const thread = Thread.ref("joined-restart");
+      const finish = [Story.emit(Provider.turnCompleted(thread)), Story.resumeQueuedRuns()];
+      const interrupt = [
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+      ];
       return Story.make({
         name: "joined-restart",
         providers: {
@@ -291,14 +301,37 @@ describe("Spec: Provider turn startup", () => {
         Story.succeed(Provider.openSession),
         Story.turnStarts(thread, "first\n\nA\n\nB"),
         Story.when(Thread.restart(thread, "replacement")),
-        Story.call(Provider.interruptTurn, { threadId: thread }),
-        Story.succeed(Provider.interruptTurn),
+        interrupt,
+        ...(stopped ? [Story.when(Thread.stop(thread)), ...interrupt] : []),
         Story.emit(Provider.turnInterrupted(thread, dropped ? { promptDropped: true } : {})),
-        Story.turnStarts(thread, dropped ? "A\n\nB\n\nreplacement" : "replacement"),
-        ...(dropped ? [Story.emit(Provider.restartPromptRecorded(thread))] : []),
-        Story.emit(Provider.turnCompleted(thread)),
-        Story.resumeQueuedRuns(),
-        Story.runs(thread, ["completed", "cancelled", "cancelled"]),
+        ...(stopped
+          ? [
+              Story.resumeQueuedRuns(),
+              Story.when(Thread.resumeQueue(thread)),
+              ...(dropped
+                ? [
+                    ...Story.turnStarts(thread, /A$/),
+                    ...finish,
+                    ...Story.turnStarts(thread, /B$/),
+                    ...finish,
+                  ]
+                : []),
+            ]
+          : [
+              ...Story.turnStarts(thread, dropped ? "A\n\nB\n\nreplacement" : "replacement"),
+              ...(dropped ? [Story.emit(Provider.restartPromptRecorded(thread))] : []),
+              ...finish,
+            ]),
+        Story.when(Thread.send(thread, "next")),
+        Story.turnStarts(thread, /next$/),
+        finish,
+        Story.runs(thread, [
+          stopped ? "interrupted" : "completed",
+          "cancelled",
+          "cancelled",
+          ...(stopped && dropped ? (["completed", "completed"] as const) : []),
+          "completed",
+        ]),
       );
     },
   );

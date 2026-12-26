@@ -892,6 +892,12 @@ export const layer: Layer.Layer<
     const readMediaSizes = (markdown: string, workspaceRoot: string) =>
       readWithinDeadline(readMessageMediaSizes(markdown, workspaceRoot));
 
+    const restartAttemptId = (attempt: OrchestrationV2RunAttempt) =>
+      idAllocator.derive.runAttempt({
+        runId: attempt.runId,
+        attemptOrdinal: attempt.attemptOrdinal + 1,
+      });
+
     const unreadSteerEvents = Effect.fnUntraced(function* (
       { run, rootNode }: Pick<RunExecutionServiceV2StartRootRunInput, "run" | "rootNode">,
       joined: JoinedSteers,
@@ -970,17 +976,20 @@ export const layer: Layer.Layer<
           input.terminal.promptDropped && input.joinedSteers
             ? yield* unreadSteerEvents(input, input.joinedSteers, completedAt)
             : [];
-        // Stop can settle the run before the provider reports that it dropped the prompt.
+        // Stop may settle the original attempt or its pending restart while the
+        // provider is still deciding whether it kept the original prompt.
         const restoreAfterStop = Effect.fnUntraced(function* () {
           if (!input.joinedSteers || unreadSteers.length === 0) return;
-          const result = yield* eventSink.writeIfRunCurrent({
-            threadId: input.run.threadId,
-            runId: input.run.id,
-            activeAttemptId: input.attempt.id,
-            expectedStatus: "interrupted",
-            events: unreadSteers,
-          });
-          if (result.committed) yield* input.joinedSteers.requeueAfterStop;
+          for (const activeAttemptId of [input.attempt.id, restartAttemptId(input.attempt)]) {
+            const result = yield* eventSink.writeIfRunCurrent({
+              threadId: input.run.threadId,
+              runId: input.run.id,
+              activeAttemptId,
+              expectedStatus: "interrupted",
+              events: unreadSteers,
+            });
+            if (result.committed) return yield* input.joinedSteers.requeueAfterStop;
+          }
         });
         const shouldFinalizeRun =
           input.shouldFinalizeRun === undefined ? true : yield* input.shouldFinalizeRun();
@@ -2469,10 +2478,7 @@ export const layer: Layer.Layer<
             const restored = yield* eventSink.writeIfRunCurrent({
               threadId: input.run.threadId,
               runId: input.run.id,
-              activeAttemptId: idAllocator.derive.runAttempt({
-                runId: input.run.id,
-                attemptOrdinal: input.attempt.attemptOrdinal + 1,
-              }),
+              activeAttemptId: restartAttemptId(input.attempt),
               expectedStatus: "starting",
               events: yield* unreadSteerEvents(input, joinedSteers, yield* DateTime.now),
             });
