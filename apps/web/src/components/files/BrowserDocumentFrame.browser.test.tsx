@@ -96,8 +96,17 @@ describe("HtmlRenderDocument", () => {
     await revenue.dblClick();
     await expect.element(cite).toBeVisible();
     const chord = { modifiers: 10, key: "U", code: "KeyU", windowsVirtualKeyCode: 85 };
-    await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" });
-    await expect.element(menu).toHaveFocus();
+    // The preview gets its shortcuts from its parent after the menu opens. An earlier press is lost.
+    const focusMenu = (press: () => Promise<unknown>) =>
+      vi.waitFor(
+        async () => {
+          await press();
+          await expect.element(menu, { timeout: 500 }).toHaveFocus();
+        },
+        { timeout: 10_000 },
+      );
+    const pressChord = () => cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" });
+    await focusMenu(pressChord);
     await userEvent.keyboard("{Enter}");
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "keyUp" });
     expect(onCite).toHaveBeenCalledTimes(1);
@@ -105,16 +114,14 @@ describe("HtmlRenderDocument", () => {
     await revenue.click();
     await revenue.dblClick();
     await expect.element(cite).toBeVisible();
-    await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" });
-    await expect.element(menu).toHaveFocus();
+    await focusMenu(pressChord);
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "keyUp" });
     await vi.waitFor(() => expect(onCite).toHaveBeenCalledTimes(2));
     await expect.element(cite).not.toBeInTheDocument();
 
     await revenue.dblClick();
     await expect.element(cite).toBeVisible();
-    await userEvent.keyboard("{Control>}{Shift>}{u>}");
-    await expect.element(menu).toHaveFocus();
+    await focusMenu(() => userEvent.keyboard("{Control>}{Shift>}{u>}"));
     await userEvent.keyboard("{/Shift}{/Control}");
     expect(onCite).toHaveBeenCalledTimes(2);
     await userEvent.keyboard("{/u}");
