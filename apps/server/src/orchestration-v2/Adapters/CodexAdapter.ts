@@ -67,6 +67,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2PlanArtifact,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderRetry,
@@ -3047,6 +3048,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         >();
         // Codex answers thread/archive for an archived thread with "no rollout found".
         const archivedThreads = new Set<string>();
+        const unloadingThreads = new Set<string>();
         const recordLoad = (
           id: string,
           names: CodexMcpServerNames,
@@ -3695,6 +3697,80 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             return context === undefined ? undefined : ({ context, settled: false } as const);
           });
 
+        // Codex exposes the terminal as session_id to exec_command, but T3 joins the
+        // roster with the command card by native item id. Only an explicit wait holds settlement.
+        const updateCommandWaits = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          thread: OrchestrationV2ProviderThread,
+          pendingBackgroundTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+        ) {
+          const updated = { ...thread, pendingBackgroundTasks, updatedAt: yield* DateTime.now };
+          rootProviderThreads.set(nativeThreadId, updated);
+          yield* emitProviderEvent({
+            type: "provider_thread.updated",
+            driver: CODEX_PROVIDER,
+            providerThread: updated,
+          });
+        });
+
+        const finishCommandWait = Effect.fnUntraced(function* (
+          context: ActiveCodexTurnContext,
+          itemId: string,
+        ) {
+          const nativeId = context.providerThread.nativeThreadRef?.nativeId;
+          if (nativeId == null || context.subagent !== null) return;
+          const thread = rootProviderThreads.get(nativeId);
+          const tasks = thread?.pendingBackgroundTasks;
+          if (thread === undefined || !tasks?.some((task) => task.taskId === itemId)) return;
+          yield* updateCommandWaits(
+            nativeId,
+            thread,
+            tasks.filter((task) => task.taskId !== itemId),
+          );
+        });
+
+        const awaitBackgroundTasks: NonNullable<
+          ProviderAdapter.ProviderAdapterSessionRuntime["awaitBackgroundTasks"]
+        > = Effect.fn("CodexAdapter.awaitBackgroundTasks")(function* ({
+          providerThread,
+          taskIds,
+          awaited,
+          needsUserAction,
+        }) {
+          const nativeId = providerThread.nativeThreadRef?.nativeId;
+          if (nativeId == null || continuationRequests === undefined) return { matched: [] };
+          const thread = rootProviderThreads.get(nativeId);
+          if (thread?.id !== providerThread.id) return { matched: [] };
+          const matched = new Set<string>();
+          const tasks = new Map(
+            (thread.pendingBackgroundTasks ?? []).map((task) => [task.taskId, task]),
+          );
+          const active = yield* Ref.get(activeTurns);
+          const settled = yield* Ref.get(settledTurns);
+          for (const [turnId, items] of yield* Ref.get(runningCommandItemsByTurn)) {
+            const context = active.get(turnId) ?? settled.get(turnId);
+            if (context?.providerThread.id !== thread.id || context.subagent !== null) continue;
+            for (const item of items.values()) {
+              if (item.processId === undefined || !taskIds.includes(item.processId)) continue;
+              matched.add(item.processId);
+              if (!awaited) {
+                tasks.delete(item.id);
+                continue;
+              }
+              tasks.set(item.id, {
+                kind: "command",
+                taskId: item.id,
+                runId: context.input.runId,
+                description: `Codex terminal ${item.processId}`,
+                awaited: true,
+                ...(needsUserAction ? { needsUserAction: true } : {}),
+              });
+            }
+          }
+          if (matched.size > 0) yield* updateCommandWaits(nativeId, thread, [...tasks.values()]);
+          return { matched: [...matched] };
+        }, turnTerminalizationPermit.withPermits(1));
+
         const trackRunningCommandItem = (nativeTurnId: string, item: TrackedRunningCommandItem) =>
           Ref.update(runningCommandItemsByTurn, (current) => {
             const updated = new Map(current);
@@ -3942,6 +4018,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               driver: CODEX_PROVIDER,
               turnItem,
             });
+            yield* finishCommandWait(context, tracked.id);
           }
         });
 
@@ -6926,8 +7003,58 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           });
         });
 
-        // Unloading an idle thread kills its terminals without completing
-        // their command items, while the shared provider session stays alive.
+        const reportUnloadedCommands = (
+          context: ActiveCodexTurnContext,
+          commands: ReadonlyArray<Pick<TrackedRunningCommandItem, "id" | "command">>,
+        ) =>
+          emitProviderEvent({
+            type: "background_work.lost",
+            driver: CODEX_PROVIDER,
+            threadId: context.projectionThreadId,
+            providerThreadId: context.providerThread.id,
+            unloaded: true,
+            tasks: commands.map((command) => ({
+              kind: "command" as const,
+              taskId: command.id,
+              description: command.command,
+              runId: context.input.runId,
+            })),
+          });
+
+        // Archive can skip thread/closed. Closing a thread or terminating a terminal can
+        // also skip item/completed while the shared app-server stays alive.
+        const endClosedThreadCommands = Effect.fn("CodexAdapter.endClosedThreadCommands")(
+          function* (nativeThreadId: string, stopped?: ReadonlySet<string>) {
+            const completedAt = yield* DateTime.now;
+            for (const context of (yield* Ref.get(settledTurns)).values()) {
+              if (context.providerThread.nativeThreadRef?.nativeId !== nativeThreadId) continue;
+              const tracked = (yield* Ref.get(runningCommandItemsByTurn)).get(context.nativeTurnId);
+              const commands = Array.from(tracked?.values() ?? []).filter(
+                (command) => stopped === undefined || stopped.has(command.id),
+              );
+              if (commands.length > 0) {
+                const ids = new Set(commands.map((command) => command.id));
+                context.closedCommandItemIds = new Set([
+                  ...(context.closedCommandItemIds ?? []),
+                  ...ids,
+                ]);
+                if (context.subagent === null) yield* reportUnloadedCommands(context, commands);
+                yield* terminalizeRunningCommandItems(
+                  context,
+                  context.nativeTurnId,
+                  "interrupted",
+                  completedAt,
+                  ids,
+                );
+                for (const id of ids) yield* clearRunningCommandItem(context.nativeTurnId, id);
+              }
+              yield* releaseSettledTurnIfIdle(context.nativeTurnId);
+            }
+          },
+          Effect.orDie,
+          turnTerminalizationPermit.withPermits(1),
+        );
+
         yield* client.handleServerNotification("thread/closed", (payload) =>
           Effect.gen(function* () {
             const closing = threadClosings.get(payload.threadId);
@@ -6937,35 +7064,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             if (closedThread !== undefined) threadCwds.delete(closedThread.id);
             yield* endOrphanTurn(payload.threadId);
             if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
-          }).pipe(
-            Effect.andThen(
-              Effect.gen(function* () {
-                const completedAt = yield* DateTime.now;
-                for (const context of (yield* Ref.get(settledTurns)).values()) {
-                  if (context.providerThread.nativeThreadRef?.nativeId !== payload.threadId)
-                    continue;
-                  const commands = (yield* Ref.get(runningCommandItemsByTurn)).get(
-                    context.nativeTurnId,
-                  );
-                  if (commands !== undefined) {
-                    context.closedCommandItemIds = new Set(commands.keys());
-                  }
-                  yield* terminalizeRunningCommandItems(
-                    context,
-                    context.nativeTurnId,
-                    "interrupted",
-                    completedAt,
-                  );
-                  yield* Ref.update(runningCommandItemsByTurn, (current) => {
-                    const updated = new Map(current);
-                    updated.delete(context.nativeTurnId);
-                    return updated;
-                  });
-                  yield* releaseSettledTurnIfIdle(context.nativeTurnId);
-                }
-              }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1)),
-            ),
-          ),
+            yield* endClosedThreadCommands(payload.threadId);
+          }),
         );
 
         yield* client.handleServerNotification("item/autoApprovalReview/completed", (payload) =>
@@ -7284,7 +7384,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       return [false, updated] as const;
                     },
                   );
-                  if (!alreadyOffered) {
+                  // Codex can report SIGKILL as failure before acknowledging archive or close.
+                  if (unloadingThreads.has(payload.threadId)) {
+                    if (!alreadyOffered && item.status === "failed") {
+                      yield* reportUnloadedCommands(context, [item]);
+                    }
+                  } else if (!alreadyOffered) {
                     yield* continuationRequests.offer({
                       threadId: context.projectionThreadId,
                       providerThreadId: context.providerThread.id,
@@ -7311,6 +7416,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     });
                   }
                 }
+                yield* finishCommandWait(context, item.id);
                 if (settled && turnDrained) {
                   yield* releaseSettledTurnIfIdle(payload.turnId);
                 }
@@ -9493,6 +9599,38 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           );
         });
 
+        // Unsubscribe alone can leave a terminal running without any more notifications.
+        // Stop only terminals this adapter started, while their native thread is still loaded.
+        const stopUnloadingTerminals = Effect.fn("CodexAdapter.stopUnloadingTerminals")(function* (
+          nativeThreadId: string,
+        ) {
+          const running = yield* Ref.get(runningCommandItemsByTurn);
+          if (running.size === 0) return true;
+          const stopped = new Set<string>();
+          for (const context of (yield* Ref.get(settledTurns)).values()) {
+            if (context.providerThread.nativeThreadRef?.nativeId !== nativeThreadId) continue;
+            for (const item of running.get(context.nativeTurnId)?.values() ?? []) {
+              if (item.processId === undefined) return false;
+              const terminated = yield* terminateBackgroundTerminal(
+                nativeThreadId,
+                item.processId,
+              ).pipe(
+                Effect.as(true),
+                Effect.catch((cause) =>
+                  Effect.logWarning("orchestration-v2.codex-unload-terminal-failed", {
+                    nativeThreadId,
+                    cause,
+                  }).pipe(Effect.as(false)),
+                ),
+              );
+              if (!terminated) return false;
+              stopped.add(item.id);
+            }
+          }
+          if (stopped.size > 0) yield* endClosedThreadCommands(nativeThreadId, stopped);
+          return true;
+        });
+
         /** Completes once the native thread is unloaded; Codex refuses a resume until then. */
         const unsubscribeNativeThread = Effect.fn("CodexAdapter.unsubscribeNativeThread")(
           function* (nativeThreadId: string) {
@@ -9509,6 +9647,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               }
               loadedConfig.delete(nativeThreadId);
               yield* Deferred.succeed(closing, undefined);
+              if (status === "notLoaded") yield* endClosedThreadCommands(nativeThreadId);
             }
             return closing;
           },
@@ -10184,6 +10323,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
           // Exec sessions, background terminals and subagents all live in the app-server process.
           backgroundTasksEndWithProcess: true,
+          awaitBackgroundTasks,
           // Idle release can beat delayed subagent resumes: Codex reports them completed between turns with no resume-expected signal.
           hasPendingBackgroundWork: Effect.gen(function* () {
             for (const items of (yield* Ref.get(runningCommandItemsByTurn)).values()) {
@@ -10721,12 +10861,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           unloadThread: Effect.fn("CodexAdapter.unloadThread")(
             function* (unloadInput) {
               const nativeThreadId = yield* getNativeThreadId(unloadInput.providerThread);
+              unloadingThreads.add(nativeThreadId);
               sessionApprovals.delete(nativeThreadId);
               // Another writer can take an unloaded thread, so its goal is no longer T3's to pause.
               restartLoads.delete(nativeThreadId);
-              // Archive also unloads, inline and without thread/closed; resumeNativeThread
-              // unarchives it on the next turn.
-              if (unloadInput.archive === true) {
+              // If individual termination is unavailable, archive just this native thread.
+              // Archive unloads inline. resumeNativeThread unarchives it on the next turn.
+              if (
+                unloadInput.archive === true ||
+                !(yield* stopUnloadingTerminals(nativeThreadId))
+              ) {
                 if (
                   !archivedThreads.has(nativeThreadId) &&
                   !loadedConfig.has(nativeThreadId) &&
@@ -10750,6 +10894,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   archivedThreads.add(nativeThreadId);
                 }
                 loadedConfig.delete(nativeThreadId);
+                yield* endClosedThreadCommands(nativeThreadId);
               } else {
                 const closing = yield* unsubscribeNativeThread(nativeThreadId);
                 if (unloadInput.awaitClosed === true) yield* Deferred.await(closing);
@@ -10785,6 +10930,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             },
             (effect, unloadInput) =>
               effect.pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    const nativeId = unloadInput.providerThread.nativeThreadRef?.nativeId;
+                    if (nativeId != null) unloadingThreads.delete(nativeId);
+                  }),
+                ),
                 Effect.mapError((cause) =>
                   cause._tag === "ProviderAdapterProtocolError"
                     ? cause

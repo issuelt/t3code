@@ -2555,7 +2555,14 @@ it.effect(
         assert.equal(resolved?.thread.threadId, threadId);
         assert.deepEqual(
           resolved?.capabilities,
-          new Set(["preview", "orchestration", "worktree", "pull-requests", "issues"]),
+          new Set([
+            "preview",
+            "orchestration",
+            "worktree",
+            "pull-requests",
+            "issues",
+            "background-wait",
+          ]),
         );
 
         assert.isFalse(yield* captured!.hasPendingWake!);
@@ -2661,7 +2668,7 @@ it.effect(
         const resolved = yield* registry.resolve(token!);
         assert.deepEqual(
           resolved?.capabilities,
-          new Set(["orchestration", "worktree", "pull-requests", "issues"]),
+          new Set(["orchestration", "worktree", "pull-requests", "issues", "background-wait"]),
         );
 
         yield* manager.close(providerSessionId);
@@ -3224,9 +3231,9 @@ it.effect("ProviderSessionManagerV2 withholds device tools while device support 
 );
 
 // regression: #49432 the four-hour idle pin cap killed background work that dies with its process
-it.effect(
-  "ProviderSessionManagerV2 defers idle release while an attached thread has a listening agent server, and releases on stop or detach",
-  () =>
+it.effect.each([false, true])(
+  "ProviderSessionManagerV2 pins listening servers until stop or detach (process-bound: %s)",
+  (processBound) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const listeningThreads = yield* Ref.make<ReadonlySet<ThreadId>>(new Set());
@@ -3287,11 +3294,44 @@ it.effect(
 
         // Explicit detach (settle/archive) still releases immediately even while a server listens.
         yield* Ref.set(listeningThreads, new Set([threadId]));
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: providerThread,
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId,
+              occurredAt: now,
+              payload: makeRun(threadId, runId, now, { providerThreadId: providerThread.id }),
+            },
+          ],
+        });
         yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
         assert.isTrue(yield* manager.isLive(providerSessionId));
         yield* manager.detach({ providerSessionId, threadId, detail: "Thread settled." });
         assert.isFalse(yield* manager.isLive(providerSessionId));
         assert.equal((yield* Ref.get(state)).closeCount, 2);
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const run = yield* store.getRun(threadId, runId);
+        if (processBound) {
+          assert.match(run?.restartCancelledBackgroundWork?.[0]?.label ?? "", /listening server/);
+        } else {
+          assert.isUndefined(run?.restartCancelledBackgroundWork);
+        }
       }).pipe(
         Effect.provide(
           layerTest({
@@ -3299,7 +3339,7 @@ it.effect(
             capabilities: ExclusiveCapabilities,
             idleTimeoutMs: 60_000,
             maxIdlePinMs: 2 * 60_000,
-            backgroundTasksEndWithProcess: false,
+            backgroundTasksEndWithProcess: processBound,
             eventStreamsEnded,
             portDiscoveryLayer,
           }),

@@ -79,6 +79,7 @@ export const CodexProviderCapabilities = {
     emitsToolCompleted: true,
     emitsToolOutput: true,
     supportsMcpTools: true,
+    supportsBackgroundWait: true,
     supportsDynamicToolCallbacks: true,
   },
   approvals: {

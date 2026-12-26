@@ -914,6 +914,24 @@ export const OrchestrationV2RestartCancelledBackgroundWork = Schema.Struct({
   kind: Schema.Literals(["subagent", "shell", "monitor", "task"]),
   label: TrimmedNonEmptyString,
   id: Schema.optional(TrimmedNonEmptyString),
+  /** A stopped shell or monitor to report on the next turn without waking the thread. */
+  sessionEnd: Schema.optionalKey(
+    Schema.Struct({
+      at: IsoDateTime,
+      reason: Schema.Literals([
+        "idle",
+        "settled",
+        "archived",
+        "delegate_finished",
+        "stopped",
+        "closed",
+        "unloaded",
+        "provider_exit",
+        "server_shutdown",
+        "server_restart",
+      ]),
+    }),
+  ),
   /** The agent was waiting on this work, so its restart note wakes the agent even for a shell. */
   awaited: Schema.optional(Schema.Literal(true)),
   /** The run that started this work, which can be earlier than the run this note is recorded on. */

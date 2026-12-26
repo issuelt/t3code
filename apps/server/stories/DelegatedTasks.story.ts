@@ -759,6 +759,108 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     },
   );
 
+  it.effect(
+    "a finished delegate reports the command its session ended without waking again",
+    () => {
+      const finished = Story.make({
+        name: "delegate-command-loss",
+        providers: {
+          codex: {
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+            backgroundTasksEndWithProcess: true,
+          },
+        },
+      });
+      const parent = Thread.ref("command-parent");
+      const child = Thread.ref("command-child");
+      return finished(
+        Story.runningTurn(parent, "delegate"),
+        Story.when(
+          Thread.delegate(parent, "start a server", { as: child, completionWake: "always" }),
+        ),
+        Story.turnStarts(child),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.emit(Provider.commandItem(child, { id: "cmd:web", command: "npm run dev" })),
+        Story.emit(Provider.assistantMessage(child, "READY")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(parent, /READY/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.projection(child, (p) => {
+          assert.isEmpty(p.providerSessions);
+          assert.equal(
+            p.runs[0]?.restartCancelledBackgroundWork?.[0]?.sessionEnd?.reason,
+            "delegate_finished",
+          );
+        }),
+        Story.when(Thread.send(child, "follow up")),
+        Story.turnStarts(child, /npm run dev.*delegated task finished/),
+        Story.emit(Provider.assistantMessage(child, "DONE")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(parent, /DONE/),
+        Story.emit(Provider.turnCompleted(parent)),
+      );
+    },
+  );
+
+  it.effect.each(["stop", "delete"] as const)(
+    "keeps a delegate's wait through a message and idle expiry, then releases it on %s",
+    (end) => {
+      const waiting = Story.make({
+        name: `delegate-wait-${end}`,
+        providers: {
+          codex: {
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+            backgroundTasksEndWithProcess: true,
+            hasPendingBackgroundWork: Effect.succeed(true),
+          },
+        },
+      });
+      const parent = Thread.ref(`wait-parent-${end}`);
+      const child = Thread.ref(`wait-child-${end}`);
+      return waiting(
+        Story.runningTurn(parent, "delegate a build"),
+        Story.when(Thread.delegate(parent, "build", { as: child, completionWake: "always" })),
+        Story.turnStarts(child),
+        Story.emit(
+          Provider.backgroundTasks(child, [{ kind: "command", taskId: "build", awaited: true }]),
+        ),
+        Story.when(
+          Thread.steer(parent, "building", { senderThreadId: child, deliveryIntent: "steer" }),
+        ),
+        Story.call(Provider.steerTurn, { threadId: parent }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.steerUpdated(parent, { status: "completed" })),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.advance("3 minutes"),
+        Story.projection(child, (p) => {
+          assert.lengthOf(p.providerSessions, 1);
+          assert.isTrue(p.providerThreads[0]?.pendingBackgroundTasks?.[0]?.awaited);
+        }),
+        Story.projection(parent, (p) => assert.isNull(p.subagents[0]?.result)),
+        ...(end === "stop"
+          ? [
+              Story.when(Thread.interrupt(parent, { holdQueue: true })),
+              Story.turnInterrupts(parent),
+              Story.call(Provider.interruptTurn, { threadId: child }),
+              Story.succeed(Provider.interruptTurn),
+            ]
+          : [
+              Story.when(Thread.delete(child)),
+              Story.call(Provider.steerTurn, { threadId: parent }),
+              Story.succeed(Provider.steerTurn),
+              Story.emit(Provider.steerUpdated(parent, { status: "completed" })),
+              Story.emit(Provider.turnCompleted(parent)),
+            ]),
+        Story.projection(child, (p) => {
+          if (end === "delete") assert.isEmpty(p.providerSessions);
+          assert.isEmpty(p.providerThreads[0]?.pendingBackgroundTasks ?? []);
+        }),
+        Story.reconcile("startup"),
+        Story.runs(child, end === "stop" ? ["completed"] : []),
+      );
+    },
+  );
+
   it.effect("keeps a finished delegate's session until its detached command ends", () => {
     let commandRunning = true;
     const detachedCommandStory = Story.make({

@@ -48,6 +48,7 @@ import {
   cancelledTurnItemWork,
   mergeRestartCancelledBackgroundWork,
   latestStartedRun,
+  stoppedBackgroundWork,
   neverStarted,
 } from "./RestartBackgroundNote.ts";
 
@@ -1172,7 +1173,13 @@ export const make = Effect.gen(function* () {
             runId: noteRun.id,
             restartCancelledBackgroundWork: mergeRestartCancelledBackgroundWork(
               noteRun.restartCancelledBackgroundWork ?? [],
-              work,
+              work.map((entry) =>
+                stoppedBackgroundWork(
+                  entry,
+                  trigger === "startup" ? "server_restart" : "server_shutdown",
+                  now,
+                ),
+              ),
             ),
           },
         });

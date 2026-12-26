@@ -33,6 +33,58 @@ describe("Spec: Thread Lifecycle (Settle and Archive)", () => {
     );
   });
 
+  it.effect.each(["settle", "idle", "restart", "exit"] as const)(
+    "reports a command lost at %s once, even after restart, without waking the thread",
+    (end) => {
+      const story = Story.make({
+        name: `lifecycle-command-${end}`,
+        providers: {
+          claudeAgent: {
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+            backgroundTasksEndWithProcess: true,
+          },
+        },
+      });
+      const thread = Thread.ref(`lost-command-${end}`);
+      return story(
+        Story.runningTurn(thread, "start a server"),
+        Story.emit(
+          Provider.backgroundTasks(thread, [
+            { kind: "command", taskId: "web-1", description: "test\nserver" },
+          ]),
+        ),
+        Story.emit(Provider.turnCompleted(thread)),
+        end === "idle"
+          ? Story.advance("2 minutes")
+          : end === "settle"
+            ? Story.when(Thread.settle(thread))
+            : end === "exit"
+              ? Story.emit(Provider.streamEnded(thread))
+              : Story.reconcile("startup"),
+        Story.projection(thread, (p) => {
+          assert.isEmpty(p.providerThreads[0]?.pendingBackgroundTasks ?? []);
+          assert.equal(p.runs[0]?.restartCancelledBackgroundWork?.[0]?.id, "web-1");
+        }),
+        Story.reconcile("startup"),
+        Story.runs(thread, ["completed"]),
+        Story.when(Thread.send(thread, "continue")),
+        Story.turnStarts(
+          thread,
+          {
+            idle: /00:02:00.*test server.*web-1.*idle/,
+            settle: /00:00:00.*test server.*web-1.*settled/,
+            exit: /00:00:00.*test server.*web-1.*process exited/,
+            restart: /00:00:00.*test server.*web-1.*server restart/,
+          }[end],
+        ),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "again")),
+        Story.turnStarts(thread, "again"),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
+
   it.effect.each([
     { name: "a native subagent", work: "subagent" as const, settles: false },
     { name: "an awaited background command", work: "awaited-command" as const, settles: false },

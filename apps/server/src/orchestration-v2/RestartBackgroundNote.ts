@@ -151,15 +151,58 @@ const MAX_NOTE_ENTRIES = 10;
 /** Why background work stopped: a T3 server restart, or the provider process exiting under a live server. */
 export type BackgroundWorkLossCause = "server_restart" | "provider_exit";
 
+const sessionEndReasons = {
+  idle: "the provider session went idle",
+  settled: "the thread settled",
+  archived: "the thread was archived",
+  delegate_finished: "the delegated task finished",
+  stopped: "the delegated task was stopped",
+  closed: "the provider session closed",
+  unloaded: "the provider unloaded the thread",
+  provider_exit: "the agent runtime process exited",
+  server_shutdown: "the T3 server shut down",
+  server_restart: "the T3 server restarted",
+} satisfies Record<NonNullable<Work["sessionEnd"]>["reason"], string>;
+
+export function stoppedBackgroundWork(
+  work: Work,
+  reason: NonNullable<Work["sessionEnd"]>["reason"],
+  at: DateTime.Utc,
+): Work {
+  // Retain recovery instructions for work that should wake the agent after a process loss.
+  if (
+    (reason === "server_restart" || reason === "server_shutdown" || reason === "provider_exit") &&
+    isAwaitedWork(work)
+  )
+    return work;
+  const { awaited: _awaited, ...stopped } = work;
+  return { ...stopped, sessionEnd: { at: DateTime.formatIso(at), reason } };
+}
+
 /** Bounds entries and labels to protect the context budget. */
 export function restartCancelledBackgroundWorkNote(
   work: ReadonlyArray<Work>,
   cause: BackgroundWorkLossCause = "server_restart",
 ): string {
-  const omitted = work.length - MAX_NOTE_ENTRIES;
+  const shown = work.slice(0, MAX_NOTE_ENTRIES);
+  const stopped = shown.flatMap(({ sessionEnd, label }) => {
+    if (sessionEnd === undefined) return [];
+    // Startup can establish when we noticed the loss, not the instant the process died.
+    if (sessionEnd.reason === "server_restart") {
+      return [`At ${sessionEnd.at} T3 found ${label} had stopped during the server restart.`];
+    }
+    return [`At ${sessionEnd.at} ${label} ended when ${sessionEndReasons[sessionEnd.reason]}.`];
+  });
+  const cancelled = shown.filter((entry) => entry.sessionEnd === undefined);
+  const omitted = work.length - shown.length;
   return [
-    `Note: ${cause === "provider_exit" ? "the agent runtime process exited" : "the T3 server restarted"}, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:`,
-    ...work.slice(0, MAX_NOTE_ENTRIES).map((entry) => `- ${entry.kind}: ${entry.label}`),
+    ...stopped,
+    ...(cancelled.length === 0
+      ? []
+      : [
+          `Note: ${cause === "provider_exit" ? "the agent runtime process exited" : "the T3 server restarted"}, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:`,
+          ...cancelled.map((entry) => `- ${entry.kind}: ${entry.label}`),
+        ]),
     ...(omitted > 0 ? [`- and ${omitted} more`] : []),
   ].join("\n");
 }
