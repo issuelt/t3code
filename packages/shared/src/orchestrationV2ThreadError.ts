@@ -13,22 +13,24 @@ type FailureScanTurnItem =
   | ErrorTurnItem
   | { readonly type: Exclude<OrchestrationV2TurnItem["type"], "error"> };
 
-const pressureCodes = new Set([
-  "serverOverloaded",
-  "429",
-  "api_error_529",
-  "overloaded",
-  "rate_limit",
-  "provider.rate-limit",
-]);
+const limitCodes = new Set(["429", "api_error_429", "rate_limit", "provider.rate-limit"]);
 
 export function isProviderLimitFailure(failure: OrchestrationV2ProviderFailure): boolean {
   return (
     failure.class === "usage_limit" ||
-    pressureCodes.has(failure.code ?? "") ||
-    /\b(?:HTTP(?: status)?[: ]+429|429 Too Many Requests|rate limit exceeded)\b/i.test(
+    limitCodes.has(failure.code ?? "") ||
+    /\b(?:HTTP(?: status)?[: ]+429|too many requests|rate limit (?:exceeded|reached))\b/i.test(
       failure.message,
     )
+  );
+}
+
+export function isProviderRefusal(failure: OrchestrationV2ProviderFailure): boolean {
+  return (
+    isProviderLimitFailure(failure) ||
+    failure.code === "serverOverloaded" ||
+    failure.code === "api_error_529" ||
+    failure.code === "overloaded"
   );
 }
 
@@ -42,6 +44,7 @@ export function providerLimitForRetry(item: ErrorTurnItem): OrchestrationV2Provi
   const delay = item.retry.retryDelayMs;
   return {
     since: DateTime.formatIso(item.startedAt ?? item.updatedAt),
+    ...(item.retry.attempt > 1 ? { repeated: true as const } : {}),
     ...(delay == null
       ? {}
       : { retryAt: DateTime.formatIso(DateTime.add(item.updatedAt, { milliseconds: delay })) }),

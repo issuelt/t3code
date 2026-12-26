@@ -13,8 +13,13 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { VcsProcessExitError } from "@t3tools/contracts/vcs";
+import {
+  makeProviderFailure,
+  makeProviderRetryTurnItem,
+} from "@t3tools/provider-core/server/failure";
+import { providerLimitForRetry } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -124,6 +129,33 @@ function makeExecutorLayer(input: {
     Layer.provide(Layer.merge(baseRuntime, overrides)),
   );
 }
+
+it.each([
+  { code: "api_error_529", message: "Claude API server error (529).", limited: false },
+  { code: "serverOverloaded", message: "Server overloaded", limited: false },
+  { code: undefined, message: "Too Many Requests", limited: true },
+  { code: undefined, message: "429 Rate limit reached for this model", limited: true },
+])(
+  "distinguishes rate limits from overload during a retry ($message)",
+  ({ code, message, limited }) => {
+    const now = DateTime.makeUnsafe(0);
+    const item = makeProviderRetryTurnItem({
+      driver: ProviderDriverKind.make("test"),
+      threadId,
+      providerThreadId,
+      providerTurnId: ProviderTurnId.make("turn"),
+      runId,
+      nodeId: null,
+      itemOrdinal: 1,
+      startedAt: now,
+      updatedAt: now,
+      status: "running",
+      failure: makeProviderFailure({ class: "provider_error", code, message, retryable: true }),
+      retry: { attempt: 1, maxAttempts: null, retryDelayMs: null },
+    });
+    assert.equal(providerLimitForRetry(item) !== null, limited);
+  },
+);
 
 it.effect(
   "a 429 delays only that provider and retries rotate parents at the configured capacity",

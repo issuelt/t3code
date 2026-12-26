@@ -51,10 +51,7 @@ import {
   taskPrompt,
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
-import {
-  LIMIT_NOTICE_DELAY_MS,
-  makeLimitReporter,
-} from "../orchestration-v2/DelegatedTaskLimits.ts";
+import { makeLimitReporter } from "../orchestration-v2/DelegatedTaskLimits.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -999,8 +996,7 @@ const make = Effect.gen(function* () {
       const noDefect = Effect.sync(() => {
         defects = 0;
       });
-      const notice = { since: "" };
-      return followOnce(parentThreadId, taskId, questions, notice).pipe(
+      return followOnce(parentThreadId, taskId, questions).pipe(
         Effect.tap(noDefect),
         // `false` means it is still running there: follow again straight away.
         Effect.repeat({ while: (done) => !done }),
@@ -1055,7 +1051,6 @@ const make = Effect.gen(function* () {
     parentThreadId: ThreadId,
     taskId: NodeId,
     questions: Set<RuntimeRequestId>,
-    notice: { since: string },
   ) {
     const sequence = yield* threads.getThreadEventSequence(parentThreadId);
     const { thread, task } = yield* readTask(parentThreadId, taskId);
@@ -1137,19 +1132,16 @@ const make = Effect.gen(function* () {
       .pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;
-    const limit = waited.providerLimit;
-    if (
-      limit &&
-      limit.since !== notice.since &&
-      DateTime.toEpochMillis(yield* DateTime.now) - Date.parse(limit.since) >= LIMIT_NOTICE_DELAY_MS
-    ) {
-      notice.since = limit.since;
-      yield* reportLimit(
+    if (waited.providerLimit) {
+      yield* reportLimit.observe(
         parentThreadId,
         task.providerInstanceId,
-        { taskId, limit },
+        taskId,
+        waited.providerLimit,
         remote.environmentId,
       );
+    } else {
+      reportLimit.forget(taskId);
     }
     if (waited.pendingQuestionRequestIds !== undefined) {
       yield* syncQuestions(parentThreadId, taskId, questions, waited.pendingQuestionRequestIds);
@@ -1298,6 +1290,7 @@ const make = Effect.gen(function* () {
         }),
         Effect.ensuring(
           Effect.sync(() => {
+            reportLimit.forget(taskId);
             if (following.get(taskId) === state) following.delete(taskId);
           }),
         ),
@@ -1405,9 +1398,11 @@ const make = Effect.gen(function* () {
         // thread there a stop starts it again. Started before the scan below;
         // a Stop that slips between the two stays owed for the next start.
         yield* Stream.runForEach(threads.streamReactorEvents("lifecycle"), (event) =>
-          event.type === "subagent.updated" && event.payload.remoteChild?.stoppedThere === false
-            ? followOne(event.threadId, event.payload.id).pipe(Effect.forkIn(followers))
-            : Effect.void,
+          event.type === "provider-turn.updated" && event.payload.status === "running"
+            ? reportLimit.resume(event.threadId)
+            : event.type === "subagent.updated" && event.payload.remoteChild?.stoppedThere === false
+              ? followOne(event.threadId, event.payload.id).pipe(Effect.forkIn(followers))
+              : Effect.void,
         ).pipe(
           Effect.ignoreCause({ log: true }),
           Effect.forkIn(followers, { startImmediately: true }),

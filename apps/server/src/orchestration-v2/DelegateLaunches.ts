@@ -10,7 +10,7 @@ import {
   usageReports,
   workspaceUsage,
 } from "@t3tools/provider-core/server/usageLimits";
-import { isProviderLimitFailure } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isProviderRefusal } from "@t3tools/shared/orchestrationV2ThreadError";
 import { exhaustedUsageWindow, windowLimitsModel } from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -65,7 +65,7 @@ function retryAt(item: LimitSignal, rateLimited: boolean, timedRetries?: Map<str
   if (item.status !== "failed") timedRetries?.delete(key);
   if (item.status !== "failed" && !(item.status === "running" && item.retry)) return;
   const { failure } = item;
-  if (!rateLimited && !isProviderLimitFailure(failure)) return;
+  if (!rateLimited && !isProviderRefusal(failure)) return;
   const at = DateTime.toEpochMillis(item.updatedAt);
   const reset = failure.resetAt == null ? 0 : Date.parse(failure.resetAt);
   // A terminal can retain a retry for an unrelated error. Only suppress the

@@ -100,7 +100,7 @@ import {
   codexMcpToolApprovalKey,
   CodexSettings,
 } from "@t3tools/contracts/settings";
-import { isProviderLimitFailure } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isProviderRefusal } from "@t3tools/shared/orchestrationV2ThreadError";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
@@ -3498,7 +3498,18 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const completeProviderRetry = Effect.fnUntraced(function* (
           context: ActiveCodexTurnContext,
           updatedAt: DateTime.Utc,
+          emptyItem = false,
         ) {
+          // An empty stream opener follows an accepted request but cannot prove that a
+          // replacement turn made progress after a late interrupt.
+          if (emptyItem && !context.latestProviderFailure?.refusal) {
+            const retry = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
+            if (
+              !retry ||
+              (codexErrorHttpStatus(retry.errorInfo) !== 429 && !isProviderRefusal(retry.failure))
+            )
+              return;
+          }
           // A native goal follow-up can make progress after its retry row has closed.
           context.modelOutputSinceLateInterrupt ??= true;
           if (context.latestProviderFailure?.refusal) delete context.latestProviderFailure;
@@ -6786,7 +6797,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               };
               if (
                 codexErrorHttpStatus(payload.error.codexErrorInfo) === 429 ||
-                isProviderLimitFailure(context.latestProviderFailure.failure)
+                isProviderRefusal(context.latestProviderFailure.failure)
               ) {
                 const failure = { ...context.latestProviderFailure, refusal: true as const };
                 context.latestProviderFailure = failure;
@@ -7007,7 +7018,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return;
             }
 
-            // Codex opens text streams with an empty item before the first delta.
+            // Hidden reasoning can start without a single visible delta.
             const { item } = payload;
             if (
               item.type === "commandExecution" ||
@@ -7019,11 +7030,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               item.type === "imageView" ||
               item.type === "imageGeneration" ||
               item.type === "sleep" ||
-              ((item.type === "agentMessage" || item.type === "plan") && item.text.length > 0) ||
-              (item.type === "reasoning" &&
-                (item.summary?.some(Boolean) || item.content?.some(Boolean)))
+              item.type === "agentMessage" ||
+              item.type === "plan" ||
+              item.type === "reasoning"
             ) {
-              yield* completeProviderRetry(context, yield* DateTime.now);
+              const empty =
+                item.type === "reasoning"
+                  ? !item.summary?.some(Boolean) && !item.content?.some(Boolean)
+                  : (item.type === "agentMessage" || item.type === "plan") && !item.text;
+              yield* completeProviderRetry(context, yield* DateTime.now, empty);
             }
             if (payload.item.type !== "reasoning") {
               yield* resolveItemPosition(
@@ -7181,10 +7196,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               !settled &&
               (((payload.item.type === "agentMessage" || payload.item.type === "plan") &&
                 payload.item.text.length > 0) ||
-                (payload.item.type === "reasoning" &&
-                  (payload.item.summary?.some(Boolean) || payload.item.content?.some(Boolean))))
+                payload.item.type === "reasoning")
             ) {
-              yield* completeProviderRetry(context, yield* DateTime.now);
+              const item = payload.item;
+              yield* completeProviderRetry(
+                context,
+                yield* DateTime.now,
+                item.type === "reasoning" &&
+                  !item.summary?.some(Boolean) &&
+                  !item.content?.some(Boolean),
+              );
             }
 
             if (payload.item.type === "reasoning") {

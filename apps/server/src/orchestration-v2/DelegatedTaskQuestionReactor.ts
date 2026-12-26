@@ -270,6 +270,8 @@ const make = Effect.gen(function* () {
       Stream.runForEach(engine.streamReactorEvents("withTurnItems"), (event) => {
         if (event.type === "turn-item.updated")
           return event.payload.type === "error" ? watchLimit.observe(event.payload) : Effect.void;
+        if (event.type === "provider-turn.updated" && event.payload.status === "running")
+          return watchLimit.resume(event.threadId);
         if (event.type === "run.updated" && event.payload.status !== "running")
           watchLimit.forget(event.payload.id);
         return parentOf(event).pipe(

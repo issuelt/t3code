@@ -4505,6 +4505,43 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each(["started", "completed"] as const)(
+    "an empty reasoning item clears a 429 before the next visible text (%s)",
+    (phase) =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: `silent-reasoning-${phase}`,
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                yield* controller.emitError({
+                  threadId,
+                  turnId,
+                  willRetry: true,
+                  message: "Reconnecting... 1/5",
+                  codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+                });
+                yield* controller.emitItem({
+                  phase,
+                  threadId,
+                  turnId,
+                  item: { type: "reasoning", id: "reasoning", summary: [], content: [] },
+                });
+              }),
+          },
+        });
+        yield* thread.startTurn("Continue.");
+        yield* TestClock.adjust("11 minutes");
+        assert.deepEqual(
+          harness
+            .eventsOf("turn_item.updated")
+            .flatMap(({ turnItem }) => (turnItem.type === "error" ? [turnItem.status] : [])),
+          ["running", "completed"],
+        );
+        assert.isEmpty(harness.terminals());
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("fails a final 429 when Codex omits turn/completed", () =>
     Effect.gen(function* () {
       const { thread, harness } = yield* openCodexHarness({

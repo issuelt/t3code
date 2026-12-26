@@ -3008,7 +3008,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const isStaleDelegatedWake = Effect.fn("Orchestrator.isStaleDelegatedWake")(function* (
-    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "subagents">,
+    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "subagents" | "runs">,
     messageId: MessageId,
     notification: OrchestrationV2ThreadProjection["messages"][number]["notification"],
   ) {
@@ -3027,6 +3027,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           task.result !== null ||
           task.completionDelivery?.state === "disposed" ||
           task.cancelledRunId !== undefined
+        )
+          continue;
+        // Recheck under the parent lock. Its turn may have ended since the reporter read it.
+        if (
+          !hasLiveRun(projection) &&
+          task.providerInstanceId === projection.thread.providerInstanceId
         )
           continue;
         if (task.remoteChild !== undefined) return false;
@@ -9539,18 +9545,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "queue_after_active" };
       }
     }
-    const limitNotice =
-      command.creationSource === "server" &&
-      command.notification?.source.kind === "delegated_task" &&
-      command.notification.source.providerLimit === true &&
-      command.deliveryIntent === "steer" &&
-      (dispatchMode.type === "steer_active" || dispatchMode.type === "start_immediately");
     if (
       command.notification !== undefined &&
       (command.createdBy !== "agent" ||
         (command.creationSource !== "server" && command.creationSource !== "provider") ||
         (dispatchMode.type !== "queue_after_active" &&
-          !limitNotice &&
           !(
             command.restartContinuationOfRunId !== undefined &&
             dispatchMode.type === "start_immediately"

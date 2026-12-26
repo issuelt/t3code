@@ -2088,6 +2088,7 @@ export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailu
 /** A live retry, separate from the quota reset time on a failed run. */
 export const OrchestrationV2ProviderLimit = Schema.Struct({
   since: IsoDateTime,
+  repeated: Schema.optional(Schema.Literal(true)),
   retryAt: Schema.optional(IsoDateTime),
 });
 export type OrchestrationV2ProviderLimit = typeof OrchestrationV2ProviderLimit.Type;
