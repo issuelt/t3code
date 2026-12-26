@@ -12,6 +12,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -47,19 +48,22 @@ internal object ForkLegacyImport {
     val marker = context.getSharedPreferences(MARKER_PREFS, Context.MODE_PRIVATE)
     if (marker.getBoolean(MARKER_KEY, false)) return
     val old = context.getSharedPreferences(OLD_PREFS, Context.MODE_PRIVATE)
-    if (old.all.isNotEmpty()) {
-      val imported = SECURE_KEYS.filter { key -> attempt("secure item $key") { importSecure(context, old, key) } }
-      val drafts = attempt("composer drafts") { importDrafts(context) }
-      Log.i(TAG, "Imported from the React Native app: $imported, drafts=$drafts")
+    var failed = false
+    // A failed attempt retries on the next launch; values already copied are skipped then.
+    fun attempt(what: String, block: () -> Boolean): Boolean = try {
+      block()
+    } catch (error: Throwable) {
+      // The message can quote the stored data, so log only the error class.
+      Log.w(TAG, "Could not import $what: ${error.javaClass.simpleName}")
+      failed = true
+      false
     }
-    marker.edit().putBoolean(MARKER_KEY, true).commit()
-  }
-
-  private fun attempt(what: String, block: () -> Boolean): Boolean = try {
-    block()
-  } catch (error: Throwable) {
-    Log.w(TAG, "Could not import $what", error)
-    false
+    if (old.all.isNotEmpty()) {
+      val imported = SECURE_KEYS.filter { key -> attempt(key) { importSecure(context, old, key) } }
+      val drafts = attempt("composer drafts") { importDrafts(context) }
+      Log.i(TAG, "Imported from the React Native app: $imported, drafts=$drafts, retry=$failed")
+    }
+    if (!failed) marker.edit().putBoolean(MARKER_KEY, true).commit()
   }
 
   private fun importSecure(context: Context, old: SharedPreferences, key: String): Boolean {
@@ -122,7 +126,16 @@ internal object ForkLegacyImport {
       val text = draft.optString("text")
       if (text.isBlank()) continue
       val entry = JSONObject().put("text", text)
-      draft.optJSONObject("context")?.let { entry.put("context", it) }
+      // Image and file records name attachments whose files stay behind, so drop them.
+      draft.optJSONObject("context")?.let { saved ->
+        val records = saved.optJSONArray("records") ?: return@let
+        val kept = JSONArray()
+        for (index in 0 until records.length()) {
+          val record = records.optJSONObject(index) ?: continue
+          if (!record.has("attachmentId")) kept.put(record)
+        }
+        if (kept.length() > 0) entry.put("context", JSONObject(saved.toString()).put("records", kept))
+      }
       copied.put(key, entry)
     }
     if (copied.length() == 0) return false
