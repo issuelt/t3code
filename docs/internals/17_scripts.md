@@ -2,6 +2,12 @@
 
 Repository and package scripts are written in TypeScript with Effect and `effect/cli`, executed directly by the pinned Node runtime (`#!/usr/bin/env node`). Do not route around Effect with plain Node glue scripts.
 
+## Check types
+
+Run `vp run typecheck` at the workspace root. It runs Astro and the TypeScript check from `vp run check`. Use `vp run check` to include formatting and lint rules. Without the root task, `vp run -r typecheck` can succeed after checking only the packages that define their own task.
+
+For specific files, run `vp exec effect-tsgo vp lint <files>`. The [workspace configuration](../../vite.config.ts) enables type checking in the Effect build of Oxlint.
+
 ## Rules
 
 - **CLI parsing with `effect/cli`.** Define commands, flags, and positional args with `Command.make`, `Flag`, and `Argument` (validating values with `Flag.withSchema`). Do not hand-roll `process.argv` parsers or add third-party CLI parsers.
