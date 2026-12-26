@@ -1058,6 +1058,25 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
         "USING COVERING INDEX orchestration_v2_projection_turn_items_thread_run_idx (thread_id=? AND run_id=?)",
       );
     }
+    // Run completion requests tools by run, type and status together.
+    const tools = traceSqlStatements();
+    const byRunAndType = yield* store
+      .getThreadRecords(threadId, ["turnItems"], {
+        turnItemRunIds: [rolledBackRun],
+        turnItemTypes: ["command_execution", "dynamic_tool"],
+        turnItemStatuses: ["running"],
+      })
+      .pipe(Effect.withTracer(tools.tracer));
+    assert.deepEqual(
+      byRunAndType.turnItems.map((item) => item.id),
+      [rolledBackItem],
+    );
+    const toolPlan = yield* queryPlan(
+      tools.statements.find((statement) =>
+        statement.includes("FROM orchestration_v2_projection_turn_items"),
+      ),
+    );
+    assert.include(toolPlan.join("\n"), "turn_items_thread_run_idx (thread_id=? AND run_id=?)");
     assert.deepEqual(
       records.providerTurns.map((turn) => turn.id),
       ["turn:idle-newest"],

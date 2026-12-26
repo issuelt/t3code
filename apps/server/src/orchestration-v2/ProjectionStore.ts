@@ -5401,6 +5401,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     // SQLite seeks no OR of `run_id IN (...)` and `run_id IS NULL` on the run index and walks the
     // whole thread instead, so a mixed list seeks each part on its own.
     const turnItemRunIdsMatch = (threadId: ThreadId, runIds: ReadonlyArray<RunId | null>) => {
+      // A singleton json_each can make SQLite scan every completed tool of the thread by type.
+      if (runIds.length === 1 && runIds[0] != null) return sql`AND run_id = ${runIds[0]}`;
       const ids = runIds.filter((id): id is RunId => id !== null);
       const inRuns = sql`run_id IN (SELECT value FROM json_each(${encodeIdList(ids)}))`;
       if (!runIds.includes(null)) return sql`AND ${inRuns}`;
