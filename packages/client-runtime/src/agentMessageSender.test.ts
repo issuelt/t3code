@@ -1,7 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
-import { agentMessageSender } from "./agentMessageSender";
+import { agentMessageSender } from "./agentMessageSender.ts";
 
 const here = EnvironmentId.make("environment-here");
 const there = EnvironmentId.make("environment-there");

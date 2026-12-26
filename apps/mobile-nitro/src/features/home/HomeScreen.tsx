@@ -137,6 +137,7 @@ import {
   threadShellSyncAtom,
   threadListEnvironmentsAtom,
   useDeadlinePassed,
+  homeShortcutsAtom,
   useThreadListNow,
   useThreadSearch,
   workspaceConnections,
@@ -146,7 +147,7 @@ import { launchingChatsAtom, withLaunchingThreads } from "../../state/threadOutb
 import { pendingThreadOrderAtom } from "../../state/threadOrder.ts";
 import {
   environmentProjects,
-  environmentThreadShells,
+  searchThreadShellsAtom,
   steadyNavigationThreadShellsAtom,
   staleThreadRowEnvironmentIdsAtom,
   syncingThreadsEnvironmentIdsAtom,
@@ -181,6 +182,7 @@ import {
   threadJumpIndex,
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands.ts";
+import { HomeShortcutRow } from "./HomeShortcutRow.tsx";
 import { openPendingTask, PendingTaskRow } from "./PendingTaskRow.tsx";
 import { useScreenSize } from "../thread/embedWidth.ts";
 import {
@@ -220,6 +222,7 @@ const NO_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [];
 type Rows = {
   shelfGap: null;
   chips: { readonly groups: ReadonlyArray<FilterGroup | ChipButton> };
+  home: Parameters<typeof HomeShortcutRow>[0];
   group: Parameters<typeof ThreadGroupHeader>[0] & { readonly sidebarPane: boolean };
   thread: ThreadRowData;
   threadGroup: ThreadRowData;
@@ -275,6 +278,7 @@ const SHELF_PREFERENCE = {
 const chatRenderers: ListRenderers<Rows> = {
   shelfGap: ({ item }) => <View layout={{ height: item.height }} />,
   chips: ({ item }) => <MenuChips groups={item.data.groups} inset={20} />,
+  home: ({ item }) => <HomeShortcutRow {...item.data} />,
   group: ({ item }) => <ThreadGroupHeader {...item.data} />,
   thread: ({ item }) => <ThreadListRow {...item.data} />,
   threadGroup: ({ item }) => <ThreadListRow {...item.data} />,
@@ -365,6 +369,7 @@ function measureChatRows(
   const renderers: ListRenderers<Rows> = {
     ...chatRenderers,
     chips: measured("chips"),
+    home: measured("home"),
     group: measured("group"),
     thread: measured("thread"),
     threadGroup: measured("threadGroup"),
@@ -400,6 +405,11 @@ function threadRowCellType(
 const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]> = {
   shelfGap: () => true,
   chips: (left, right) => left.key === right.key,
+  home: (left, right) =>
+    left.data.label === right.data.label &&
+    left.data.connectionState === right.data.connectionState &&
+    left.data.selected === right.data.selected &&
+    left.data.sidebarPane === right.data.sidebarPane,
   group: (left, right) =>
     threadGroupHeadingsEqual(left.data.heading, right.data.heading) &&
     left.data.sharedWakeLabelText === right.data.sharedWakeLabelText &&
@@ -571,9 +581,7 @@ function HiddenInboxObserver(props: { readonly searching: boolean }) {
 
 function HiddenInboxThreads(props: { readonly searching: boolean }) {
   const shells = useAtomValue(
-    props.searching
-      ? environmentThreadShells.liveNavigationThreadShellsAtom
-      : steadyNavigationThreadShellsAtom,
+    props.searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
   );
   const launching = useAtomValue(launchingChatsAtom);
   const inboxVersion = useSyncExternalStore(
@@ -666,12 +674,11 @@ function ChatsContent() {
   // Results read live rows, so the held list is off screen and catches up meanwhile.
   useThreadListOnScreen(focused && !searching);
   const shells = useAtomValueWhileVisible(
-    searching
-      ? environmentThreadShells.liveNavigationThreadShellsAtom
-      : steadyNavigationThreadShellsAtom,
+    searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
     focused,
   );
   const launching = useAtomValueWhileVisible(launchingChatsAtom, focused);
+  const homeShortcuts = useAtomValueWhileVisible(homeShortcutsAtom, focused);
   const threads = useMemo(() => withLaunchingThreads(shells, launching), [shells, launching]);
   const activeDraftKey = useAtomValue(newChatDraftAtom, (draft) =>
     inSidebar && selectedSplitDetail?.name === "NewChat" && draft !== null
@@ -1481,6 +1488,7 @@ function ChatsContent() {
   );
 
   const hasAnyThreads =
+    homeShortcuts.length > 0 ||
     threads.some((thread) => thread.archivedAt === null) ||
     allPendingTasks.length > 0 ||
     layout.settledCount > 0 ||
@@ -1516,6 +1524,29 @@ function ChatsContent() {
             },
           ]
         : [];
+    // Search lists matches only; Home is a destination, not a match.
+    const homeRows: ListItem<Rows>[] = searching
+      ? []
+      : homeShortcuts
+          .filter(
+            ({ thread }) =>
+              environmentFilter === "all" || thread.environmentId === environmentFilter,
+          )
+          .map(({ label, connectionState, thread }) => {
+            const key = `${thread.environmentId}:${thread.id}`;
+            return {
+              type: "home" as const,
+              key: `home:${key}`,
+              data: {
+                environmentId: thread.environmentId,
+                threadId: thread.id,
+                label,
+                connectionState,
+                selected: selectedThreadKey === key,
+                sidebarPane: inSidebar,
+              },
+            };
+          });
     const listRows: ListItem<Rows>[] = [];
     let includesThread = false;
     for (const entry of items) {
@@ -1627,7 +1658,7 @@ function ChatsContent() {
         });
       }
     }
-    if (listRows.length === 0)
+    if (listRows.length === 0 && homeRows.length === 0)
       listRows.push({
         type: "empty",
         key: "empty",
@@ -1645,7 +1676,7 @@ function ChatsContent() {
         },
       });
     }
-    const next: ListItem<Rows>[] = [...chips, ...listRows];
+    const next: ListItem<Rows>[] = [...chips, ...homeRows, ...listRows];
     if (gap > 0) {
       const firstShelf = next.findIndex((row) => row.type === "shelf");
       if (firstShelf >= 0) {
@@ -1682,6 +1713,10 @@ function ChatsContent() {
     rowChips,
     gap,
     items,
+    homeShortcuts,
+    searching,
+    environmentFilter,
+    selectedThreadKey,
     jumpHintByKey,
     contextFor,
     labelByEnvironmentId,

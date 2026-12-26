@@ -11,7 +11,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { cn } from "../../lib/cn";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { createHomeShortcutsAtom } from "../../state/home-shortcuts";
+import { createHomeShortcutsAtom } from "@t3tools/client-runtime/state/home-shortcuts";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
 import { workspaceConnections } from "../../state/workspace";

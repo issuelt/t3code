@@ -221,6 +221,83 @@ pair_form = next((n for n in (find("Add environment", exact=True), find("Pairing
 record(6, "06-relaunch", again is not None and pair_form is None,
        f"thread row after relaunch={'found' if again is not None else 'missing'}; pairing form={'shown' if pair_form is not None else 'absent'}")
 
+# Fork features on Nitro, against seed.ts's made-up Home thread. Each check screenshots its screen.
+HOME_AGENT = "Tune the handoff haptics"
+HOME_LINKED = "Lab bench nightly"
+
+
+def back_to_threads():
+    for _ in range(4):
+        if find(r"^Home$", exact=False) is not None and find(THREAD_TITLE) is not None:
+            return
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        time.sleep(2)
+
+
+def fork_feature_checks():
+    back_to_threads()
+    # Home row above the list; the Home thread itself is not also a list row.
+    root = dump()
+    homes = [n for n in root.iter("node")
+             if "Home" in (n.get("text", "").strip(), n.get("content-desc", "").strip())]
+    record("home-row", "f1-home-row", len(homes) >= 1 and find(THREAD_TITLE, root) is not None,
+           f"Home rows={len(homes)}; texts={all_texts()[:20]}")
+
+    # The Home thread: folded agent rows with their senders, a folded watch report, no silent row.
+    opened = None
+    if homes:
+        tap(homes[0])
+        opened = wait_for(HOME_AGENT, 45, exact=True)
+        time.sleep(3)
+    root = dump()
+    folded = find(r"Completed · " + HOME_AGENT, root)
+    silent = find(r"<!--|quiet", root)
+    record("home-thread", "f2-home-thread",
+           opened is not None and find(HOME_LINKED, root) is not None and folded is not None and silent is None,
+           f"agent sender={'shown' if opened is not None else 'missing'}; linked sender={'shown' if find(HOME_LINKED, root) is not None else 'missing'}; "
+           f"watch line={'shown' if folded is not None else 'missing'}; silent answer={'shown' if silent is not None else 'hidden'}; texts={all_texts()[:25]}")
+
+    # Expanding the agent row shows its message and Open thread.
+    agent = find(HOME_AGENT, exact=True)
+    expanded = None
+    if agent is not None:
+        tap(agent)
+        expanded = wait_for(r"^Open thread$", 15)
+        time.sleep(2)
+    record("agent-expanded", "f3-agent-expanded", expanded is not None,
+           f"Open thread={'shown' if expanded is not None else 'missing'}; texts={all_texts()[:25]}")
+
+    # Expanding the watch report names its event count.
+    report = find(r"Completed · " + HOME_AGENT)
+    heading = None
+    if report is not None:
+        tap(report)
+        heading = wait_for(r"Watch report · 2 events", 15)
+        time.sleep(2)
+    record("watch-expanded", "f4-watch-expanded", heading is not None,
+           f"heading={'shown' if heading is not None else 'missing'}; texts={all_texts()[:25]}")
+
+    # Home's header: Start fresh in its menu and no Git button.
+    git_button = find("Git", exact=True)
+    overflow = find(r"^More options$|^More$")
+    start_fresh = None
+    if overflow is not None:
+        tap(overflow)
+        start_fresh = wait_for(r"^Start fresh$", 10)
+        time.sleep(1)
+    record("home-menu", "f5-home-menu", start_fresh is not None and git_button is None,
+           f"Start fresh={'shown' if start_fresh is not None else 'missing'}; Git button={'shown' if git_button is not None else 'absent'}; texts={all_texts()[:25]}")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    time.sleep(1)
+    back_to_threads()
+
+
+try:
+    fork_feature_checks()
+except Exception as error:  # A broken check must not hide the steps after it.
+    results.append({"step": "fork-features", "passed": False, "detail": repr(error)})
+
+
 # 7. The normal fork app installs beside it and both start.
 if fork_apk != "-":
     adb("install", "-r", fork_apk)
