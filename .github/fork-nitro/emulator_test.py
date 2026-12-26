@@ -64,9 +64,11 @@ def labels(node):
     return f"{node.get('text', '')} {node.get('content-desc', '')}".strip()
 
 
-def find(pattern, root=None, exact=False):
+def find(pattern, root=None, exact=False, package=None):
     root = root if root is not None else dump()
     for node in root.iter("node"):
+        if package is not None and node.get("package") != package:
+            continue
         for value in (node.get("text", ""), node.get("content-desc", "")):
             if not value:
                 continue
@@ -75,10 +77,10 @@ def find(pattern, root=None, exact=False):
     return None
 
 
-def wait_for(pattern, seconds=60, exact=False):
+def wait_for(pattern, seconds=60, exact=False, package=None):
     deadline = time.time() + seconds
     while time.time() < deadline:
-        node = find(pattern, exact=exact)
+        node = find(pattern, exact=exact, package=package)
         if node is not None:
             return node
         time.sleep(2)
@@ -107,9 +109,10 @@ def launch(package=NITRO):
     adb("shell", "am", "start", "-W", "-n", f"{package}/{NITRO_ACTIVITY}")
 
 
-def editors(root=None):
+def editors(root=None, package=None):
     root = root if root is not None else dump()
-    return [n for n in root.iter("node") if "EditText" in n.get("class", "")]
+    return [n for n in root.iter("node") if "EditText" in n.get("class", "")
+            and (package is None or n.get("package") == package)]
 
 
 def type_text(value):
@@ -254,10 +257,11 @@ else:
 
 
 # 8 to 11 replace the normal fork app with Nitro in place, the way a phone updates.
-def tap_action(label):
+def tap_action(label, package):
     """Taps the header button, not the screen title that carries the same words."""
     root = dump()
-    nodes = [n for n in root.iter("node") if label in (n.get("text", "").strip(), n.get("content-desc", "").strip())]
+    nodes = [n for n in root.iter("node") if n.get("package") == package
+             and label in (n.get("text", "").strip(), n.get("content-desc", "").strip())]
     nodes.sort(key=lambda n: (n.get("content-desc", "").strip() != label, n.get("clickable") != "true"))
     if nodes:
         tap(nodes[0])
@@ -290,15 +294,22 @@ def upgrade_checks():
     adb("shell", "am", "force-stop", FORK)
     adb("shell", "monkey", "-p", FORK, "-c", "android.intent.category.LAUNCHER", "1")
     clear_system_dialogs()
-    local = wait_for(r"^Connect locally instead$", 90)
-    dismiss_permission_prompts()
-    if local is not None:
-        tap(find(r"^Connect locally instead$") or local)
+    # A first launch shows the welcome screen; an updated install shows "No environments
+    # connected" with an Add environment button. Both lead to the address and code form.
+    # Every lookup names the old app's package, so Nitro behind it is never touched.
     fields = []
-    deadline = time.time() + 30
-    while time.time() < deadline and len(fields) < 2:
-        fields = editors()
-        time.sleep(1)
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        dismiss_permission_prompts()
+        root = dump()
+        fields = editors(root, FORK)
+        if len(fields) >= 2:
+            break
+        step = (find(r"^Connect locally instead$", root, package=FORK)
+                or find(r"^Add environment$", root, package=FORK))
+        if step is not None:
+            tap(step)
+        time.sleep(3)
     for field, value in zip(fields, (fork_host, fork_code)):
         tap(field)
         time.sleep(1)
@@ -308,35 +319,31 @@ def upgrade_checks():
     dump("08a-fork-form")
     title = None
     for _ in range(4):
-        if not tap_action("Add environment"):
+        if len(fields) < 2 or not tap_action("Add environment", FORK):
             break
-        title = wait_for(THREAD_TITLE, 25)
+        title = wait_for(THREAD_TITLE, 25, package=FORK)
         if title is not None:
             break
-    for _ in range(4):
-        title = wait_for(THREAD_TITLE, 15)
-        if title is not None:
-            break
-        dismiss_permission_prompts()
-        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    if title is None and len(fields) >= 2:
+        # Pairing can leave the app in Settings; reopening it shows the thread list.
+        adb("shell", "monkey", "-p", FORK, "-c", "android.intent.category.LAUNCHER", "1")
+        title = wait_for(THREAD_TITLE, 30, package=FORK)
     body = typed = None
     if title is not None:
         tap(title)
-        body = wait_for(THREAD_BODY.pattern, 45)
-        field = next(iter(editors()), None)
+        body = wait_for(THREAD_BODY.pattern, 45, package=FORK)
+        field = next(iter(editors(package=FORK)), None)
         if field is not None:
             tap(field)
             time.sleep(1)
             type_text(DRAFT)
             time.sleep(2)
-            typed = find(DRAFT)
+            typed = find(DRAFT, package=FORK)
     shot("08b-fork-draft")
     dump("08b-fork-draft")
-    # The old app saves drafts 200 ms after the last edit; leave the thread and give it time.
+    # The old app saves drafts 200 ms after the last edit; hide the keyboard and give it time.
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    time.sleep(2)
-    adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    time.sleep(3)
+    time.sleep(4)
     record(8, "08-fork-paired", title is not None and body is not None and typed is not None,
            f"fields={len(fields)}; thread={'found' if title is not None else 'missing'}; "
            f"messages={'found' if body is not None else 'missing'}; draft typed={typed is not None}")
@@ -350,11 +357,11 @@ def upgrade_checks():
     version = lambda text: re.findall(r"versionCode=\d+|versionName=\S+", text)[:2]
     launch(FORK)
     clear_system_dialogs()
-    listed = wait_for(THREAD_TITLE, 90)
+    listed = wait_for(THREAD_TITLE, 90, package=FORK)
     dismiss_permission_prompts()
-    listed = listed or wait_for(THREAD_TITLE, 15)
-    pair_form = next((n for n in (find("Connect locally instead", exact=True), find("Pairing code", exact=True),
-                                  find("Add environment", exact=True)) if n is not None), None)
+    listed = listed or wait_for(THREAD_TITLE, 15, package=FORK)
+    pair_form = next((n for n in (find("Connect locally instead", exact=True, package=FORK), find("Pairing code", exact=True, package=FORK),
+                                  find("Add environment", exact=True, package=FORK)) if n is not None), None)
     record(9, "09-upgraded", proc.returncode == 0 and listed is not None and pair_form is None,
            f"install={proc.returncode} {(proc.stdout + proc.stderr).strip()[-200:]}; before={version(before)}; "
            f"after={version(after)}; thread row={'found' if listed is not None else 'missing'}; "
@@ -365,14 +372,14 @@ def upgrade_checks():
     opened = None
     if listed is not None:
         tap(listed)
-        opened = wait_for(THREAD_BODY.pattern, 45)
+        opened = wait_for(THREAD_BODY.pattern, 45, package=FORK)
         time.sleep(3)
     record(10, "10-upgraded-thread", opened is not None, f"message text={'found' if opened is not None else 'missing'}")
 
     # 11. The draft left in the old app is in Nitro's composer.
-    kept = find(DRAFT) if opened is not None else None
+    kept = find(DRAFT, package=FORK) if opened is not None else None
     record(11, "11-upgraded-draft", kept is not None,
-           f"draft={'kept' if kept is not None else 'missing'}; editors={[labels(n) for n in editors()]}")
+           f"draft={'kept' if kept is not None else 'missing'}; editors={[labels(n) for n in editors(package=FORK)]}")
 
 
 if fork_apk != "-" and upgrade_apk != "-":
