@@ -11,11 +11,11 @@ on:
         required: true
         type: string
       mac_runner:
-        description: GitHub-hosted Arm64 Mac. Try the other image on a fresh dispatch if no Mac comes online.
+        description: Arm64 Mac. Try the other image on a fresh dispatch if no Mac comes online. t3-fork-mac is a one-job runner on the maintainer's Mac.
         required: false
         default: macos-26
         type: choice
-        options: [macos-26, xcode-27]
+        options: [macos-26, xcode-27, t3-fork-mac]
 
 concurrency:
   # A label other than full-tests gets its own group, so it cannot cancel a running check.
@@ -125,9 +125,9 @@ jobs:
       uploaded: ${{ steps.upload.outcome == 'success' }}
     # The packaged helper must run on macOS 26 or newer. A runs-on list requires
     # every label, and two matrix rows could sign and upload the same build twice.
-    runs-on: ${{ inputs.mac_runner == 'xcode-27' && 'xcode-27' || 'macos-26' }}
+    runs-on: ${{ contains(fromJSON('["xcode-27","t3-fork-mac"]'), inputs.mac_runner) && inputs.mac_runner || 'macos-26' }}
     env:
-      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.mac_runner == 'xcode-27' && '27.1' || '26.3' }}.app/Contents/Developer
+      DEVELOPER_DIR: ${{ inputs.mac_runner == 't3-fork-mac' && '/Applications/Xcode.app' || format('/Applications/Xcode_{0}.app', inputs.mac_runner == 'xcode-27' && '27.1' || '26.3') }}/Contents/Developer
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -140,9 +140,12 @@ jobs:
             resource_key: darwin-arm64
     steps:
       - name: Check hosted Mac toolchain
+        env:
+          MAC_RUNNER: ${{ inputs.mac_runner }}
         run: |
           set -euo pipefail
-          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(uname -m)" == arm64 ]]
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted || "$MAC_RUNNER" == t3-fork-mac ]]
           macos="$(sw_vers -productVersion)"
           sdk="$(xcrun --sdk macosx --show-sdk-version)"
           xcodebuild -version
@@ -189,6 +192,18 @@ jobs:
 
       - name: Install dependencies
         run: vp install
+
+      # That Mac doesn't trust the self-signed certificate, and electron-builder lists only trusted
+      # identities. The next steps still require this certificate's pin on every app.
+      - name: Let electron-builder see the untrusted fork certificate
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          file="$(find node_modules/.pnpm -path '*/app-builder-lib/out/codeSign/macCodeSign.js' | head -n 1)"
+          sed 's/\["find-identity", "-v", "-p", "codesigning"\]/["find-identity", "-p", "codesigning"]/' "$file" > "$RUNNER_TEMP/macCodeSign.js"
+          if cmp -s "$file" "$RUNNER_TEMP/macCodeSign.js"; then echo "::error::find-identity call not found"; exit 1; fi
+          # Replace the file rather than write through its hard link into the pnpm store.
+          rm "$file" && cp "$RUNNER_TEMP/macCodeSign.js" "$file"
 
       # Official builds bake T3 Connect's public Clerk and relay ids into the bundle;
       # without them, desktop and CLI builds ship with T3 Connect disabled.
