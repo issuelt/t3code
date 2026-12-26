@@ -365,7 +365,7 @@ test("a dispatch after a Mac shortage keeps the version and four completed platf
   assert.deepEqual((await plan([`v${nightlyVersion}`])).reuse, []);
 });
 
-test("only a single approved hosted Arm64 Mac can build or supply the nightly", async () => {
+test("only a single approved Arm64 Mac can build or supply the nightly", async () => {
   for (const label of ["macos-26", "xcode-27"]) {
     const source = nightly(1, [android]);
     source.builds[mac][0].labels = [label];
@@ -393,7 +393,18 @@ test("only a single approved hosted Arm64 Mac can build or supply the nightly", 
     current.builds[mac][0].labels = labels;
     await assert.rejects(check(), /Unexpected runner/);
   }
+  // The maintainer's one-job runner sits in the Default group, and only the Mac build may use it.
+  current.builds[mac][0].labels = ["t3-fork-mac"];
+  await assert.rejects(check(), /Unexpected runner group/);
+  current.builds[mac][0].runner_group_name = "Default";
+  await check();
+  current.builds[linux][0].labels = ["t3-fork-mac"];
+  current.builds[linux][0].runner_group_name = "Default";
+  await assert.rejects(check(), /Unexpected runner/);
+  current.builds[linux][0].labels = ["ubuntu-24.04"];
+  current.builds[linux][0].runner_group_name = "GitHub Actions";
   current.builds[mac][0].labels = ["xcode-27"];
+  current.builds[mac][0].runner_group_name = "GitHub Actions";
   current.builds[mac][0].steps[0].conclusion = "skipped";
   await assert.rejects(check(), /Check hosted Mac toolchain/);
 });

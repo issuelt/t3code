@@ -14,16 +14,20 @@ function success(item) {
   return item.status === "completed" && item.conclusion === "success";
 }
 
+const ownMac = "t3-fork-mac";
+
 function requireJob(jobs, name, steps, runners = [linux]) {
   const matches = jobs.filter((job) => job.name === name);
   assert.equal(matches.length, 1, `Expected one ${name} job`);
   const [job] = matches;
   assert(success(job), `Unsuccessful ${name}`);
-  assert.equal(job.runner_group_name, "GitHub Actions", `Unexpected runner group for ${name}`);
   assert(
     Array.isArray(job.labels) && job.labels.length === 1 && runners.includes(job.labels[0]),
     `Unexpected runner for ${name}`,
   );
+  // The maintainer's one-job Mac runner registers in the repository's Default group.
+  const group = job.labels[0] === ownMac ? "Default" : "GitHub Actions";
+  assert.equal(job.runner_group_name, group, `Unexpected runner group for ${name}`);
   for (const step of steps) {
     const found = job.steps.filter((item) => item.name === step);
     assert(found.length === 1 && success(found[0]), `Missing successful ${name}: ${step}`);
@@ -227,7 +231,7 @@ function platforms(sha) {
           "Smoke-test CLI archive",
           "Remove fork macOS signing keychain",
         ],
-        ["macos-26", "xcode-27"],
+        ["macos-26", "xcode-27", ownMac],
       ],
     ],
     "android-apk": [
