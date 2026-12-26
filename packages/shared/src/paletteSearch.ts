@@ -1465,7 +1465,7 @@ const MESSAGE_NEAR_BONUS = 0.1;
 const MESSAGE_NEAR_SPAN = 60;
 
 /** Holds the query's words, not just part of one. Older servers send no quality; theirs count as words. */
-export function isMessageWordMatch(quality: number | undefined): boolean {
+function isMessageWordMatch(quality: number | undefined): boolean {
   return (quality ?? 1) >= MESSAGE_PREFIX;
 }
 

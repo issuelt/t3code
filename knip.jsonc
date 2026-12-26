@@ -121,6 +121,8 @@
         "src/components/wrapped/mobileWrappedUtilsShim.ts!",
         "scripts/warm-dep-cache.ts",
         "test/fixtures/**/*.mjs",
+        // A benchmark run by hand. Vite loads its workload by path.
+        "test/{measureShellCache,shellCacheWorkload}.ts",
       ],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
