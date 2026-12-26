@@ -35,12 +35,12 @@ const KNOWN_SHARED_DIRECTORIES = [
 const KNOWN_SHARED_DIRECTORY_NAMES: ReadonlySet<string> = new Set(KNOWN_SHARED_DIRECTORIES);
 
 // auth.lock guards the shadow home's private auth.json.
-const PRIVATE_ENTRY_NAMES = new Set(["auth.json", "auth.lock", "models_cache.json"]);
+const PRIVATE_ENTRY_NAMES = new Set(["auth.json", "auth.lock"]);
 // Codex writes originator-partitioned catalogs as models_cache.<originator>.json.
-const PARTITIONED_MODELS_CACHE_PATTERN = /^models_cache\.[^.]+\.json$/;
+const MODELS_CACHE_PATTERN = /^models_cache(?:\.[^.]+)?\.json$/;
 
 function isPrivateEntryName(entryName: string): boolean {
-  return PRIVATE_ENTRY_NAMES.has(entryName) || PARTITIONED_MODELS_CACHE_PATTERN.test(entryName);
+  return PRIVATE_ENTRY_NAMES.has(entryName) || MODELS_CACHE_PATTERN.test(entryName);
 }
 
 // Windows SQLite names -wal/-shm after the path it opens, so a linked database gets a second WAL.
@@ -244,6 +244,13 @@ const removeShadowSymlink = Effect.fn("CodexHomeLayout.removeShadowSymlink")(fun
     linkPath: privatePath,
   });
   if (state._tag === "Symlink") {
+    // Only undo cache links into the shared home. A private cache can live on a RAM disk.
+    if (
+      MODELS_CACHE_PATTERN.test(input.entryName) &&
+      path.dirname(path.resolve(input.effectiveHomePath, state.target)) !== input.sharedHomePath
+    ) {
+      return;
+    }
     yield* input.fileSystem.remove(privatePath).pipe(
       Effect.catchTags({
         PlatformError: (cause) =>

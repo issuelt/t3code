@@ -144,6 +144,12 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           expect(authLinkResult._tag).toBe("Failure");
           expect(authContents).toContain("shadow");
           expect(authLockLinkResult._tag).toBe("Failure");
+
+          const privateCache = path.join(shadowRoot, "private-cache.json");
+          const cacheLink = path.join(shadowHome, "models_cache.json");
+          yield* fileSystem.symlink(privateCache, cacheLink);
+          yield* materializeCodexShadowHome(layout);
+          expect(yield* fileSystem.readLink(cacheLink)).toBe(privateCache);
         }),
     );
 
