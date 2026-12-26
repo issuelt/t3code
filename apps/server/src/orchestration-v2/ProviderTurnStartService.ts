@@ -3941,12 +3941,6 @@ export const layer: Layer.Layer<
                 refusedBeforePrompt: true,
               });
             }
-            // The refused send may have marked inline history as offered. A bare command carries
-            // none, so an unanswered mark would cost the next prompt this native session.
-            if (offerRecorded) {
-              yield* delivery.unsent;
-              offerRecorded = false;
-            }
             const { reservePrompt: _reserve, onPromptOffer: _offer, ...original } = requested;
             yield* send({
               ...original,
@@ -3988,7 +3982,13 @@ export const layer: Layer.Layer<
               const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(
                 [
-                  ...(ranBareCommand ? [] : [delivery.delivered]),
+                  // A refused joined prompt may have marked the history offered. The bare command
+                  // sent after it carried none, so that mark would cost the next prompt this session.
+                  ...(ranBareCommand
+                    ? offerRecorded
+                      ? [delivery.unsent]
+                      : []
+                    : [delivery.delivered]),
                   ...((deferSideChatContext || ranBareCommand) &&
                   redeliveredSideChatHandoff !== undefined
                     ? [persistHandoff(redeliveredSideChatHandoff)]
