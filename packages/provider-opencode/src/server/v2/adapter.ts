@@ -176,7 +176,13 @@ interface ActiveTurn {
   closingText: OpenBlock | undefined;
   readonly tools: Map<
     string,
-    { readonly name: string; input: Record<string, unknown>; canBackground?: boolean }
+    {
+      readonly name: string;
+      input: Record<string, unknown>;
+      canBackground?: boolean;
+      /** T3 asked OpenCode to move this call for a steer; the agent was waiting on it. */
+      movedForSteer?: boolean;
+    }
   >;
   readonly startedAt: Map<string, DateTime.Utc>;
   readonly ordinals: Map<string, number>;
@@ -1122,13 +1128,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       Queue.offer(events, event).pipe(Effect.asVoid);
     // Only an accepted steer can be read by the step that backgrounding releases.
     const backgroundForSteers = Effect.fnUntraced(function* (state: ThreadState, turn: ActiveTurn) {
+      const movable = [...turn.tools.values()].filter((tool) => tool.canBackground);
       if (
         state.active !== turn ||
         turn.interrupted ||
         ![...turn.steers.values()].some((steer) => steer.status === "accepted") ||
-        ![...turn.tools.values()].some((tool) => tool.canBackground)
+        movable.length === 0
       )
         return;
+      for (const tool of movable) tool.movedForSteer = true;
       yield* client.session
         .background({ sessionID: Session.ID.make(state.sessionId) })
         .pipe(
@@ -3683,7 +3691,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               toolId: event.data.id,
               tool,
               command: stringField(tool.input, "command") ?? "Shell command",
-              ...(replaying?.awaited.has(shellId) === true ? { awaited: true } : {}),
+              ...(tool.movedForSteer === true || replaying?.awaited.has(shellId) === true
+                ? { awaited: true }
+                : {}),
               ...(replaying?.needsUserAction.has(shellId) === true
                 ? { needsUserAction: true }
                 : {}),
@@ -4739,6 +4749,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 ((tool.name === "shell" && tool.input["background"] !== true) ||
                   (tool.name === "execute" && part.state.metadata["background"] === true));
               if (part.state.status === "completed") {
+                // recoverShells runs first and cannot tell which call launched the shell.
+                const shellId = stringField(part.state.metadata, "shellID");
+                const moved =
+                  tool.movedForSteer === true && shellId !== undefined
+                    ? shells.get(shellId)
+                    : undefined;
+                if (moved !== undefined) {
+                  moved.awaited = true;
+                  yield* syncRosterAncestors(state);
+                }
                 yield* emitTool(state, turn, part.id, "completed", {
                   output: textOf(part.state.content),
                   files: part.state.content.flatMap((content) =>
@@ -6183,8 +6203,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           state.active === turn ? finishTurn(state, { status: "completed" }) : Effect.void,
         ),
       );
-      const text = turnInput.message.text.trim();
-      const bare = turnInput.message.attachments.length === 0;
+      const text = (turnInput.bareCommand?.text ?? turnInput.message.text).trim();
+      const bare =
+        turnInput.bareCommand !== undefined || turnInput.message.attachments.length === 0;
       const goalCommand = supportsNativeGoals() ? parseGoalCommand(turnInput.message) : null;
       if (goalCommand?.type === "show") {
         if (!sending()) return;
@@ -6211,6 +6232,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (!sending()) return;
           turn.before = before;
           turn.awaitingFirstMessage = false;
+          if (turnInput.bareCommand !== undefined) {
+            turn.providerTurn = { ...turn.providerTurn, contextDeferred: true };
+            yield* emitProviderTurn(turn, turn.providerTurn);
+            yield* turnInput.bareCommand.onSend;
+          }
           if (
             promptOf(turn.providerTurn) === id &&
             (newest.cursor.previous !== undefined || before === null)

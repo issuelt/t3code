@@ -41,9 +41,10 @@ import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import type { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import type { ProjectListRow, ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import {
   providerOptionDescriptors,
   resolveInteractionMode,
@@ -107,15 +108,14 @@ const findRemoteProject = Effect.fn("RemoteDelegation.findRemoteProject")(functi
     OrchestratorMcpFailure
   >,
 ) {
-  const matches: Array<{ readonly id: ProjectId; readonly title: string }> = [];
+  const rows: Array<ProjectListRow> = [];
   let cursor: number | null = 0;
   while (cursor !== null) {
     const listed: Tool.Success<typeof ProjectToolkit.tools.t3_project_list> = yield* list(cursor);
-    matches.push(
-      ...listed.projects.filter((project) => project.repositoryIdentity?.canonicalKey === key),
-    );
+    rows.push(...listed.projects);
     cursor = listed.nextCursor;
   }
+  const matches = projectsWithRepository(rows, key);
   if (matches.length === 1) return matches[0]!.id;
   return yield* new OrchestratorMcpFailure({
     code: "invalid_request",

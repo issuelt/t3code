@@ -251,7 +251,7 @@ it("routes only exact same-thread background items inherited from settled runs",
   };
   const initial = RunExecutionService.makeProviderEventRoutingState({
     identity,
-    inheritedBackgroundTurnItems: [{ id: itemId, runId: priorRunId }],
+    inheritedBackgroundTurnItems: [{ id: itemId, runId: priorRunId, nodeId: null }],
     providerTurnId: null,
   });
   const inheritedRunning = {
@@ -365,6 +365,7 @@ it("selects only live background items from non-completed settled prior runs", (
       id,
       threadId: itemThreadId,
       runId,
+      nodeId: null,
       providerThreadId,
       type,
       status,
@@ -432,9 +433,9 @@ it("selects only live background items from non-completed settled prior runs", (
   });
 
   assert.deepEqual(selected, [
-    { id: inheritedItemId, runId: interruptedRunId },
-    { id: failedItemId, runId: failedRunId },
-    { id: cancelledItemId, runId: cancelledRunId },
+    { id: inheritedItemId, runId: interruptedRunId, nodeId: null },
+    { id: failedItemId, runId: failedRunId, nodeId: null },
+    { id: cancelledItemId, runId: cancelledRunId, nodeId: null },
   ]);
 });
 
@@ -821,7 +822,9 @@ it.effect("seeds inherited background items before their next update", () =>
       ],
       {
         loadInheritedBackgroundTurnItems: () =>
-          Effect.succeed([{ id: TurnItemId.make(`turn-item:${key}`), runId: priorRunId }]),
+          Effect.succeed([
+            { id: TurnItemId.make(`turn-item:${key}`), runId: priorRunId, nodeId: null },
+          ]),
       },
     );
 
@@ -1993,7 +1996,7 @@ function runBackgroundItemScenario(
       providerThread: OrchestrationV2ProviderThread,
     ) => Effect.Effect<boolean>;
     readonly loadInheritedBackgroundTurnItems?: () => Effect.Effect<
-      ReadonlyArray<{ readonly id: TurnItemId; readonly runId: RunId }>
+      ReadonlyArray<RunExecutionService.InheritedBackgroundTurnItemRoute>
     >;
     readonly onSubscribe?: Effect.Effect<void>;
     readonly onEventsConsumed?: Effect.Effect<void>;

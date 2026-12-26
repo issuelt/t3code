@@ -20,6 +20,7 @@ import * as SecretRequests from "../../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerConfig from "../../config.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import { notHomeLayer } from "../../home/HomeTestkit.ts";
@@ -160,6 +161,7 @@ const homeToolkitLayer = (
     Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ get: () => Effect.succeedNone })),
     Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
     Layer.provide(HandoffTestkit.layerUnused),
+    Layer.provide(SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer))),
   );
 
 it.effect("Home reads its own thread when it omits threadId", () => {

@@ -745,7 +745,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
     Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
     Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
     Layer.provide(ServerSettings.layerTest()),
-    Layer.provide(NodeServices.layer),
+    Layer.provide(SqlitePersistence.layerMemory.pipe(Layer.provideMerge(NodeServices.layer))),
   );
 };
 
@@ -875,7 +875,9 @@ const makeLaptop = (
         ),
       ),
       Layer.provide(Layer.succeedContext(linking)),
-      Layer.provide(Layer.mock(WorkFilesTransfer.WorkFilesTransfer)(workFiles)),
+      Layer.provide(
+        Layer.merge(layerDatabase, Layer.mock(WorkFilesTransfer.WorkFilesTransfer)(workFiles)),
+      ),
       Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
       Layer.provide(
         Layer.merge(

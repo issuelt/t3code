@@ -25,6 +25,7 @@ import { HomeToolkit } from "../mcp/toolkits/home/tools.ts";
 import * as HomeHandlers from "../mcp/toolkits/home/handlers.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerConfig from "../config.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { notHomeLayer } from "../home/HomeTestkit.ts";
 import type { ProjectionTimelinePageOptions } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
@@ -122,7 +123,8 @@ const boxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) => {
     listProjectThreads: () => linked.pipe(Effect.map((shell) => [shell] as never)),
     listActiveThreadPage: () =>
       linked.pipe(Effect.map((shell) => ({ total: 1, threads: [shell] }) as never)),
-    getShellSnapshot: () => linked.pipe(Effect.map((shell) => ({ threads: [shell] }) as never)),
+    readShellSnapshot: () =>
+      Effect.succeed(linked.pipe(Effect.map((shell) => ({ threads: [shell] }) as never))),
     sendToThread: (input) =>
       Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] })).pipe(
         Effect.as({
@@ -325,6 +327,7 @@ const boxTools = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
         Layer.mock(PeerLinks.PeerLinks)({}),
         Layer.mock(ThreadImportService.ThreadImportService)({}),
         HandoffTestkit.layerUnused,
+        SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer)),
       ),
     ),
   );
@@ -432,9 +435,10 @@ const laptopTools = (
           followUp: (_scope, _environmentId, _request, sent) => Effect.succeed(sent),
         }),
         Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
-        Layer.merge(
+        Layer.mergeAll(
           Layer.mock(ThreadImportService.ThreadImportService)({}),
           HandoffTestkit.layerUnused,
+          SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer)),
         ),
       ),
     ),
