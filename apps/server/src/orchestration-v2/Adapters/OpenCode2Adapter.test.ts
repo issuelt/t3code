@@ -1914,6 +1914,20 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("replaces a stale prompt without failing the same attempt", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed([
+        ...promptSeq("first"),
+        execStart(),
+        execOk(),
+      ]);
+      yield* AdapterHarness.refuseStalePrompt(harness, thread);
+      const { terminal } = yield* thread.turn("first", { runOrdinal: 1 });
+      assert.equal(terminal.status, "completed");
+      assert.lengthOf(harness.terminals(), 1);
+    }),
+  );
+
   it.effect("sends a prompt under a new ID when a restored database repeats its attempt", () =>
     Effect.gen(function* () {
       const prompts: Array<{ readonly id?: unknown }> = [];

@@ -2914,6 +2914,18 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
     }),
   );
 
+  it.effect("replaces a stale prompt without failing the same attempt", () =>
+    Effect.gen(function* () {
+      const { harness, thread, promptIds, push } = yield* openHarness();
+      yield* AdapterHarness.refuseStalePrompt(harness, thread);
+      const turn = yield* thread.startTurn("first", { runOrdinal: 1 });
+      yield* push(ev.user(promptIds[0]!), ev.status("busy"), ev.status("idle"));
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.lengthOf(harness.terminals(), 1);
+      assert.lengthOf(promptIds, 1);
+    }),
+  );
+
   it.effect("keeps a newly admitted prompt alive across stale idle and delayed busy evidence", () =>
     Effect.gen(function* () {
       const [p, pStart, sp, spStart, stopStart, stCalled, steerStCalled, abortCalled] = Array.from(

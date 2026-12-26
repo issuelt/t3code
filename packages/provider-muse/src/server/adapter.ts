@@ -2139,6 +2139,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           interruptRequested: false,
           compact,
         };
+        yield* turnInput.reservePrompt ?? Effect.void;
         yield* Effect.gen(function* () {
           thread = turnInput.providerThread;
           active = turn;

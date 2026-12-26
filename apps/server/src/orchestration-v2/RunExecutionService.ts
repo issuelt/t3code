@@ -2941,7 +2941,23 @@ export const layer: Layer.Layer<
         );
         if (prepared === null) return;
         const { providerEventFiber, appContext, providerThread, shouldStart } = prepared;
+        let promptReserved = false;
         let promptOffered = false;
+        const reservePrompt = Effect.gen(function* () {
+          if (!joinedPrompt || promptReserved) return;
+          if (joinedPrompt.stale || !(yield* joinedPrompt.isCurrent)) {
+            joinedPrompt.stale = true;
+            return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+              driver: input.session.driver,
+              threadId: input.run.threadId,
+              providerThreadId: providerThread.id,
+              runId: input.run.id,
+              refusedBeforePrompt: true,
+            });
+          }
+          for (const id of joinedPrompt.runIds) threadCommands.reservedSteers.add(id);
+          promptReserved = true;
+        });
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2962,21 +2978,12 @@ export const layer: Layer.Layer<
           message: input.message,
           ...(joinedPrompt && confirmation
             ? {
+                reservePrompt: threadCommands.withLock(input.run.threadId, reservePrompt),
                 onPromptOffer: threadCommands.withLock(
                   input.run.threadId,
                   Effect.gen(function* () {
                     if (promptOffered) return;
-                    if (joinedPrompt.stale || !(yield* joinedPrompt.isCurrent)) {
-                      joinedPrompt.stale = true;
-                      return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
-                        driver: input.session.driver,
-                        threadId: input.run.threadId,
-                        providerThreadId: providerThread.id,
-                        runId: input.run.id,
-                        refusedBeforePrompt: true,
-                      });
-                    }
-                    for (const id of joinedPrompt.runIds) threadCommands.offeredSteers.add(id);
+                    yield* reservePrompt;
                     joinedPrompts.set(input.run.id, confirmation);
                     promptOffered = true;
                   }),
@@ -3054,8 +3061,8 @@ export const layer: Layer.Layer<
           }),
           Effect.ensuring(
             Effect.sync(() => {
-              if (promptOffered && joinedPrompt)
-                for (const id of joinedPrompt.runIds) threadCommands.offeredSteers.delete(id);
+              if (promptReserved && joinedPrompt)
+                for (const id of joinedPrompt.runIds) threadCommands.reservedSteers.delete(id);
             }),
           ),
           Effect.tap(() => launches.accepted(input.attempt.id)),

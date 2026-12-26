@@ -271,6 +271,20 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
+  it.effect("replaces a stale prompt without failing the same attempt", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const { harness, thread } = yield* openMuse(fake);
+      yield* AdapterHarness.refuseStalePrompt(harness, thread);
+      const turn = yield* thread.startTurn("first", { runOrdinal: 1 });
+      const call = yield* fake.takeCall("turn/start");
+      assert.equal(call.params.displayText, "first");
+      yield* fake.emit("turn/completed", { turnId: call.commandId, terminal: "completed" });
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.lengthOf(harness.terminals(), 1);
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
   it.effect("pins Windows turns to Muse's verbatim root and starts Muse in the plain path", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();

@@ -20702,7 +20702,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             command.type === "queued-run.start"
           ? command.runId
           : undefined;
-    if (queuedRunId !== undefined && threadDispatch.offeredSteers.has(queuedRunId)) {
+    if (queuedRunId !== undefined && threadDispatch.reservedSteers.has(queuedRunId)) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,

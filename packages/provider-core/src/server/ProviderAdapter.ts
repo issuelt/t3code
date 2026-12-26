@@ -701,6 +701,11 @@ export interface ProviderAdapterTurnInput {
   /** Leading characters of `message.text` that are inline handoff context, not the user's words. */
   readonly inlineContextLength?: number;
   /**
+   * Adapters that publish a running turn before onPromptOffer must reserve its queued messages
+   * before installing the turn. A stale prompt can then be replaced without emitting a terminal.
+   */
+  readonly reservePrompt?: Effect.Effect<void, ProviderAdapterTurnStartError>;
+  /**
    * Run right before the prompt can first reach the provider, after every wait that sends nothing.
    * A start interrupted before this delivered nothing, so the native session stays usable. If it
    * fails, fail the start without sending the prompt.

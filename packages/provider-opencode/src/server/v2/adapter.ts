@@ -6622,6 +6622,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               yield* cancelStrandedSteers(state);
               if (stagedReverts.has(sessionId)) yield* clearRevert(sessionId);
               yield* prepareTurn(sessionId, state, turnInput, model.variant);
+              yield* turnInput.reservePrompt ?? Effect.void;
               const turn = yield* begin;
               yield* lock.withPermit(takeRunningWake(state, turn));
               return { state, sessionId, turn, promptId };

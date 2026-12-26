@@ -3878,7 +3878,7 @@ export const layer: Layer.Layer<
                       }),
                 });
           });
-          // Retry only a prompt we refused at the offer. Keep the same delivery so
+          // Retry only a prompt we refused before sending. Keep the same delivery so
           // inline history survives and native history is not injected twice.
           const sendOriginal = Effect.gen(function* () {
             if (!(yield* isCurrentAttemptInStatus("running"))) {
@@ -3890,7 +3890,7 @@ export const layer: Layer.Layer<
                 refusedBeforePrompt: true,
               });
             }
-            const { onPromptOffer: _offer, ...original } = requested;
+            const { reservePrompt: _reserve, onPromptOffer: _offer, ...original } = requested;
             yield* send({
               ...original,
               message: { ...requested.message, text: userText, attachments: promptAttachments },

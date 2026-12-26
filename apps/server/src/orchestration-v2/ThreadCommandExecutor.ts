@@ -11,8 +11,8 @@ export class ThreadCommandExecutor extends Context.Service<
   KeyedLock.KeyedLock<ThreadId> & {
     /** Under the thread lock, finish recording an accepted prompt before reusing its queue. */
     readonly pendingJoinedSteers: Map<ThreadId, Effect.Effect<void, unknown>>;
-    /** Queue entries the adapter has offered but has not yet accepted or refused. */
-    readonly offeredSteers: Set<RunId>;
+    /** Queue entries committed to a starting turn until the adapter accepts or refuses it. */
+    readonly reservedSteers: Set<RunId>;
     /** An interrupt can time out while the provider can still report a dropped prompt. */
     readonly joinedPrompts: Map<RunId, Deferred.Deferred<void>>;
     /**
@@ -29,7 +29,7 @@ export const make = Effect.gen(function* () {
   return ThreadCommandExecutor.of({
     ...(yield* KeyedLock.make<ThreadId>()),
     pendingJoinedSteers: new Map(),
-    offeredSteers: new Set(),
+    reservedSteers: new Set(),
     joinedPrompts: new Map(),
     withDeletionLock: Effect.fn("ThreadCommandExecutor.withDeletionLock")(function* <A, E, R>(
       effect: Effect.Effect<A, E, R>,

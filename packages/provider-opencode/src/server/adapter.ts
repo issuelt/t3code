@@ -5110,6 +5110,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                     );
                     if (Option.isNone(admission) && state.wake === candidate) state.wake = null;
                   }
+                  yield* turnInput.reservePrompt ?? Effect.void;
                   yield* eventPermit.withPermit(
                     Effect.gen(function* () {
                       // Do not yield before turn installation; EOF may otherwise finish scanning before registration.

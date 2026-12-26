@@ -213,11 +213,27 @@ export interface StartTurnOptions {
   readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
   readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
   readonly inlineContextLength?: number;
+  readonly reservePrompt?: ProviderAdapter.ProviderAdapterTurnInput["reservePrompt"];
   readonly onPromptOffer?: ProviderAdapter.ProviderAdapterTurnInput["onPromptOffer"];
   readonly nativeThreadHasTurns?: boolean;
   readonly restartContinuationOfRunId?: RunId;
   readonly carriedSteerMessageIds?: ReadonlyArray<MessageId>;
 }
+
+export const refuseStalePrompt = (harness: AdapterHarness, thread: ThreadHandle) => {
+  const refused = Effect.fail(
+    new ProviderAdapter.ProviderAdapterTurnStartError({
+      driver: harness.session.driver,
+      threadId: thread.threadId,
+      providerThreadId: thread.currentProviderThread().id,
+      runId: RunId.make(`run:${thread.threadId}:1`),
+      refusedBeforePrompt: true,
+    }),
+  );
+  return thread
+    .startTurn("Never sent", { reservePrompt: refused, onPromptOffer: refused })
+    .pipe(Effect.flip);
+};
 
 export interface TurnHandle {
   readonly threadId: ThreadId;
@@ -767,6 +783,9 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
           ...(turnOptions.inlineContextLength === undefined
             ? {}
             : { inlineContextLength: turnOptions.inlineContextLength }),
+          ...(turnOptions.reservePrompt === undefined
+            ? {}
+            : { reservePrompt: turnOptions.reservePrompt }),
           ...(turnOptions.onPromptOffer === undefined
             ? {}
             : { onPromptOffer: turnOptions.onPromptOffer }),
