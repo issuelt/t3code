@@ -5205,6 +5205,13 @@ describe("OrchestratorMcpService thread stop", () => {
             runId: runningRun.id,
             status: "interrupt_requested",
           });
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(
+            after.runs
+              .filter((run) => run.status === "queued")
+              .map((run) => [run.userMessageId, run.queueHeld]),
+            [[MessageId.make("message:later"), true]],
+          );
           // An agent's Stop must not read as the user's, on its thread or a task it delegated.
           const interrupts = (id: ThreadId) =>
             orchestrator
