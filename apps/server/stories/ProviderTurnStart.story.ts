@@ -390,22 +390,24 @@ describe("Spec: Provider turn startup", () => {
     "a startup steer can change only until the provider offer ($action, offered: $offered)",
     ({ action, offered }) => {
       const thread = Thread.ref("change-before-offer");
+      const parent = Thread.ref("parent");
       return Story.make({
         name: "change-before-offer",
         providers: {
           codex: {
-            scriptOpenSession: true,
             offerBeforeStartReply: offered,
             reportsSteerAcceptance: true,
           },
         },
       })(
-        Story.when(Thread.create(thread)),
-        Story.when(Thread.send(thread, "first")),
-        Story.call(Provider.openSession, { threadId: thread }),
-        Story.when(Thread.steer(thread, "original")),
-        Story.succeed(Provider.openSession),
-        Story.call(Provider.startTurn, { threadId: thread, text: "first\n\noriginal" }),
+        Story.runningTurn(parent, "Investigate"),
+        Story.emit(Provider.assistantMessage(parent, "PARENT_FINDING")),
+        Story.when(Thread.fork(parent, thread, { sideChat: true })),
+        Story.when(Thread.send(thread, "first"), Thread.steer(thread, "original")),
+        Story.call(Provider.startTurn, {
+          threadId: thread,
+          text: /PARENT_FINDING[\s\S]*first\n\noriginal$/,
+        }),
         Story.when(
           action === "cancel"
             ? Thread.cancelQueued(thread)
@@ -413,7 +415,9 @@ describe("Spec: Provider turn startup", () => {
         ),
         ...(offered ? [Story.rejected("OrchestratorDispatchError", /already being sent/)] : []),
         Story.succeed(Provider.startTurn),
-        offered ? Story.emit(Provider.turnRunning(thread)) : Story.turnStarts(thread, "first"),
+        offered
+          ? Story.emit(Provider.turnRunning(thread))
+          : Story.turnStarts(thread, /PARENT_FINDING[\s\S]*first$/),
         ...(!offered && action === "edit"
           ? [
               Story.call(Provider.steerTurn, { threadId: thread, text: "edited" }),
@@ -424,6 +428,9 @@ describe("Spec: Provider turn startup", () => {
         Story.emit(Provider.turnCompleted(thread)),
         Story.resumeQueuedRuns(),
         Story.runs(thread, ["completed", "cancelled"]),
+        Story.when(Thread.send(thread, "follow up")),
+        Story.turnStarts(thread, "follow up"),
+        Story.emit(Provider.turnCompleted(thread)),
       );
     },
   );

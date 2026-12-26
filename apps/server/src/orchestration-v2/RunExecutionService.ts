@@ -797,7 +797,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
   readonly joinedPrompt?: {
     readonly runIds: ReadonlyArray<RunId>;
-    readonly original: Pick<ProviderAdapter.ProviderAdapterTurnMessage, "text" | "attachments">;
+    stale: boolean;
     readonly isCurrent: Effect.Effect<boolean>;
     readonly accepted: Effect.Effect<
       JoinedSteers,
@@ -1587,7 +1587,6 @@ export const layer: Layer.Layer<
         const promptAccepted = yield* Deferred.make<boolean>();
         const joinedPrompts = threadCommands.joinedPrompts;
         const { joinedPrompt } = input;
-        let sendSeparately = false;
         const confirmation = joinedPrompt ? Deferred.makeUnsafe<void>() : undefined;
         const finishConfirmation = confirmation
           ? Effect.suspend(() => {
@@ -1611,7 +1610,7 @@ export const layer: Layer.Layer<
         // messages reserved under the thread lock until their delivery is recorded.
         const recordPrompt = Effect.fn("RunExecutionService.recordPrompt")(
           function* (dropped: boolean) {
-            if (!settlePrompt || joinedSteers || sendSeparately) return;
+            if (!settlePrompt || joinedSteers || joinedPrompt?.stale) return;
             yield* settlePrompt.pipe(
               Effect.catchCause(() => {
                 if (!dropped) pendingSteers.set(input.run.threadId, settlePrompt);
@@ -2967,8 +2966,8 @@ export const layer: Layer.Layer<
                   input.run.threadId,
                   Effect.gen(function* () {
                     if (promptOffered) return;
-                    if (sendSeparately || !(yield* joinedPrompt.isCurrent)) {
-                      sendSeparately = true;
+                    if (joinedPrompt.stale || !(yield* joinedPrompt.isCurrent)) {
+                      joinedPrompt.stale = true;
                       return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
                         driver: input.session.driver,
                         threadId: input.run.threadId,
@@ -2995,17 +2994,6 @@ export const layer: Layer.Layer<
           input.message.attachments.length === 0 &&
           input.message.text.trim().toLowerCase() === "/compact";
         const { message: _message, ...resumeInput } = turnInput;
-        const startPrompt = Effect.fnUntraced(function* (
-          turn: ProviderAdapter.ProviderAdapterTurnInput,
-        ) {
-          const started = yield* Effect.result(input.session.startTurn(turn));
-          if (started._tag === "Success") return;
-          if (!input.recoverLostNativeSession || (sendSeparately && turn.onPromptOffer))
-            return yield* started.failure;
-          const recovered = yield* input.recoverLostNativeSession(turn, started.failure);
-          if (!recovered) return yield* started.failure;
-          yield* Ref.set(latestProviderThread, recovered);
-        });
         const startTurn =
           input.resume === true
             ? (input.session.resumeTurn?.({ ...resumeInput, messageId: input.message.messageId }) ??
@@ -3035,25 +3023,23 @@ export const layer: Layer.Layer<
                     }),
                   }),
                 ))
-              : startPrompt(turnInput).pipe(
-                  Effect.catch((error) => {
-                    if (!sendSeparately || !joinedPrompt) return Effect.fail(error);
-                    // Only our refusal before the offer can retry. Leave edited messages
-                    // queued for the normal steering path once the original turn starts.
-                    const { onPromptOffer: _offer, ...original } = turnInput;
-                    return Effect.gen(function* () {
-                      if (
-                        input.shouldStartProviderTurn &&
-                        !(yield* input.shouldStartProviderTurn())
-                      )
-                        return yield* error;
-                      yield* startPrompt({
-                        ...original,
-                        message: { ...input.message, ...joinedPrompt.original },
-                      });
-                    });
-                  }),
-                );
+              : input.session
+                  .startTurn(turnInput)
+                  .pipe(
+                    Effect.catch((error) =>
+                      input.recoverLostNativeSession === undefined
+                        ? Effect.fail(error)
+                        : input
+                            .recoverLostNativeSession(turnInput, error)
+                            .pipe(
+                              Effect.flatMap((recovered) =>
+                                recovered === undefined
+                                  ? Effect.fail(error)
+                                  : Ref.set(latestProviderThread, recovered),
+                              ),
+                            ),
+                    ),
+                  );
         yield* Effect.andThen(shouldStart, startTurn).pipe(
           Effect.onExit((exit) => {
             // Stop can cancel the reply after the prompt left the adapter. Reserve it
@@ -3061,7 +3047,7 @@ export const layer: Layer.Layer<
             if (Exit.isFailure(exit) && !(promptOffered && Cause.hasInterruptsOnly(exit.cause))) {
               return Deferred.succeed(promptAccepted, false);
             }
-            if (confirmation && !promptOffered && !sendSeparately)
+            if (confirmation && !promptOffered && !joinedPrompt?.stale)
               joinedPrompts.set(input.run.id, confirmation);
             const accepted = Deferred.succeed(promptAccepted, true);
             return settlePrompt ? recordPrompt(false).pipe(Effect.ensuring(accepted)) : accepted;

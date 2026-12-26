@@ -3707,8 +3707,40 @@ export const layer: Layer.Layer<
         deliveredItemIds,
         retryHandoff,
       };
+      const alone = { steers: [], promptText: userText, attachments: promptAttachments };
+      const readPrompt =
+        attempt.reason === "initial" &&
+        !manualResume &&
+        run.outputSchema === undefined &&
+        run.restartContinuationOfRunId === undefined
+          ? joinWaitingSteers({
+              run,
+              providerMessage,
+              promptText: userText,
+              attachments: promptAttachments,
+              session,
+            }).pipe(
+              Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
+              // The run is already running; left queued, they are steered in once its turn starts.
+              Effect.orElseSucceed(() => alone),
+            )
+          : Effect.succeed(alone);
+      const prompt = yield* readPrompt;
+      const joinedPrompt =
+        prompt.steers.length === 0
+          ? undefined
+          : {
+              runIds: prompt.steers.map(({ queued }) => queued.id),
+              stale: false,
+              isCurrent: readPrompt.pipe(
+                Effect.map(({ steers }) =>
+                  prompt.steers.every((steer, index) => Equal.equals(steer, steers[index])),
+                ),
+              ),
+              accepted: settleJoinedSteers(run, prompt.steers),
+            };
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
-        function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
+        function* (requested: Parameters<typeof session.startTurn>[0], compact = false) {
           const { providerThread: targetThread, retryHandoff } = deliveryTarget;
           const retryHandoffIds = new Set(retryHandoff.handoffs.map((handoff) => handoff.id));
           // Delivery is what first stores a retry handoff; every other one is already stored.
@@ -3770,25 +3802,6 @@ export const layer: Layer.Layer<
           const context = [delivery.context, sideChatContext, turnContext]
             .filter((part) => part !== "")
             .join("\n\n");
-          const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
-          const startInput = noteContinuation ? promptedInput : turnInput;
-          const { resume: _resume, ...contextInput } = startInput;
-          const { message: resumeMessage, resume: _resumeIntent, ...resumeInput } = startInput;
-          const missedAttachments =
-            compact || slashCommand
-              ? []
-              : pendingAttachments(retryHandoff).filter(
-                  (missed) =>
-                    !turnInput.message.attachments.some((current) => current.id === missed.id),
-                );
-          // Like pending history, pending images need a prompt; native resume carries none.
-          const prompted = context !== "" || missedAttachments.length > 0;
-          // A resume that must be prompted still needs a request, or the agent has nothing to do.
-          // A resume has no text of its own; any other start may have steers joined to it.
-          const ownText = turnInput.resume ? userText : turnInput.message.text;
-          const requestText =
-            turnInput.resume && prompted && ownText === "" ? RESUME_PROMPT : ownText;
-          const text = slashCommand ? ownText : withInlineContext(context, requestText);
           let offerRecorded = false;
           const onPromptOffer = Effect.suspend(() => {
             // An adapter can send the same prompt again, also after its delivery was recorded.
@@ -3815,15 +3828,34 @@ export const layer: Layer.Layer<
               ),
             );
           });
-          const operation =
-            turnInput.resume && !prompted
+          const send = Effect.fn("ProviderTurnStartService.send")((turnInput: typeof requested) => {
+            const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
+            const startInput = noteContinuation ? promptedInput : turnInput;
+            const { resume: _resume, ...contextInput } = startInput;
+            const { message: resumeMessage, resume: _resumeIntent, ...resumeInput } = startInput;
+            const missedAttachments =
+              compact || slashCommand
+                ? []
+                : pendingAttachments(retryHandoff).filter(
+                    (missed) =>
+                      !turnInput.message.attachments.some((current) => current.id === missed.id),
+                  );
+            // Like pending history, pending images need a prompt; native resume carries none.
+            const prompted = context !== "" || missedAttachments.length > 0;
+            // A resume that must be prompted still needs a request, or the agent has nothing to do.
+            // A resume has no text of its own; any other start may have steers joined to it.
+            const ownText = turnInput.resume ? userText : turnInput.message.text;
+            const requestText =
+              turnInput.resume && prompted && ownText === "" ? RESUME_PROMPT : ownText;
+            const text = slashCommand ? ownText : withInlineContext(context, requestText);
+            return turnInput.resume && !prompted
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??
-                Effect.fail(
-                  new ProviderAdapter.ProviderResumeUnsupportedError({
-                    driver: session.driver,
-                    providerThreadId: providerThread.id,
-                  }),
-                ))
+                  Effect.fail(
+                    new ProviderAdapter.ProviderResumeUnsupportedError({
+                      driver: session.driver,
+                      providerThreadId: targetThread.id,
+                    }),
+                  ))
               : start({
                   ...(prompted ? contextInput : startInput),
                   message: {
@@ -3845,6 +3877,30 @@ export const layer: Layer.Layer<
                         ),
                       }),
                 });
+          });
+          // Retry only a prompt we refused at the offer. Keep the same delivery so
+          // inline history survives and native history is not injected twice.
+          const sendOriginal = Effect.gen(function* () {
+            if (!(yield* isCurrentAttemptInStatus("running"))) {
+              return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver: session.driver,
+                threadId: projection.thread.id,
+                providerThreadId: targetThread.id,
+                runId: run.id,
+                refusedBeforePrompt: true,
+              });
+            }
+            const { onPromptOffer: _offer, ...original } = requested;
+            yield* send({
+              ...original,
+              message: { ...requested.message, text: userText, attachments: promptAttachments },
+            });
+          });
+          const operation = joinedPrompt?.stale
+            ? sendOriginal
+            : send(requested).pipe(
+                Effect.catch((error) => (joinedPrompt?.stale ? sendOriginal : Effect.fail(error))),
+              );
           yield* operation.pipe(
             // Clear pending handoff markers for refused prompts so the next turn retains the native session.
             Effect.tapError((error) =>
@@ -4035,28 +4091,10 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
-        ? makeDeliverySession(session, startWithHandoffs)
-        : session;
-      const alone = { steers: [], promptText: userText, attachments: promptAttachments };
-      const readPrompt =
-        attempt.reason === "initial" &&
-        !manualResume &&
-        run.outputSchema === undefined &&
-        run.restartContinuationOfRunId === undefined
-          ? joinWaitingSteers({
-              run,
-              providerMessage,
-              promptText: userText,
-              attachments: promptAttachments,
-              session,
-            }).pipe(
-              Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
-              // The run is already running; left queued, they are steered in once its turn starts.
-              Effect.orElseSucceed(() => alone),
-            )
-          : Effect.succeed(alone);
-      const prompt = yield* readPrompt;
+      const deliverySession =
+        carriesPendingContext || joinedPrompt !== undefined
+          ? makeDeliverySession(session, startWithHandoffs)
+          : session;
       const launch = runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
@@ -4116,20 +4154,7 @@ export const layer: Layer.Layer<
             }),
           ),
         loadUnsettledWork: runControls.loadUnsettledWork,
-        ...(prompt.steers.length === 0
-          ? {}
-          : {
-              joinedPrompt: {
-                runIds: prompt.steers.map(({ queued }) => queued.id),
-                original: { text: userText, attachments: promptAttachments },
-                isCurrent: readPrompt.pipe(
-                  Effect.map(({ steers }) =>
-                    prompt.steers.every((steer, index) => Equal.equals(steer, steers[index])),
-                  ),
-                ),
-                accepted: settleJoinedSteers(run, prompt.steers),
-              },
-            }),
+        ...(joinedPrompt === undefined ? {} : { joinedPrompt }),
         message: {
           messageId: message.id,
           text: prompt.promptText,
