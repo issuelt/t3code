@@ -151,6 +151,33 @@ function seedForkFeatures(database: NodeSqlite.DatabaseSync, baseDir: string, re
       ) VALUES (?, ?, 'Home', 'devReplay', 'full-access', 'default', NULL, ?, ?, NULL, NULL, ?, 'devReplay', NULL)`,
     )
     .run(threadId, project!.id, createdAt, updatedAt, JSON.stringify(thread));
+  // A side chat under Home, so Home's menu offers its activity items.
+  const sideChatId = "home:fixture-side-chat";
+  database
+    .prepare(
+      `INSERT INTO orchestration_v2_projection_threads (
+        thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+        active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json,
+        provider_instance_id, fork_run_ids_json
+      ) VALUES (?, ?, 'Check the fixture notes', 'devReplay', 'full-access', 'default', NULL, ?, ?, NULL, NULL, ?, 'devReplay', NULL)`,
+    )
+    .run(
+      sideChatId,
+      project!.id,
+      createdAt,
+      updatedAt,
+      JSON.stringify({
+        ...thread,
+        id: sideChatId,
+        title: "Check the fixture notes",
+        lineage: {
+          parentThreadId: threadId,
+          relationshipToParent: null,
+          rootThreadId: threadId,
+          sideChat: true,
+        },
+      }),
+    );
   const insertMessage = database.prepare(
     `INSERT INTO orchestration_v2_projection_messages (
       message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json

@@ -285,11 +285,13 @@ def fork_feature_checks():
         tap(overflow)
         start_fresh = wait_for(r"^Start fresh$", 10)
         time.sleep(1)
-    # The old app's Home menu holds Start fresh alone; Terminal stays its own menu.
+    # As apps/mobile's Home header: Start fresh and the activity menu, but no thread moves.
+    side_chats = find(r"^Side chats$")
     thread_actions = find(r"^Move to project|^Continue on another machine$")
     record("home-menu", "f5-home-menu",
-           start_fresh is not None and git_button is None and thread_actions is None,
-           f"Start fresh={'shown' if start_fresh is not None else 'missing'}; Git button={'shown' if git_button is not None else 'absent'}; "
+           start_fresh is not None and side_chats is not None and git_button is None and thread_actions is None,
+           f"Start fresh={'shown' if start_fresh is not None else 'missing'}; Side chats={'shown' if side_chats is not None else 'missing'}; "
+           f"Git button={'shown' if git_button is not None else 'absent'}; "
            f"thread actions={'shown' if thread_actions is not None else 'absent'}; texts={all_texts()[:25]}")
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     time.sleep(1)

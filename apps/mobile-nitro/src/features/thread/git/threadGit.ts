@@ -113,7 +113,9 @@ export function useThreadGit(threadRef: ScopedThreadRef, statusEnabled = true) {
       ? formatQueryError(statusResult.cause)
       : null;
   useAtomMount(
-    statusRevalidation(cwd === null ? null : { environmentId: threadRef.environmentId, cwd }),
+    statusRevalidation(
+      cwd === null || !statusEnabled ? null : { environmentId: threadRef.environmentId, cwd },
+    ),
   );
   const actionState = useAtomValue(
     vcsActionManager.stateAtom({ environmentId: threadRef.environmentId, cwd }),

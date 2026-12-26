@@ -842,10 +842,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       : []),
   ];
 
-  // apps/mobile reaches these from its command palette and the thread row; Nitro has no palette.
-  const threadMenuItems = [
-    ...activityMenuItems,
-    ...(hasDevin && editorCwd !== null
+  const devinMenuItems =
+    hasDevin && editorCwd !== null
       ? [
           {
             id: "thread-open-in-devin",
@@ -856,7 +854,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             onPress: () => void openInDevin(),
           },
         ]
-      : []),
+      : [];
+  // apps/mobile reaches these from its command palette and the thread row; Nitro has no palette.
+  const threadMenuItems = [
+    ...activityMenuItems,
+    ...devinMenuItems,
     ...(hasSubagents
       ? [
           {
@@ -1451,6 +1453,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                             disabled: !canOperate,
                             onPress: () => void startFreshHome(),
                           },
+                          // As apps/mobile's Home header: its activity menu stays, thread moves do not.
+                          ...activityMenuItems,
+                          ...devinMenuItems,
                         ],
                       }
                     : {
