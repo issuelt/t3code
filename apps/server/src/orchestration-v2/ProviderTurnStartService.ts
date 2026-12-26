@@ -890,13 +890,13 @@ export const layer: Layer.Layer<
         );
         if (!queued || !attempt || !node || !message) continue;
         const delivered = {
-          ...Struct.omit(message, ["followsThreadSelection"]),
+          ...message,
           runId: run.id,
           nodeId: run.rootNodeId,
           updatedAt: now,
         };
         const item: OrchestrationV2TurnItem = {
-          ...Struct.omit(delivered, ["role", "streaming", "createdAt"]),
+          ...Struct.omit(delivered, ["role", "streaming", "createdAt", "followsThreadSelection"]),
           id: idAllocator.derive.userTurnItem({ messageId: message.id }),
           providerThreadId: run.providerThreadId,
           providerTurnId: null,

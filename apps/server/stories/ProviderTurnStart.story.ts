@@ -253,6 +253,45 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
+  it.effect.each([false, true])(
+    "a dropped startup steer follows a provider switch unless its model was pinned (pinned: %s)",
+    (pinned) => {
+      const thread = Thread.ref("joined-steer-selection");
+      const original = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+      const picked = { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" };
+      const expected = pinned ? original : picked;
+      const startup = Story.make({
+        name: "joined-steer-selection",
+        defaultModel: original,
+        providers: {
+          codex: { scriptOpenSession: true, reportsSteerAcceptance: true },
+          claude: { driver: "claudeAgent" },
+        },
+      });
+      return startup(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "detail", pinned ? { modelSelection: original } : {})),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(thread, "first\n\ndetail"),
+        Story.when(Thread.stop(thread, Thread.ref("other"))),
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.turnInterrupted(thread, { promptDropped: true })),
+        Story.when(Thread.setModel(thread, picked)),
+        Story.when(Thread.resumeQueue(thread)),
+        Story.call(Provider.unloadThread, { threadId: thread }),
+        Story.succeed(Provider.unloadThread),
+        Story.turnStarts(thread, /detail$/, { model: expected.model }),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.projection(thread, (projection) => {
+          assert.deepEqual(projection.thread.modelSelection, expected);
+        }),
+      );
+    },
+  );
+
   it.effect.each(["stream closes", "send now"] as const)(
     "a stopped prompt with no receipt releases the queue on %s",
     (release) => {
