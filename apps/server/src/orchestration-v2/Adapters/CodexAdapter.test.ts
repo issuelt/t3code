@@ -4505,6 +4505,36 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("fails a final 429 when Codex omits turn/completed", () =>
+    Effect.gen(function* () {
+      const { thread, harness } = yield* openCodexHarness({
+        scenario: "terminal-429-without-completion",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            controller.emitError({
+              threadId,
+              turnId,
+              willRetry: false,
+              message: "Too many requests",
+              codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+            }),
+          onTurnInterrupt: ({ threadId, turnId, controller }) =>
+            controller.completeTurn({ threadId, turnId, status: "interrupted" }),
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "account/rateLimits/read"
+              ? Effect.fail(codexRpcError(method, -32600, "Not signed in."))
+              : fallback(),
+        },
+      });
+      const turn = yield* thread.startTurn("Continue.");
+      yield* TestClock.adjust("11 seconds");
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      if (terminal.status === "failed") assert.equal(terminal.failure.class, "usage_limit");
+      assert.lengthOf(harness.terminals(), 1);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   const exhaustedAllowance = {
     limitId: "codex",
     primary: { usedPercent: 100, resetsAt: 2_000_100_000, windowDurationMins: 300 },

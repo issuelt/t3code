@@ -3007,7 +3007,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ]);
   });
 
-  const isStaleQuestionWake = Effect.fn("Orchestrator.isStaleQuestionWake")(function* (
+  const isStaleDelegatedWake = Effect.fn("Orchestrator.isStaleDelegatedWake")(function* (
     projection: Pick<OrchestrationV2ThreadProjection, "thread" | "subagents">,
     messageId: MessageId,
     notification: OrchestrationV2ThreadProjection["messages"][number]["notification"],
@@ -3016,6 +3016,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return false;
     const source = notification.source;
     const threadId = projection.thread.id;
+    if (source.providerLimit) {
+      if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null)
+        return true;
+      const { subagents } = yield* projectionStore
+        .getThreadRecords(threadId, ["subagents"], { subagentIds: source.taskIds })
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      for (const task of subagents) {
+        if (
+          task.result !== null ||
+          task.completionDelivery?.state === "disposed" ||
+          task.cancelledRunId !== undefined
+        )
+          continue;
+        if (task.remoteChild !== undefined) return false;
+        if (task.childThreadId === null) continue;
+        const child = yield* projectionStore
+          .getThreadShell(task.childThreadId)
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+        if (child?.providerLimit) return false;
+      }
+      return true;
+    }
     const task =
       projection.subagents.find((candidate) => source.taskIds.includes(candidate.id)) ??
       // Command projections omit settled tasks whose result was already handed over.
@@ -3044,7 +3066,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
-  const cancelStaleQuestionWakes = Effect.fn("Orchestrator.cancelStaleQuestionWakes")(function* (
+  const cancelStaleDelegatedWakes = Effect.fn("Orchestrator.cancelStaleDelegatedWakes")(function* (
     projection: OrchestrationV2ThreadProjection,
   ) {
     const events = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
@@ -3053,11 +3075,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
       if (
         message === undefined ||
-        !(yield* isStaleQuestionWake(projection, message.id, message.notification).pipe(
+        !(yield* isStaleDelegatedWake(projection, message.id, message.notification).pipe(
           // A child thread read must not fail the parent's unrelated next queued run.
           Effect.catchTags({
             OrchestratorProjectionError: (cause) =>
-              Effect.logWarning("Failed to check a queued task question wake", {
+              Effect.logWarning("Failed to check a queued delegated task notice", {
                 runId: run.id,
                 cause,
               }).pipe(Effect.as(false)),
@@ -3134,7 +3156,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
 
-      if (yield* cancelStaleQuestionWakes(projection)) {
+      if (yield* cancelStaleDelegatedWakes(projection)) {
         projection = yield* readCommandProjection(threadId, recentRuns);
       }
       const deferred = rewindStarts.get(threadId);
@@ -8955,7 +8977,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
     }
-    if (yield* isStaleQuestionWake(projection, command.messageId, command.notification)) {
+    if (yield* isStaleDelegatedWake(projection, command.messageId, command.notification)) {
       yield* emit(
         events,
         command,
@@ -9517,11 +9539,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "queue_after_active" };
       }
     }
+    const limitNotice =
+      command.creationSource === "server" &&
+      command.notification?.source.kind === "delegated_task" &&
+      command.notification.source.providerLimit === true &&
+      command.deliveryIntent === "steer" &&
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "start_immediately");
     if (
       command.notification !== undefined &&
       (command.createdBy !== "agent" ||
         (command.creationSource !== "server" && command.creationSource !== "provider") ||
         (dispatchMode.type !== "queue_after_active" &&
+          !limitNotice &&
           !(
             command.restartContinuationOfRunId !== undefined &&
             dispatchMode.type === "start_immediately"

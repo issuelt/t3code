@@ -100,6 +100,7 @@ import {
   codexMcpToolApprovalKey,
   CodexSettings,
 } from "@t3tools/contracts/settings";
+import { isProviderLimitFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
@@ -1585,6 +1586,7 @@ interface ActiveCodexTurnContext extends CodexSteerState {
   latestAgentMessageId?: string;
   latestProviderFailure?: {
     readonly needsQuotaCheck?: boolean;
+    readonly refusal?: true;
     readonly nativeMessage: string;
     readonly nativeCode: string | null;
     readonly errorInfo?: CodexErrorInfo | null;
@@ -3499,6 +3501,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         ) {
           // A native goal follow-up can make progress after its retry row has closed.
           context.modelOutputSinceLateInterrupt ??= true;
+          if (context.latestProviderFailure?.refusal) delete context.latestProviderFailure;
           const providerRetry = yield* Ref.modify(providerRetries, (current) => {
             const retry = current.get(context.providerTurnId);
             if (retry === undefined) {
@@ -6781,8 +6784,17 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   payload.error,
                 ),
               };
+              if (
+                codexErrorHttpStatus(payload.error.codexErrorInfo) === 429 ||
+                isProviderLimitFailure(context.latestProviderFailure.failure)
+              ) {
+                const failure = { ...context.latestProviderFailure, refusal: true as const };
+                context.latestProviderFailure = failure;
+                yield* watchRefusalEnd(context, failure);
+              }
               return;
             }
+            if (context.latestProviderFailure?.refusal) delete context.latestProviderFailure;
             const updatedAt = yield* DateTime.now;
             const previous = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
             const progress = parseCodexRetryProgress(payload.error.message);
@@ -8521,7 +8533,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           readonly continueRun?: boolean;
           readonly reportedAgentItemIds?: ReadonlySet<string>;
           readonly stalledRetry?: {
-            readonly state: ActiveCodexProviderRetry;
+            readonly state?: ActiveCodexProviderRetry;
             readonly failure: NonNullable<ActiveCodexTurnContext["latestProviderFailure"]>;
           };
         }) =>
@@ -8538,7 +8550,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 // Checked under the permit so item/started cannot clear the retry mid-finalize.
                 const retries = yield* Ref.get(providerRetries);
                 if (
-                  retries.get(input.context.providerTurnId) !== input.stalledRetry.state ||
+                  (input.stalledRetry.state === undefined
+                    ? input.context.turnRetryPending !== undefined ||
+                      input.context.latestProviderFailure !== input.stalledRetry.failure
+                    : retries.get(input.context.providerTurnId) !== input.stalledRetry.state) ||
                   (yield* Ref.get(interruptingNativeTurns)).has(input.nativeTurnId)
                 )
                   return;
@@ -8903,6 +8918,26 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return interruptAfterFinalize;
             }),
           );
+
+        // A non-retrying refusal may be the last frame. Give turn/completed time to deliver
+        // its richer failure, then settle even if Codex never sends it.
+        const watchRefusalEnd = Effect.fn("CodexAdapter.watchRefusalEnd")(
+          function* (
+            context: ActiveCodexTurnContext,
+            failure: NonNullable<ActiveCodexTurnContext["latestProviderFailure"]>,
+          ) {
+            yield* Effect.sleep("10 seconds");
+            const interrupt = yield* finalizeCodexTurn({
+              context,
+              nativeTurnId: context.nativeTurnId,
+              status: "failed",
+              completedAt: yield* DateTime.now,
+              stalledRetry: { failure },
+            });
+            if (interrupt !== undefined) yield* interrupt;
+          },
+          Effect.forkIn(scope, { startImmediately: true }),
+        );
 
         const watchProviderRetry = Effect.fn("CodexAdapter.watchProviderRetry")(
           function* (context: ActiveCodexTurnContext, state: ActiveCodexProviderRetry) {

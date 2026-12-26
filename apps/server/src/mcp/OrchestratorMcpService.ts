@@ -105,7 +105,7 @@ import {
 } from "@t3tools/shared/model";
 import { foldSearchText } from "@t3tools/shared/path";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { activeProviderLimit, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -1588,6 +1588,7 @@ function threadDetail(
     ...(shell.pinnedAt != null ? { pinned: true } : {}),
     ...(threadGroups && shell.group ? { group: shell.group } : {}),
     ...(backgroundWork.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
+    ...(shell.providerLimit ? { providerLimit: shell.providerLimit } : {}),
     ...(pendingBackgroundTasks.length === 0 ? {} : { pendingBackgroundTasks }),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
     updatedAt: DateTime.formatIso(projection.thread.updatedAt),
@@ -2721,6 +2722,21 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const providerLimitForRun = Effect.fn("OrchestratorMcpService.providerLimitForRun")(function* (
+    run: OrchestrationV2Run | null | undefined,
+  ) {
+    if (run?.status !== "running" || run.rootNodeId === null) return {};
+    const { turnItems } = yield* threadManagement
+      .getThreadRecords(run.threadId, ["turnItems"], {
+        turnItemRunId: run.id,
+        turnItemTypes: ["error"],
+        turnItemStatuses: ["running"],
+      })
+      .pipe(Effect.mapError(threadManagementFailure));
+    const providerLimit = activeProviderLimit(run, turnItems);
+    return providerLimit ? { providerLimit } : {};
+  });
+
   const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
@@ -2888,6 +2904,15 @@ const make = Effect.gen(function* () {
       childNodeId: task.id,
       status,
       workState,
+      ...(status === "running"
+        ? yield* providerLimitForRun(
+            (followupRuns ?? childControls.runs).find(
+              (run) =>
+                run.status === "running" &&
+                (run.delegatedTaskId === undefined || run.delegatedTaskId === task.id),
+            ),
+          )
+        : {}),
       hasPendingChildRuns: hasPendingChildRuns(childControls, childRun),
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
@@ -3031,12 +3056,10 @@ const make = Effect.gen(function* () {
     waitTimedOut: boolean,
     acknowledgeTerminal: boolean,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+    const remote = task.result === null ? yield* remoteDelegation.runStatus(scope, task) : null;
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? workingTaskStatus(
-            (yield* remoteDelegation.runStatus(scope, task)) ??
-              (task.status === "pending" ? "queued" : "running"),
-          )
+        ? workingTaskStatus(remote?.status ?? (task.status === "pending" ? "queued" : "running"))
         : task.status === "completed" ||
             task.status === "failed" ||
             task.status === "cancelled" ||
@@ -3090,6 +3113,7 @@ const make = Effect.gen(function* () {
       childNodeId: task.id,
       status,
       workState: terminal ? "result_available" : "working",
+      ...(remote?.providerLimit ? { providerLimit: remote.providerLimit } : {}),
       hasPendingChildRuns: false,
       providerInstanceId: task.providerInstanceId,
       model: task.model,
@@ -5053,6 +5077,7 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         runId: result.run?.id ?? null,
         status,
+        ...(yield* providerLimitForRun(result.run)),
         ...(result.pendingQuestionRequestIds === undefined
           ? {}
           : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),

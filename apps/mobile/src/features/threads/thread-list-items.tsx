@@ -48,7 +48,10 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
-import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
+import {
+  shouldRecedeThreadListRow,
+  threadLimitRetryTime,
+} from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { StackActions, useNavigation } from "@react-navigation/native";
@@ -327,6 +330,7 @@ export type ThreadRowStatusValue =
   | {
       readonly kind: "run";
       readonly label: StatusLabel;
+      readonly retryTime?: string;
       /** When the timer after the label started, or null for no timer. */
       readonly timerStartedAt: string | null;
     };
@@ -389,6 +393,7 @@ export function ThreadRowStatus(props: {
         )}
       >
         {label.label === null ? null : m(label.label)}
+        {value.retryTime}
         {value.timerStartedAt === null ? null : (
           <ThreadListDuration
             environmentId={props.environmentId}
@@ -1654,9 +1659,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     // A completion read from rows that are still checking in can be old news.
     unread: isUnread && !syncing,
   });
+  const retryTime = status === "limited" ? threadLimitRetryTime(thread) : "";
   const statusLabel = statusEntry && {
     ...statusEntry,
-    label: statusEntry.label === null ? null : m(statusEntry.label),
+    label: statusEntry.label === null ? null : m(statusEntry.label) + retryTime,
   };
   const recede = shouldRecedeThreadListRow({
     status,
@@ -2455,6 +2461,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       value={{
         kind: "run",
         label: statusEntry,
+        retryTime,
         timerStartedAt:
           status === "preparing" || status === "working"
             ? resolveThreadWorkingStartedAt(thread)

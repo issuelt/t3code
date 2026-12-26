@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type {
+  OrchestrationV2ProviderLimit,
   OrchestrationV2RemoteTaskChild,
   OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
@@ -50,6 +51,10 @@ import {
   taskPrompt,
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
+import {
+  LIMIT_NOTICE_DELAY_MS,
+  makeLimitReporter,
+} from "../orchestration-v2/DelegatedTaskLimits.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -181,7 +186,10 @@ export class RemoteDelegation extends Context.Service<
     readonly runStatus: (
       scope: ThreadScope,
       task: OrchestrationV2Subagent,
-    ) => Effect.Effect<OrchestratorMcpThreadRun["status"] | null>;
+    ) => Effect.Effect<{
+      readonly status: OrchestratorMcpThreadRun["status"];
+      readonly providerLimit?: OrchestrationV2ProviderLimit;
+    } | null>;
     /**
      * Follows every open remote task until it ends, including after a
      * restart, and a finished one again when a Stop here owes it a stop there.
@@ -221,6 +229,7 @@ const make = Effect.gen(function* () {
   );
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
+  const reportLimit = yield* makeLimitReporter(threads.dispatch, projections);
   const resultLocks = yield* KeyedLock.make<string>();
 
   // One follower runs per open task and holds what it read across a wait of
@@ -990,7 +999,8 @@ const make = Effect.gen(function* () {
       const noDefect = Effect.sync(() => {
         defects = 0;
       });
-      return followOnce(parentThreadId, taskId, questions).pipe(
+      const notice = { since: "" };
+      return followOnce(parentThreadId, taskId, questions, notice).pipe(
         Effect.tap(noDefect),
         // `false` means it is still running there: follow again straight away.
         Effect.repeat({ while: (done) => !done }),
@@ -1045,6 +1055,7 @@ const make = Effect.gen(function* () {
     parentThreadId: ThreadId,
     taskId: NodeId,
     questions: Set<RuntimeRequestId>,
+    notice: { since: string },
   ) {
     const sequence = yield* threads.getThreadEventSequence(parentThreadId);
     const { thread, task } = yield* readTask(parentThreadId, taskId);
@@ -1126,6 +1137,20 @@ const make = Effect.gen(function* () {
       .pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;
+    const limit = waited.providerLimit;
+    if (
+      limit &&
+      limit.since !== notice.since &&
+      DateTime.toEpochMillis(yield* DateTime.now) - Date.parse(limit.since) >= LIMIT_NOTICE_DELAY_MS
+    ) {
+      notice.since = limit.since;
+      yield* reportLimit(
+        parentThreadId,
+        task.providerInstanceId,
+        { taskId, limit },
+        remote.environmentId,
+      );
+    }
     if (waited.pendingQuestionRequestIds !== undefined) {
       yield* syncQuestions(parentThreadId, taskId, questions, waited.pendingQuestionRequestIds);
     }
@@ -1361,7 +1386,14 @@ const make = Effect.gen(function* () {
         remote.environmentId,
         { threadId: remote.threadId, limit: 1, runLimit: 50 },
       );
-      return read.recentRuns.find((run) => run.runId === remote.runId)?.status ?? null;
+      const run = read.recentRuns.find((run) => run.runId === remote.runId);
+      if (!run) return null;
+      return {
+        status: run.status,
+        ...(read.thread.activeRunId === run.runId && read.thread.providerLimit
+          ? { providerLimit: read.thread.providerLimit }
+          : {}),
+      };
     },
     Effect.orElseSucceed(() => null),
   );

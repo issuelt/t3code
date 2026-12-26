@@ -887,7 +887,16 @@ export const layer: Layer.Layer<
                   threadId: input.event.turnItem.threadId,
                   payload: capToolItemForStorage(
                     boundFileChangeForStorage(
-                      stripUnservedToolOutputImageBytes(input.event.turnItem),
+                      stripUnservedToolOutputImageBytes(
+                        input.event.rateLimited &&
+                          input.event.turnItem.type === "error" &&
+                          input.event.turnItem.retry
+                          ? {
+                              ...input.event.turnItem,
+                              retry: { ...input.event.turnItem.retry, rateLimited: true },
+                            }
+                          : input.event.turnItem,
+                      ),
                     ),
                   ),
                   runId: input.event.turnItem.runId,

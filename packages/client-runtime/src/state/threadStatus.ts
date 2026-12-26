@@ -1,3 +1,4 @@
+import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
 import { hasUnseenRunFailure } from "./threadSettled.ts";
 
@@ -82,11 +83,20 @@ export function resolveThreadRequest(thread: ThreadListStatusInput) {
   return null;
 }
 
+export function threadLimitRetryTime(
+  thread: Pick<ThreadListStatusInput, "runtime">,
+  format: (iso: string) => string = formatMessageTimestamp,
+): string {
+  const retryAt = thread.runtime?.providerLimit?.retryAt;
+  return retryAt ? ` ↻ ${format(retryAt)}` : "";
+}
+
 export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadListStatus {
   const request = resolveThreadRequest(thread);
   if (request) return request;
   const connectionStatus = resolveThreadConnectionStatus(thread);
   if (connectionStatus !== null) return connectionStatus;
+  if (thread.runtime?.status === "running" && thread.runtime.providerLimit) return "limited";
   if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) {
     return "waiting";
   }

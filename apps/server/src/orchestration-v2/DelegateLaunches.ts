@@ -10,6 +10,7 @@ import {
   usageReports,
   workspaceUsage,
 } from "@t3tools/provider-core/server/usageLimits";
+import { isProviderLimitFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import { exhaustedUsageWindow, windowLimitsModel } from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -46,15 +47,6 @@ type FailureItem = Pick<
   "id" | "providerThreadId" | "startedAt" | "status" | "retry" | "failure" | "updatedAt"
 >;
 
-const pressureCodes = new Set([
-  "serverOverloaded",
-  "429",
-  "api_error_529",
-  "overloaded",
-  "rate_limit",
-  "provider.rate-limit",
-]);
-
 type LimitSignal =
   | FailureItem
   | { readonly resetAt: string | null; readonly updatedAt: DateTime.Utc; readonly model: string };
@@ -73,15 +65,7 @@ function retryAt(item: LimitSignal, rateLimited: boolean, timedRetries?: Map<str
   if (item.status !== "failed") timedRetries?.delete(key);
   if (item.status !== "failed" && !(item.status === "running" && item.retry)) return;
   const { failure } = item;
-  if (
-    !rateLimited &&
-    failure.class !== "usage_limit" &&
-    !pressureCodes.has(failure.code ?? "") &&
-    !/\b(?:HTTP(?: status)?[: ]+429|429 Too Many Requests|rate limit exceeded)\b/i.test(
-      failure.message,
-    )
-  )
-    return;
+  if (!rateLimited && !isProviderLimitFailure(failure)) return;
   const at = DateTime.toEpochMillis(item.updatedAt);
   const reset = failure.resetAt == null ? 0 : Date.parse(failure.resetAt);
   // A terminal can retain a retry for an unrelated error. Only suppress the

@@ -627,7 +627,7 @@ const ACKNOWLEDGED_THREAD_EVENTS: ReadonlySet<string> = new Set<
 export function isSubagentTranscriptEvent(event: OrchestrationV2StoredEvent["event"]): boolean {
   switch (event.type) {
     case "turn-item.updated":
-      return !turnItemCanChangeUserWait(event.payload);
+      return event.payload.type !== "error" && !turnItemCanChangeUserWait(event.payload);
     // A provider-native subagent's runless root turn is its shell activity.
     case "node.updated":
       return event.payload.kind !== "root_turn" || event.payload.runId !== null;

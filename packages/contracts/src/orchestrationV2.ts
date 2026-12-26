@@ -1726,6 +1726,7 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
     Schema.Struct({
       kind: Schema.Literal("delegated_task"),
       taskIds: Schema.Array(NodeId),
+      providerLimit: Schema.optional(Schema.Literal(true)),
       childThreadId: Schema.optional(ThreadId),
     }),
     Schema.Struct({
@@ -2084,7 +2085,15 @@ export const OrchestrationV2ProviderFailure = Schema.Struct({
 });
 export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
 
+/** A live retry, separate from the quota reset time on a failed run. */
+export const OrchestrationV2ProviderLimit = Schema.Struct({
+  since: IsoDateTime,
+  retryAt: Schema.optional(IsoDateTime),
+});
+export type OrchestrationV2ProviderLimit = typeof OrchestrationV2ProviderLimit.Type;
+
 export const OrchestrationV2ProviderRetry = Schema.Struct({
+  rateLimited: Schema.optional(Schema.Literal(true)),
   attempt: PositiveInt,
   maxAttempts: Schema.NullOr(PositiveInt),
   retryDelayMs: Schema.NullOr(NonNegativeInt),
@@ -2879,6 +2888,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
     Schema.NullOr(Schema.Literals(["preparing", "starting", "running", "waiting"])),
   ),
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
+  providerLimit: Schema.optional(Schema.NullOr(OrchestrationV2ProviderLimit)),
   /** Set only while some run blocks a user-started move, a queued one held after Stop included. */
   handoffBlocked: Schema.optional(Schema.Literal(true)),
   status: OrchestrationV2ShellThreadStatus,
@@ -2975,6 +2985,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activityRunStartedAt: OrchestrationV2ThreadShell.fields.activityRunStartedAt,
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,
   blockedOnThreadWait: OrchestrationV2ThreadShell.fields.blockedOnThreadWait,
+  providerLimit: OrchestrationV2ThreadShell.fields.providerLimit,
   handoffBlocked: OrchestrationV2ThreadShell.fields.handoffBlocked,
   status: Schema.optionalKey(OrchestrationV2ThreadShell.fields.status),
   lastError: OrchestrationV2ThreadShell.fields.lastError,
