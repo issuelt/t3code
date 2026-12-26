@@ -15038,17 +15038,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         SELECT run.payload_json
         FROM orchestration_v2_projection_threads AS thread
         JOIN orchestration_v2_projection_runs AS run ON run.run_id = (
-          SELECT candidate.run_id FROM orchestration_v2_projection_runs AS candidate
-          WHERE candidate.thread_id = thread.thread_id
-            AND candidate.completed_at IS NOT NULL
-            AND candidate.status <> 'rolled_back'
-            AND (
-              candidate.status = 'failed' OR EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_messages AS message
-                WHERE message.run_id = candidate.run_id AND message.role = 'assistant'
+          WITH results AS NOT MATERIALIZED (
+            SELECT run_id, completed_at, ordinal, status, payload_json
+            FROM orchestration_v2_projection_runs AS candidate
+            WHERE candidate.thread_id = thread.thread_id
+              AND (candidate.completed_at IS NULL) = 0
+              AND candidate.status <> 'rolled_back'
+              AND (
+                candidate.status = 'failed' OR EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_messages AS message
+                  WHERE message.run_id = candidate.run_id AND message.role = 'assistant'
+                )
               )
-            )
-          ORDER BY candidate.completed_at DESC, candidate.ordinal DESC LIMIT 1
+          )
+          -- Migration 84 orders executed runs by completion time. Check the statuses
+          -- it omits separately so a stored reply on one of them still counts.
+          SELECT run_id FROM (
+            SELECT run_id, completed_at, ordinal FROM results
+            WHERE status <> 'queued'
+              AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+            UNION ALL
+            SELECT run_id, completed_at, ordinal FROM results
+            WHERE status IN ('queued', 'cancelled')
+              AND (status = 'queued' OR json_extract(payload_json, '$.startedAt') IS NULL)
+            ORDER BY completed_at DESC, ordinal DESC LIMIT 1
+          )
         )
         WHERE thread.deleted_at IS NULL AND thread.thread_id IN ${sql.in(threadIds)}
       `;

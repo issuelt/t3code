@@ -2469,7 +2469,7 @@ const latestRunResultsSkipUnfinishedRuns = Effect.gen(function* () {
   });
   const addRun = Effect.fn("addRun")(function* (
     ordinal: number,
-    status: "completed" | "running" | "rolled_back",
+    status: "completed" | "running" | "rolled_back" | "failed" | "cancelled",
     messages: ReadonlyArray<{ readonly text: string; readonly streaming: boolean }>,
     finishedAfterSeconds = 0,
   ) {
@@ -2495,7 +2495,7 @@ const latestRunResultsSkipUnfinishedRuns = Effect.gen(function* () {
         activeAttemptId: null,
         status,
         requestedAt: now,
-        startedAt: now,
+        startedAt: status === "cancelled" ? null : now,
         completedAt: finished ? DateTime.add(now, { seconds: finishedAfterSeconds }) : null,
         checkpointId: null,
         contextHandoffId: null,
@@ -2539,13 +2539,22 @@ const latestRunResultsSkipUnfinishedRuns = Effect.gen(function* () {
   yield* addRun(3, "running", [{ text: "Still checking", streaming: true }]);
   yield* addRun(4, "completed", [{ text: "Finished first.", streaming: false }], 10);
 
-  assert.deepEqual(
-    (yield* store.getLatestRunsWithResult([
-      threadId,
-      ThreadId.make("thread:latest-run-results:none"),
-    ])).map((run) => run.id),
-    [reported],
+  const latest = store
+    .getLatestRunsWithResult([threadId, ThreadId.make("thread:latest-run-results:none")])
+    .pipe(Effect.map((runs) => runs.map((run) => run.id)));
+  const traced = traceSqlStatements();
+  assert.deepEqual(yield* latest.pipe(Effect.withTracer(traced.tracer)), [reported]);
+  const plan = yield* queryPlan(
+    traced.statements.find((query) => query.includes("SELECT run.payload_json")),
   );
+  assert.include(plan.join("\n"), "runs_last_executed_idx (thread_id=? AND <expr>=?");
+  assert.include(plan.join("\n"), "runs_thread_status_idx (thread_id=? AND status=?)");
+
+  // A reply on a cancellation before start is outside the last-executed index. It wins a tie by ordinal.
+  const cancelled = yield* addRun(5, "cancelled", [{ text: "Cancelled.", streaming: false }], 60);
+  assert.deepEqual(yield* latest, [cancelled]);
+  const failed = yield* addRun(6, "failed", [], 70);
+  assert.deepEqual(yield* latest, [failed]);
 });
 const guestShareLookupUsesAnIndex = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
