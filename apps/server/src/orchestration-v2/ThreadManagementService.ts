@@ -256,6 +256,7 @@ export interface CoordinationResultInput {
   readonly routine?: boolean;
   /** The responder waits on a question or approval, or its answer could not be read whole. */
   readonly asks?: boolean;
+  readonly queue?: boolean;
   /** Names a direct reply, so each one is delivered once. */
   readonly replyMessageId?: MessageId;
   readonly text: string;
@@ -1580,11 +1581,15 @@ const make = Effect.gen(function* () {
 
   const restartContinuationState = Effect.fn("ThreadManagementService.restartContinuationState")(
     function* (threadId: ThreadId, runId: RunId) {
-      const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
-      if (runs.some((run) => run.restartContinuationOfRunId === runId)) return "continued" as const;
-      const run = runs.find((candidate) => candidate.id === runId);
-      return run?.status === "interrupted" && (yield* orchestrator.restartContinuationPending(run))
-        ? ("pending" as const)
+      // Recovery cancels the old run. Check its effect first: a continuation committed
+      // while we read must win over a terminal result from the cut run.
+      if (yield* orchestrator.restartContinuationPending({ id: runId })) return "pending" as const;
+      const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"], {
+        runIds: [runId],
+        includeRestartContinuations: true,
+      });
+      return runs.some((run) => run.restartContinuationOfRunId === runId)
+        ? ("continued" as const)
         : ("none" as const);
     },
   );
@@ -1688,8 +1693,7 @@ const make = Effect.gen(function* () {
         },
         text: input.text,
         attachments: [],
-        // Home answers the user's turn as results arrive; elsewhere a result waits its turn.
-        mode: forHome ? "auto" : "queue",
+        mode: !forHome && input.queue ? "queue" : "auto",
         createdBy: "system",
         creationSource: "server",
       });
@@ -1912,7 +1916,7 @@ const make = Effect.gen(function* () {
     const watchRunInterrupt = (run: OrchestrationV2Run) => {
       Queue.offerUnsafe(runInterrupts, run);
     };
-    // Stop discards an unread steer after its run ended, and a delivery effect settles without an
+    // A steer may move to the queue after its run ends, and a delivery effect settles without an
     // event. Watched only while a steer blocks the wait, as turn items stream constantly.
     const steerDeliveries = yield* Queue.sliding<{
       readonly runId: RunId;

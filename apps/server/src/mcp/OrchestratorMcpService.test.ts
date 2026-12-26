@@ -70,6 +70,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
@@ -5092,7 +5093,7 @@ describe("OrchestratorMcpService thread stop", () => {
                 completedAt: null,
               },
             }).pipe(Effect.asVoid),
-          steerTurn: () => Effect.die("unused"),
+          steerTurn: () => Effect.void,
           interruptTurn: () => Effect.void,
           respondToRuntimeRequest: () => Effect.die("unused"),
           readThreadSnapshot: () => Effect.die("unused"),
@@ -5101,6 +5102,118 @@ describe("OrchestratorMcpService thread stop", () => {
         };
       }),
   });
+
+  it.effect("steers requests and their own replies between three busy threads", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("mcp-busy-requests");
+      const layerTest = layerIsolatedMcpEnvironment({
+        name: "mcp-busy-requests",
+        adapters: [liveAdapter(cwd)],
+      });
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const first = ThreadId.make("requester-one");
+        const second = ThreadId.make("requester-two");
+        const scope = (id: ThreadId): McpInvocationScope => ({
+          environmentId: defaultEnvDescriptor.environmentId,
+          requestNamespace: `provider-session:${id}`,
+          thread: {
+            threadId: id,
+            providerSessionId: `provider-session:${id}`,
+            providerInstanceId: instanceId,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        });
+        const running = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.take(3),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        for (const id of [first, second, threadId]) {
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${id}`),
+            threadId: id,
+            projectId: ProjectId.make("project:busy-requests"),
+            title: "Busy",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`start:${id}`),
+            threadId: id,
+            messageId: MessageId.make(`message:${id}`),
+            text: "Work",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        yield* worker.drain();
+        yield* Fiber.join(running);
+        const queued = yield* service.sendToThread(scope(first), {
+          threadId,
+          message: "Later",
+          mode: "queue",
+        });
+        if (queued.delivery !== "queued") return assert.fail("expected an explicit queue");
+        const a = yield* service.sendToThread(scope(first), { threadId, message: "First" });
+        const b = yield* service.sendToThread(scope(second), {
+          threadId,
+          message: "Second",
+          mode: "auto",
+        });
+        assert.deepEqual([a.delivery, b.delivery], ["steered", "steered"]);
+        yield* worker.drain();
+        for (const [id, request, answer] of [
+          [second, b, "Two"],
+          [first, a, "One"],
+        ] as const) {
+          const reply = { threadId: id, replyToMessageId: request.messageId, message: answer };
+          const sent = yield* service.sendToThread(scope(threadId), reply);
+          assert.equal(sent.delivery, "steered");
+          yield* service.sendToThread(scope(threadId), reply);
+          const received = yield* orchestrator.getThreadProjection(id);
+          assert.deepEqual(
+            received.messages
+              .filter((message) => message.coordination?.kind === "response")
+              .map((message) => message.text),
+            [answer],
+          );
+          assert.equal(received.runs.length, 1);
+        }
+        yield* worker.drain();
+        yield* orchestrator.dispatch({
+          type: "queued-run.cancel",
+          commandId: CommandId.make("cancel:later"),
+          threadId,
+          runId: RunId.make(queued.runId),
+        });
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const cancellations = (yield* outbox.listByCommandId(
+          CommandId.make("cancel:later"),
+        )).flatMap(({ request }) => (request.type === "coordination.result" ? [request] : []));
+        assert.equal(cancellations.length, 1);
+        assert.equal(cancellations[0]?.requester.threadId, first);
+        assert.equal(cancellations[0]?.requestMessageId, queued.messageId);
+        assert.match(cancellations[0]!.text, /Busy.*Later.*never read/);
+      }).pipe(Effect.provide(layerTest));
+    }),
+  );
 
   it.effect(
     "t3_thread_interrupt stop reports the run it interrupted on a running turn with a queued message",

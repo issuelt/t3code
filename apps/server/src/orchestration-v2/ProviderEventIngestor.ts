@@ -44,7 +44,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { isLaunchNoticeItem, isUserSteer } from "./NotificationMailbox.ts";
+import { isCompletionNoticeItem, requeueIfUnread } from "./NotificationMailbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
@@ -946,7 +946,8 @@ export const layer: Layer.Layer<
                 (item.status !== "pending" && item.status !== "completed") ||
                 // A dropped prompt stays pending until it moves to the queue or a late receipt arrives.
                 (input.event.status === "cancelled" &&
-                  (isLaunchNoticeItem(item) || (item.type === "user_message" && isUserSteer(item))))
+                  (isCompletionNoticeItem(item) ||
+                    (item.type === "user_message" && requeueIfUnread(item))))
               ) {
                 return [];
               }

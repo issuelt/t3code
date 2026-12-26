@@ -57,6 +57,7 @@ import {
   homeFailure,
   coordinationToolItemTypes,
   requestResults,
+  requestOutcome,
   restartChain,
 } from "./CoordinationDelivery.ts";
 
@@ -776,26 +777,39 @@ const layerBase: Layer.Layer<
                 event.payload.id,
               )
             : { runIds: [event.payload.id] };
-          const { messages } = yield* projectionStore.getThreadRecords(
+          const { messages, thread } = yield* projectionStore.getThreadRecords(
             event.threadId,
             ["messages"],
             { messageRunIds: chain.runIds, messageRoles: ["user"] },
           );
-          const { turnItems: toolItems } = yield* projectionStore.getThreadRecords(
+          if (!messages.some((message) => message.coordination?.kind === "request")) continue;
+          const { turnItems } = yield* projectionStore.getThreadRecords(
             event.threadId,
             ["turnItems"],
             {
               turnItemRunIds: chain.runIds,
-              turnItemTypes: coordinationToolItemTypes,
-              turnItemStatuses: ["completed"],
+              turnItemTypes: [...coordinationToolItemTypes, "user_message"],
+              turnItemStatuses: ["completed", "pending", "cancelled"],
             },
           );
+          const steers = turnItems.flatMap((item) =>
+            item.type === "user_message" &&
+            (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
+              ? [item]
+              : [],
+          );
+          const steered = new Set(steers.map((item) => item.messageId));
+          // Pending steers move to their own run, which owns the answer.
+          const unread = new Set(
+            steers.filter((item) => item.status !== "completed").map((item) => item.messageId),
+          );
           const results = requestResults({
-            messages,
+            messages: messages.filter((message) => !unread.has(message.id)),
+            steered,
             sourceRunId: event.payload.id,
             failed: event.payload.status === "failed",
             text: event.payload.status,
-            toolItems,
+            toolItems: turnItems.filter((item) => item.type !== "user_message"),
           });
           if (results.length === 0) continue;
           const { messages: output } = yield* projectionStore.getThreadRecords(
@@ -827,11 +841,25 @@ const layerBase: Layer.Layer<
                         }),
                       }
                     : {
-                        text:
-                          event.payload.status === "completed" ||
-                          !isHomeThreadId(result.requester.threadId)
-                            ? text
-                            : cutShort(event.payload.status, text),
+                        text: requestOutcome({
+                          title: thread.title,
+                          status: event.payload.status,
+                          request:
+                            messages.find((message) => message.id === result.requestMessageId)
+                              ?.text ?? result.requestMessageId,
+                          cancelledInQueue:
+                            event.payload.status === "cancelled" &&
+                            event.payload.startedAt === null &&
+                            event.payload.userMessageId === result.requestMessageId,
+                          separateReply:
+                            steered.has(result.requestMessageId) &&
+                            !isHomeThreadId(result.requester.threadId),
+                          text:
+                            event.payload.status === "completed" ||
+                            !isHomeThreadId(result.requester.threadId)
+                              ? text
+                              : cutShort(event.payload.status, text),
+                        }),
                       }),
                   ...(event.payload.status === "completed" &&
                   isHomeThreadId(result.requester.threadId)

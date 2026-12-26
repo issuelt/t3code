@@ -219,8 +219,8 @@ import {
 } from "./RestartBackgroundNote.ts";
 import {
   isBufferedProviderNotification,
-  isLaunchCompletion,
-  isUserSteer,
+  isCompletionNotice,
+  requeueIfUnread,
   isUnreadSteer,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
@@ -574,7 +574,9 @@ export interface OrchestratorV2Shape {
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
   /** Stop on a restart-cancelled run with a recovered question emits no run or request update. */
   readonly awaitRunInterrupt: (threadId: ThreadId, runId: RunId) => Effect.Effect<void>;
-  readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
+  readonly restartContinuationPending: (
+    run: Pick<OrchestrationV2Run, "id">,
+  ) => Effect.Effect<boolean>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
   readonly dispatch: (
@@ -4474,10 +4476,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         continue;
       }
       const firstSteer = firstSteers.get(message.id);
-      // Agent and scheduled steers must not wake a stopped thread. Notify their senders instead.
+      // Only untracked agent and scheduled steers still need a resend notice.
       if (
         item.type === "user_message" &&
-        !isUserSteer(message) &&
+        !requeueIfUnread(message) &&
         (yield* projectionStore.hasRunInterruptRequest(threadId, run.id))
       ) {
         const now = yield* DateTime.now;
@@ -4552,7 +4554,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         messageId: message.id,
         steerFollowUpOfRunId: run.id,
         steerFollowUpAfterRunOrdinal: afterRunOrdinal,
-        ...(message.followsThreadSelection === true || isLaunchCompletion(message)
+        ...(message.followsThreadSelection === true || isCompletionNotice(message)
           ? {}
           : { modelSelection: steer?.modelSelection ?? run.modelSelection }),
         text: message.text,
@@ -4570,6 +4572,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: message.scheduledTaskId }),
         ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
         ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
+        ...(message.coordination === undefined ? {} : { coordination: message.coordination }),
       } as const;
       yield* dispatchWithReceiptEffect(followUp).pipe(
         // Older servers recorded planning failures permanently. Only a confirmed
@@ -8102,7 +8105,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const message: OrchestrationV2ConversationMessage = {
           createdBy: input.createdBy,
           creationSource: input.creationSource,
-          ...(isUserSteer(input) && followsThreadSelection ? { followsThreadSelection: true } : {}),
+          ...(requeueIfUnread(input) && followsThreadSelection
+            ? { followsThreadSelection: true }
+            : {}),
           ...(input.delegatedCompletion === undefined
             ? {}
             : { delegatedCompletion: input.delegatedCompletion }),
@@ -8133,7 +8138,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageInput.providerTurnId !== null &&
           session.reportsSteerAcceptance &&
           message.delegatedCompletion === undefined &&
-          (message.notification === undefined || isLaunchCompletion(message));
+          (message.notification === undefined || isCompletionNotice(message));
         const turnItem: OrchestrationV2TurnItem = {
           createdBy: input.createdBy,
           creationSource: input.creationSource,
@@ -8912,14 +8917,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ?.askingProviderThreadId);
     const askingSession = askingScheduledSession(projection, askedOn);
     const askingProviderThreadId = askingSession?.id;
-    const launchNotice = isLaunchCompletion(command);
+    const completionNotice = isCompletionNotice(command);
     let holdFollowUp = false;
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       const message = projection.messages.find((candidate) => candidate.id === command.messageId);
       const request = yield* runInterruptRequest(command, events, command.steerFollowUpOfRunId);
       // An older server did not record the distinction. Preserve its hold.
-      holdFollowUp = request !== undefined && (launchNotice || request.holdQueue !== false);
+      holdFollowUp = request !== undefined && (completionNotice || request.holdQueue !== false);
       if (
         source === undefined ||
         command.dispatchMode.type !== "queue_after_active" ||
@@ -8927,7 +8932,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         message.runId !== source.id ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        (request !== undefined && !launchNotice && !isUserSteer(message))
+        (request !== undefined && !completionNotice && !requeueIfUnread(message))
       ) {
         yield* emit(
           events,
@@ -9365,10 +9370,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
+    // Automatic inter-thread traffic must not abort a tool the recipient is running.
+    const directMessage =
+      command.senderThreadId !== undefined || command.linkedSender !== undefined;
+    if (
+      directMessage &&
+      command.deliveryIntent === "auto" &&
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
+    ) {
+      const targetRunId = dispatchMode.targetRunId;
+      const target = projection.runs.find((run) => run.id === targetRunId);
+      if (
+        dispatchMode.type === "restart_active" ||
+        (target && providerTurnCapabilities(projection, target)?.activeSteeringInterruptsTools)
+      ) {
+        dispatchMode = { type: "queue_after_active" };
+      }
+    }
     // An agent's automatic send must not overtake its own earlier message still queued
     // (e.g. behind /compact), or the agent receives them out of send order. A message it
-    // explicitly queued as a later turn is no such barrier until it has waited too long:
-    // then no agent's auto send steers, so steady steers cannot keep the active run alive.
+    // explicitly queued as a later turn is no such barrier. An old queue limits background
+    // traffic, but cannot block direct messages to an agent that might never end its turn.
     if (
       command.deliveryIntent === "auto" &&
       command.createdBy === "agent" &&
@@ -9380,6 +9402,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const now = DateTime.toEpochMillis(yield* DateTime.now);
       const queuedRuns = pendingRuns.filter((run) => run.explicitQueue !== true);
       if (
+        !directMessage &&
         pendingRuns.some(
           (run) =>
             run.steerWhenReadyRunId === undefined &&
@@ -9615,9 +9638,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const noticeKind = command.notification?.source.kind;
     const goalNotice =
       command.creationSource === "server" &&
-      (noticeKind === "command" ||
-        (command.notification?.source.kind === "monitor" &&
-          command.notification.source.pullRequest !== undefined));
+      command.notification?.source.kind === "monitor" &&
+      command.notification.source.pullRequest !== undefined;
     if (
       !freshContext &&
       // A steer follow-up was declined by the active turn; steering it again loses it.
@@ -9629,7 +9651,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (id) =>
               projection.subagents.find((task) => task.id === id)?.completionWake === "always",
           )
-        : noticeKind === "delegated_task" || launchNotice || goalNotice)
+        : noticeKind === "delegated_task" || completionNotice || goalNotice)
     ) {
       const active = projection.runs.find((run) => run.status === "running");
       const providerThread = projection.providerThreads.find(
@@ -9646,7 +9668,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeTurn !== undefined &&
         providerThread?.providerSessionId != null &&
         (!goalNotice || providerThread.goal?.status === "active") &&
-        (!launchNotice ||
+        (!completionNotice ||
           unattendedSteerAllowed(
             projection,
             active.id,
@@ -9662,8 +9684,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           Option.isSome(session) &&
           session.value.providerSession.capabilities.turns.supportsActiveSteering &&
           session.value.providerSession.capabilities.turns.activeSteeringInterruptsTools !== true &&
-          // Only a steer receipt proves the model read a launch notice; elsewhere it queues.
-          (!launchNotice || session.value.reportsSteerAcceptance) &&
+          // Without a receipt a completion notice must wait for its own turn.
+          (!completionNotice || session.value.reportsSteerAcceptance) &&
           !(yield* stopReachedRun(command, command.threadId, active.id))
         ) {
           dispatchMode = { type: "steer_active", targetRunId: active.id };
@@ -18148,13 +18170,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  const getRestartContinuation = (run: OrchestrationV2Run) =>
+  const getRestartContinuation = (run: Pick<OrchestrationV2Run, "id">) =>
     effectOutbox.get(`effect:restart-continuation:${run.id}`);
 
   const isPendingRestartContinuation = (effect: EffectOutbox.OrchestrationEffectV2) =>
     effect.status === "pending" || effect.status === "running";
 
-  const awaitsRestartContinuation = (run: OrchestrationV2Run) =>
+  const awaitsRestartContinuation = (run: Pick<OrchestrationV2Run, "id">) =>
     getRestartContinuation(run).pipe(Effect.map(Option.exists(isPendingRestartContinuation)));
 
   const restartBlocksAutoSettlement = Effect.fnUntraced(function* (run: OrchestrationV2Run) {

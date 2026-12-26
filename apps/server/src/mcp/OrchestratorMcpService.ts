@@ -4812,7 +4812,7 @@ const make = Effect.gen(function* () {
         !isHomeThreadId(input.threadId)
           ? { environmentId: scope.environmentId, threadId: parent.thread.id }
           : undefined;
-      const mode = input.mode ?? (requester === undefined ? "auto" : "queue");
+      const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
       const messageId = stableOperationMessageId({
         scope,
@@ -4829,6 +4829,7 @@ const make = Effect.gen(function* () {
               requestMessageId: input.replyToMessageId,
               replyMessageId: messageId,
               text: input.message,
+              ...(input.mode === "queue" ? { queue: true } : {}),
               ...(input.homeSignal === undefined ? { routine: true } : {}),
             },
             { environmentId: scope.environmentId, threadId: parent.thread.id },

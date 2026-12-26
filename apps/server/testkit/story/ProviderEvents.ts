@@ -25,7 +25,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
-import { isUserSteer } from "../../src/orchestration-v2/NotificationMailbox.ts";
+import { requeueIfUnread } from "../../src/orchestration-v2/NotificationMailbox.ts";
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import { clip } from "./Match.ts";
 import { StepFailed } from "./Report.ts";
@@ -1105,7 +1105,7 @@ export const ProviderEvents = {
           ...(steer.status === input.status ||
           (input.status === "cancelled" &&
             (steer.type === "notification" ||
-              (steer.type === "user_message" && isUserSteer(steer))))
+              (steer.type === "user_message" && requeueIfUnread(steer))))
             ? {}
             : {
                 ingested: (event: OrchestrationV2DomainEvent) =>

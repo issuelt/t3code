@@ -840,13 +840,13 @@ it.effect(
       expect(sent[0]).toMatchObject({
         senderThreadId: here.threadId,
         coordination: { kind: "request", requester: here },
-        mode: "queue",
+        mode: "auto",
       });
       expect(sent[1]?.commandId).toBe(sent[0]?.commandId);
       expect(sent[2]?.commandId).not.toBe(sent[0]?.commandId);
       expect(sent[2]).toMatchObject({
         linkedSender: { ...other, title: "Home on the desk" },
-        mode: "queue",
+        mode: "auto",
       });
       expect(sent[2]?.coordination).toBeUndefined();
       expect(sent[2]?.senderThreadId).toBeUndefined();

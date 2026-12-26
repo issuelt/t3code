@@ -21,7 +21,11 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
-import { isLaunchCompletion, isUserSteer, withMessageReferences } from "./NotificationMailbox.ts";
+import {
+  isCompletionNotice,
+  requeueIfUnread,
+  withMessageReferences,
+} from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { withSenderNoteFor } from "@t3tools/provider-core/server/agentMessageLabel";
@@ -169,7 +173,7 @@ export const layer: Layer.Layer<
             steerDeclined:
               providerTurn.status === "interrupted" &&
               context.message !== undefined &&
-              isUserSteer(context.message),
+              requeueIfUnread(context.message),
             cause: "The provider turn ended before the steering message was delivered.",
           });
         }
@@ -451,7 +455,7 @@ export const layer: Layer.Layer<
                 ? {}
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
-              ...(isUserSteer(storedMessage) || isLaunchCompletion(storedMessage)
+              ...(requeueIfUnread(storedMessage) || isCompletionNotice(storedMessage)
                 ? { requeuedIfUnread: true }
                 : {}),
               message: {
@@ -510,7 +514,7 @@ export const layer: Layer.Layer<
                     steerDeclined:
                       status === "interrupted" &&
                       !session.reportsSteerAcceptance &&
-                      isUserSteer(storedMessage),
+                      requeueIfUnread(storedMessage),
                     cause,
                   });
                 }),
