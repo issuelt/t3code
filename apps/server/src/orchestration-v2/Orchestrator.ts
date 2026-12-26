@@ -3196,7 +3196,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     runId: RunId;
     phase: "waiting" | "placing" | "released";
     held: boolean | undefined;
-    beforeStart: boolean;
+    allowDirectSend: boolean;
     overrideRunId?: RunId;
   };
   // Several explicitly started turns can end before the first provider answers Stop.
@@ -4772,7 +4772,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       runId,
       phase: "waiting",
       held,
-      beforeStart: interruptId === undefined,
+      allowDirectSend: interruptId === undefined,
     };
     const prompts = stoppingPrompts.get(threadId) ?? new Map<RunId, StoppedPrompt>();
     prompts.set(runId, stopping);
@@ -10196,7 +10196,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? undefined
         : projection.runs.find((run) => run.id === deferred.runId && run.status === "queued");
     const stoppingRun =
-      stopping === undefined || (sentByUserFromClient && (stopping.held ?? stopping.beforeStart))
+      stopping === undefined ||
+      (sentByUserFromClient && (stopping.held ?? stopping.allowDirectSend))
         ? undefined
         : projection.runs.find((run) => run.id === stopping.runId);
     const queueBehindRun =
@@ -20928,17 +20929,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandThreadId: commandThreadId(command),
       });
     }
+    const forceStopped =
+      command.type === "thread.background-work.settle" &&
+      command.holdQueue === true &&
+      committed.storedEvents.some(
+        ({ event }) => event.type === "run.updated" && event.payload.status === "interrupted",
+      );
     // The provider can still be deciding which messages to return when the user changes the queue.
     for (const stopping of stoppingPrompts.get(commandThreadId(command))?.values() ?? []) {
       if (
         command.type === "queue.hold" ||
         command.type === "thread.stop" ||
         (command.type === "run.interrupt" && command.holdQueue === true) ||
-        (command.type === "thread.background-work.settle" &&
-          command.holdQueue === true &&
-          committed.storedEvents.some(
-            ({ event }) => event.type === "run.updated" && event.payload.status === "interrupted",
-          ))
+        forceStopped
       ) {
         stopping.held = true;
       }
@@ -20956,7 +20959,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // No run update follows a Stop that reaches a failed restart continuation before its retry
     // or a restart-cancelled run held open by a recovered question.
-    if (command.type === "thread.stop" || command.type === "run.interrupt") {
+    if (command.type === "thread.stop" || command.type === "run.interrupt" || forceStopped) {
       const restart = plan.cancelUnsettledEffects?.restartInterrupt;
       let stoppedRun = false;
       for (const { event } of committed.storedEvents) {
@@ -20965,10 +20968,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           event.payload.type === "run_interrupt_request" &&
           event.payload.runId !== null
         ) {
-          stoppedRun = true;
           const interruptId = restart?.runId === event.payload.runId ? restart.effectId : undefined;
-          const confirmation =
-            plan.cancelUnsettledEffects && threadDispatch.joinedPrompts.get(event.payload.runId);
+          // An interrupt can time out even after the provider reported the turn running.
+          const confirmation = threadDispatch.joinedPrompts.get(event.payload.runId);
           if (interruptId || confirmation) {
             threadDispatch.joinedPrompts.delete(event.payload.runId);
             yield* waitForStoppedPrompt(
@@ -20979,6 +20981,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               event.payload.holdQueue && !event.payload.resumeUnread ? true : undefined,
             );
           }
+          if (forceStopped) continue;
+          stoppedRun = true;
           yield* signalRunInterrupt(event.payload.runId);
           // The provider answers outside the thread lock.
           yield* threadReactions.run(

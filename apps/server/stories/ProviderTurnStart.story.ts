@@ -289,9 +289,44 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
-  it.effect.each(["pause", "stop", "mobile stop", "send now"] as const)(
-    "an earlier drop still respects the hold after a replacement turn ends (%s)",
-    (action) => {
+  it.effect(
+    "a running turn's interrupt timeout does not let later work pass a dropped steer",
+    () => {
+      const thread = Thread.ref("slow-interrupt");
+      return Story.make({
+        name: "slow-interrupt",
+        providers: { codex: { scriptOpenSession: true } },
+      })(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "first")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.when(Thread.steer(thread, "detail")),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(thread, "first\n\ndetail"),
+        Story.when(Thread.queue(thread, "later", { explicitQueue: true })),
+        Story.when(Thread.interrupt(thread)),
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+        Story.advance("3 seconds"),
+        Story.runs(thread, ["interrupted", "cancelled", "queued"]),
+        Story.emit(Provider.turnInterrupted(thread, { promptDropped: true })),
+        Story.turnStarts(thread, /detail$/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.turnStarts(thread, /later$/),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
+
+  it.effect.each([
+    { action: "pause", running: false },
+    { action: "stop", running: false },
+    { action: "mobile stop", running: false },
+    { action: "send now", running: false },
+    { action: "mobile stop", running: true },
+  ])(
+    "an earlier drop still respects the hold after a replacement turn ends ($action, running: $running)",
+    ({ action, running }) => {
       const thread = Thread.ref("held-after-recovery");
       const selected = action === "send now";
       const interrupt = [
@@ -311,7 +346,9 @@ describe("Spec: Provider turn startup", () => {
         ...(selected ? [Story.when(Thread.queue(thread, "next", { explicitQueue: true }))] : []),
         Story.when(Thread.queue(thread, "later", { explicitQueue: true })),
         Story.succeed(Provider.startTurn),
+        ...(running ? [Story.emit(Provider.turnRunning(thread))] : []),
         Story.when(Thread.stop(thread)),
+        ...(running ? [...interrupt, Story.advance("3 seconds")] : []),
         Story.when(selected ? Thread.startQueued(thread) : Thread.send(thread, "next")),
         Story.turnStarts(thread, /next$/),
         ...(action === "stop" || action === "mobile stop"
@@ -325,8 +362,9 @@ describe("Spec: Provider turn startup", () => {
               Story.emit(Provider.turnInterrupted(thread)),
             ]
           : [Story.when(Thread.holdQueue(thread)), Story.emit(Provider.turnCompleted(thread))]),
-        Story.emit(Provider.fromPreviousTurn(Provider.turnRunning(thread))),
-        interrupt,
+        ...(running
+          ? []
+          : [Story.emit(Provider.fromPreviousTurn(Provider.turnRunning(thread))), ...interrupt]),
         Story.emit(
           Provider.fromPreviousTurn(Provider.turnInterrupted(thread, { promptDropped: true })),
         ),
