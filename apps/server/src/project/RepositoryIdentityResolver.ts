@@ -25,7 +25,7 @@ import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/V
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const DEFAULT_REPOSITORY_IDENTITY_CACHE_CAPACITY = 512;
-// Minute-by-minute sweeps need cached hits; clone, publish and PR discovery force refresh.
+// Minute-by-minute sweeps need cached hits. A turn can change the remote between sweeps.
 const DEFAULT_POSITIVE_CACHE_TTL = Duration.minutes(15);
 const DEFAULT_NEGATIVE_CACHE_TTL = Duration.minutes(1);
 // Pull request reads resolve every project and tracked folder at once, and entries filled
@@ -38,8 +38,6 @@ const GIT_CHECKS_PER_FOLDER = 5;
 // keeps the positive TTL until one of them changes, so sweeps stop re-running Git for it.
 class Unresolved extends Data.Class<{ readonly stamp: string | undefined }> {}
 
-// With a stamp, a forced refresh keeps the identity while those config files are unchanged. An
-// edit to an included file or to the SSH config waits for the positive TTL instead.
 interface Resolved {
   readonly identity: RepositoryIdentity;
   readonly stamp: string | undefined;
@@ -73,7 +71,9 @@ export class RepositoryIdentityResolver extends Context.Service<
   {
     readonly resolve: (
       cwd: string,
-      options?: { readonly refresh?: boolean },
+      // Post-turn discovery can wait for the TTL on included Git files and SSH aliases.
+      // Use true before saving a PR or settling a thread, since the stamp misses those changes.
+      options?: { readonly refresh?: boolean | "if-changed" },
     ) => Effect.Effect<RepositoryIdentity | null, RepositoryIdentityUnavailableError>;
   }
 >()("t3/project/RepositoryIdentityResolver") {}
@@ -611,11 +611,11 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
 
   const resolve: RepositoryIdentityResolver["Service"]["resolve"] = Effect.fnUntraced(
     function* (cwd, options) {
-      if (options?.refresh) {
+      if (options?.refresh === "if-changed") {
         const current = yield* unchanged(cwd);
         if (current !== undefined) return current instanceof Unresolved ? null : current.identity;
-        yield* Cache.invalidate(repositoryRootCache, cwd);
       }
+      if (options?.refresh) yield* Cache.invalidate(repositoryRootCache, cwd);
       const cacheKey = yield* Cache.get(repositoryRootCache, cwd);
       if (cacheKey === null) return null;
       if (options?.refresh) yield* Cache.invalidate(repositoryIdentityCache, cacheKey);

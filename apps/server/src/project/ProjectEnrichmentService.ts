@@ -375,7 +375,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       // Remote-less folders hit this after every turn; publishing their unchanged null would
       // push a shell frame to every subscriber. A Git timeout keeps the last identity too.
       const identity = yield* repositoryIdentityResolver
-        .resolve(workspaceRoot, { refresh: true })
+        .resolve(workspaceRoot, { refresh: "if-changed" })
         .pipe(Effect.orElseSucceed(() => null));
       if (identity === null) return;
       yield* Cache.invalidate(repositoryIdentityCache, workspaceRoot);

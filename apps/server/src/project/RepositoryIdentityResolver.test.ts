@@ -402,7 +402,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       );
       const refresh = (dir: string) =>
         resolver
-          .resolve(dir, { refresh: true })
+          .resolve(dir, { refresh: "if-changed" })
           .pipe(Effect.map((identity) => identity?.canonicalKey ?? null));
 
       expect(yield* refresh(cwd)).toBe("github.com/t3tools/first");
@@ -422,6 +422,35 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       yield* fileSystem.remove(path.join(cwd, ".git"), { recursive: true });
       expect(yield* refresh(cwd)).toBeNull();
     }).pipe(Effect.provide(ProcessRunner.layer)),
+  );
+
+  it.effect("rereads an included remote before a decision even after a post-turn refresh", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-repository-identity-include-" }),
+      );
+      const include = path.join(cwd, "remotes");
+      const setRemote = (name: string) =>
+        git(cwd, [
+          "config",
+          "--file",
+          include,
+          "remote.origin.url",
+          `https://github.com/test/${name}`,
+        ]);
+
+      yield* git(cwd, ["init"]);
+      yield* git(cwd, ["config", "include.path", include]);
+      yield* setRemote("first");
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      expect((yield* resolver.resolve(cwd))?.canonicalKey).toBe("github.com/test/first");
+      yield* setRemote("second");
+      yield* resolver.resolve(cwd, { refresh: "if-changed" });
+      const current = yield* resolver.resolve(cwd, { refresh: true });
+      expect(current?.canonicalKey).toBe("github.com/test/second");
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
   it.effect("reports a fork's own remote as origin next to the upstream identity", () =>
