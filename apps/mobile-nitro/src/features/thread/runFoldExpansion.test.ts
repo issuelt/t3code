@@ -276,4 +276,19 @@ describe("runFoldExpansion", () => {
     expect([...controller.getState().expandedRuns]).toEqual([readerRunId]);
     controller.dispose();
   });
+
+  it("keeps a run that ends while it is read open", () => {
+    const runId = RunId.make("run-read");
+    const controller = createRunFoldExpansionController({
+      loadAnchor: () => Promise.resolve(true),
+      onStateChange: () => {},
+    });
+    controller.latestRunChanged(
+      { runId, status: "running" },
+      { runId, status: "completed" },
+      { runId, foldKeys: () => [] },
+    );
+    expect([...controller.getState().expandedRuns]).toEqual([runId]);
+    controller.dispose();
+  });
 });

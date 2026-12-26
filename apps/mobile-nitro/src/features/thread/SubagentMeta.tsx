@@ -223,7 +223,10 @@ export function useSubagentProvider(
   return {
     provider,
     showBadge: provider !== undefined && shouldShowInstanceBadge(provider, providers),
-    driver: provider?.driver ?? (subagent.remoteChild === undefined ? subagent.driver : undefined),
+    driver:
+      provider?.iconDriver ??
+      provider?.driver ??
+      (subagent.remoteChild === undefined ? subagent.driver : undefined),
   };
 }
 
@@ -238,7 +241,7 @@ export function SubagentProviderMark(props: {
   const name = provider ? resolveProviderInstanceDisplayName(provider) : null;
   return showBadge && provider && name !== null ? (
     <ProviderInstanceIcon
-      driver={provider.driver}
+      driver={provider.iconDriver ?? provider.driver}
       iconUrl={provider.iconUrl}
       size={props.size}
       displayName={name}

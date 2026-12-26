@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveRunInView, resolveWorkGroupScrollAnchor } from "./scrollAnchor.js";
+import { readerRunInView, resolveRunInView, resolveWorkGroupScrollAnchor } from "./scrollAnchor.js";
 
 describe("tool-group scroll anchors", () => {
   const data = Array.from({ length: 18 }, (_, index) => ({ id: `call-${index}` }));
@@ -38,5 +38,28 @@ describe("runs a released reader is reading", () => {
 
   it("ignores the latest run while the view is above it", () => {
     expect(resolveRunInView(rows, view(50), "b", (row) => row.runId)).toBeNull();
+  });
+});
+
+describe("reader run in view", () => {
+  it("names the run the reader is scrolled into, not one followed at the end", () => {
+    const runId = "run-read";
+    const rows: ReadonlyArray<string | null> = ["run-old", runId, null, runId];
+    const viewport = { top: 100, bottom: 700 };
+    const cells = (tops: ReadonlyArray<number | undefined>) => (index: number) => {
+      const top = tops[index];
+      return top === undefined ? undefined : { top, bottom: top + 300 };
+    };
+    const read = (tops: ReadonlyArray<number | undefined>) =>
+      readerRunInView({ rows, viewport, runId, frameAt: cells(tops), rowRunId: (row) => row });
+
+    // The run's last row runs past the screen while its first row is on it.
+    expect(read([undefined, 300, 600, 900])).toBe(runId);
+    // Its first row has scrolled away above the mounted cells.
+    expect(read([undefined, undefined, 200, 500])).toBe(runId);
+    // The last row is on screen: the reader follows the end.
+    expect(read([undefined, 0, 100, 350])).toBeNull();
+    // The run starts below the screen.
+    expect(read([-200, 800, undefined, undefined])).toBeNull();
   });
 });

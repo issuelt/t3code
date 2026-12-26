@@ -54,6 +54,7 @@ import {
 } from "@t3tools/client-runtime/work-log/presentation";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import { type EnvironmentId, type RunId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ReviewCommentContextRecord } from "@t3tools/contracts/composerContext";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -77,7 +78,7 @@ import { msg, plural, part } from "gt-i18n";
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
-import { Text, View } from "nitro-ui-renderer";
+import { Text, View, type ViewRef } from "nitro-ui-renderer";
 import type { View as NativeView } from "nitro-ui-renderer/hybrids";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
@@ -88,7 +89,8 @@ import type { DraftAttachment } from "../../state/composerAttachments.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { useScheduledTaskTitle } from "../../state/server.ts";
+import { useEnvironmentScope, useScheduledTaskTitle } from "../../state/server.ts";
+import { removeQueuedRun } from "../../state/threadRun.ts";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -158,6 +160,8 @@ export interface TimelineActions {
   readonly openAgents: () => void;
   readonly toggleFold: (runId: RunId, deferredWorkItemIds?: ReadonlyArray<string>) => void;
   readonly loadEarlier: () => void;
+  /** Tracks a mounted entry cell by its entry id, for reading what is on screen. */
+  readonly registerCell: (entryId: string, view: ViewRef) => () => void;
 }
 
 export const TimelineContext = createContext<TimelineActions | null>(null);
@@ -808,6 +812,42 @@ const AutomationMessage = memo(function AutomationMessage(props: {
   );
 });
 
+/** A queued agent message can be dropped before delivery; a delivered or steered one cannot. */
+function DiscardAgentMessage(props: { readonly runId: RunId }) {
+  const theme = useTheme();
+  const m = useMessages();
+  const { threadRef } = useActions();
+  const discardable = useAtomValue(
+    environmentThreadDetails.queueWorkflowAtom(threadRef),
+    (workflow) => workflow?.discardableAgentRunIds.has(props.runId) === true,
+  );
+  const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
+  const [busy, setBusy] = useState(false);
+  if (!canOperate || !discardable) return null;
+  return (
+    <Pressable
+      disabled={busy}
+      accessibilityTitle={m(msg("Discard queued agent message"))}
+      layout={AUTOMATION_LINK_LAYOUT}
+      onPress={async () => {
+        setBusy(true);
+        const result = await removeQueuedRun(threadRef, props.runId);
+        setBusy(false);
+        if (result._tag === "Failure") {
+          alert(
+            mNow(msg("Could not discard the message")),
+            mNow(msg("It is still queued and will reach the agent. Try again.")),
+          );
+        }
+      }}
+    >
+      <Text fontSize={12} fontWeight="medium" color={theme.danger}>
+        {m(msg("Discard"))}
+      </Text>
+    </Pressable>
+  );
+}
+
 /** Two watch events can read the same, such as two threads sharing a title. */
 function summaryLineKeys(lines: ReadonlyArray<string>) {
   const seen = new Map<string, number>();
@@ -961,6 +1001,9 @@ const AgentMessage = memo(function AgentMessage(props: {
           ) : null}
         </View>
         <DeliveryBadge message={message} continuesSteer={props.continuesSteer} note />
+        {message.inputIntent === "queued_turn" && message.runId ? (
+          <DiscardAgentMessage runId={message.runId} />
+        ) : null}
         {props.expanded ? (
           <View layout={AUTOMATION_META_LAYOUT}>
             {senderRef !== null ? (
@@ -2317,9 +2360,14 @@ const UNDIMMED_STYLE = { opacity: 1 } as const;
 
 /** One timeline cell, as apps/mobile's renderFeedEntry draws each entry kind. */
 export const TimelineEntry = memo(function TimelineEntry(props: { readonly row: TimelineRow }) {
+  const { registerCell } = useActions();
+  const entryId = props.row.entry.id;
   // Always wrapped, so a sync that starts or ends does not rebuild the cell.
   return (
-    <View style={props.row.dimmed ? SYNC_DIMMED_STYLE : UNDIMMED_STYLE}>
+    <View
+      ref={(view) => (view === null ? undefined : registerCell(entryId, view))}
+      style={props.row.dimmed ? SYNC_DIMMED_STYLE : UNDIMMED_STYLE}
+    >
       <TimelineEntryContent row={props.row} />
     </View>
   );

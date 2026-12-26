@@ -827,7 +827,11 @@ function ProviderAccountSummary(props: {
     props.name === null ? props.program : [props.program, says].filter(Boolean).join(" · ");
   const content = (
     <>
-      <ProviderIcon driver={props.provider.driver} iconUrl={props.provider.iconUrl} size={22} />
+      <ProviderIcon
+        driver={props.provider.iconDriver ?? props.provider.driver}
+        iconUrl={props.provider.iconUrl}
+        size={22}
+      />
       <View layout={{ flex: 1, gap: 4 }}>
         <Text fontSize={17} color={theme.foreground} numberOfLines={props.name === null ? 2 : 1}>
           {props.name ?? says ?? ""}

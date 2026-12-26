@@ -174,7 +174,7 @@ export function useModelSummary(ref: ThreadRef) {
   const { current, selection } = useThreadPicks(ref);
   const effort = optionDescriptors(current, selection).find(isReasoningSelect);
   return {
-    driver: current?.driver ?? null,
+    driver: current?.iconDriver ?? null,
     iconUrl: current?.providerIconUrl ?? null,
     label: current?.shortName ?? selection?.model ?? m(msg("Model")),
     effortLabel: getProviderOptionCurrentLabel(effort, selection),
@@ -340,7 +340,7 @@ function ModelRowView(props: MainRowMap["model"]) {
         >
           {props.showProvider ? (
             <ProviderIcon
-              driver={props.option.driver}
+              driver={props.option.iconDriver}
               iconUrl={props.option.providerIconUrl}
               size={20}
             />
@@ -919,7 +919,7 @@ function ModelPickerContent() {
       data: {
         id: group.providerKey as Rail,
         title: group.providerLabel,
-        driver: group.driver as string | null,
+        driver: group.iconDriver as string | null,
         iconUrl: group.providerIconUrl,
         selected: rail === group.providerKey,
       },
@@ -960,7 +960,7 @@ function ModelPickerContent() {
         key: `header:${activeGroup.providerKey}`,
         data: {
           title: activeGroup.providerLabel,
-          driver: activeGroup.driver,
+          driver: activeGroup.iconDriver,
           iconUrl: activeGroup.providerIconUrl,
           icon: null,
         },

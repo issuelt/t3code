@@ -256,7 +256,7 @@ function platforms(sha) {
           "Verify the APK",
         ],
       ],
-      ["nitro / Emulator test", ["Run the eleven checks", "Require every check to pass"]],
+      ["nitro / Emulator test", ["Run the twenty checks", "Require every check to pass"]],
     ],
     "desktop-win-x64": [
       [

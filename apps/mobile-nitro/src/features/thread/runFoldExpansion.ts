@@ -35,11 +35,16 @@ interface LatestRun {
   readonly status: OrchestrationV2RunStatus;
 }
 
+type FoldReader = NonNullable<Parameters<typeof runFoldsAfterLatestRunChange>[3]>;
+
 export interface RunFoldExpansionController {
   readonly getState: () => RunFoldExpansionState;
   readonly toggle: (runId: RunId, deferredWorkItemIds?: ReadonlyArray<string>) => void;
-  /** Opens the fold of a run that was just stopped, and closes it again when the next run starts. */
-  readonly latestRunChanged: (previous: LatestRun, latest: LatestRun) => void;
+  /**
+   * Opens the fold of a run that was just stopped, and closes it again when the next run starts.
+   * A run that ends while `reader` reads it stays open too.
+   */
+  readonly latestRunChanged: (previous: LatestRun, latest: LatestRun, reader?: FoldReader) => void;
   readonly syncPresentedFolds: (presented: ReadonlyArray<ThreadFeedEntry>) => void;
   readonly activate: () => void;
   readonly dispose: () => void;
@@ -127,10 +132,10 @@ export function createRunFoldExpansionController(input: {
         loadAnchors(runId, anchors, true);
       }
     },
-    latestRunChanged: (previous, latest) => {
+    latestRunChanged: (previous, latest, reader) => {
       if (disposed) return;
       const folds = { expandedRunIds: state.expandedRuns, autoExpandedRunId };
-      const next = runFoldsAfterLatestRunChange(folds, previous, latest);
+      const next = runFoldsAfterLatestRunChange(folds, previous, latest, reader);
       if (next === folds) return;
       if (!next.expandedRunIds.has(previous.runId) && state.expandedRuns.has(previous.runId)) {
         collapse(previous.runId);

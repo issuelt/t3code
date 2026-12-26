@@ -18,6 +18,8 @@ export type ModelOption = {
   readonly providerLabel: string;
   readonly providerIconUrl: string | null;
   readonly driver: string;
+  /** The logo to draw: a Codex instance on another vendor's models shows that vendor's. */
+  readonly iconDriver: string;
   readonly isDefault: boolean;
   readonly isLegacy: boolean;
   readonly notice?: string;
@@ -32,6 +34,7 @@ export type ProviderGroup = {
   readonly providerLabel: string;
   readonly providerIconUrl: string | null;
   readonly driver: string;
+  readonly iconDriver: string;
   readonly models: ReadonlyArray<ModelOption>;
 };
 
@@ -162,6 +165,7 @@ function computeModelOptions(
         providerLabel,
         providerIconUrl: provider.iconUrl ?? null,
         driver: provider.driver,
+        iconDriver: provider.iconDriver ?? provider.driver,
         isDefault: model.isDefault === true,
         isLegacy: model.isLegacy === true,
         ...(model.notice ? { notice: model.notice } : {}),
@@ -186,6 +190,7 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
         providerLabel: option.providerLabel,
         providerIconUrl: option.providerIconUrl,
         driver: option.driver,
+        iconDriver: option.iconDriver,
         models: [option],
       });
   }

@@ -295,7 +295,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run the eleven checks
+      - name: Run the twenty checks
         id: emulator
         background: true
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
@@ -368,7 +368,7 @@ jobs:
         if: always()
         run: touch "$RUNNER_TEMP/nitro-ready"
 
-      - name: Wait for the eleven checks
+      - name: Wait for the twenty checks
         wait: emulator
 
       - name: Stop the T3 server

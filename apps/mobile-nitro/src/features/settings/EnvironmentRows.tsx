@@ -10,6 +10,7 @@ import {
   hasSavedBearerRoute,
   hostFreezeNotice,
   orchestrationProtocolCompatibilityError,
+  pairAgainAddress,
 } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { Discovery, relayOfflineReasonMessage } from "@t3tools/client-runtime/relay";
@@ -20,6 +21,7 @@ import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import { msg, type Msg } from "gt-i18n";
 import { useState } from "react";
+import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
@@ -47,6 +49,8 @@ import {
   environmentStatusText,
   phaseColor,
 } from "./environmentStatus.ts";
+import type { SettingsRoutes } from "../../routes.ts";
+import { ActionRow } from "./controls.tsx";
 import { openAccount } from "./T3ConnectProfilePage.tsx";
 
 export function StatusDot(props: {
@@ -298,6 +302,7 @@ function useConnectionStatus(presentation: EnvironmentPresentation) {
     enabled,
     diagnosis: connectionDiagnosis(presentation, state, m),
     canRetry: hasSavedBearerRoute(presentation.entry),
+    pairAgainHost: enabled ? pairAgainAddress(presentation.entry, state) : null,
     dotPhase: enabled || unsupported ? phase : ("available" as const),
   };
 }
@@ -335,6 +340,7 @@ export function ConnectionEnvironmentRow(props: {
     ? hostFreezeNotice(label, presentation.serverConfig?.lastEventLoopStall, m)
     : null;
   const machine = resolveEnvironmentMachineKind(presentation.serverConfig);
+  const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
 
   const save = async () => {
     const result = await runAtomCommand(appAtomRegistry, updateBearerConnection, {
@@ -453,6 +459,18 @@ export function ConnectionEnvironmentRow(props: {
         ) : null}
       </View>
 
+      {status.pairAgainHost === null ? null : (
+        <ActionRow
+          icon="qrcode.viewfinder"
+          title={m(msg("Pair again"))}
+          onPress={() =>
+            navigation.push("AddEnvironment", {
+              mode: "direct",
+              pairAgain: { host: status.pairAgainHost ?? "", environmentId },
+            })
+          }
+        />
+      )}
       {props.expanded ? (
         <View layout={{ gap: 12, paddingLeft: 16, paddingRight: 16, paddingBottom: 16 }}>
           {status.diagnosis === null ? null : (

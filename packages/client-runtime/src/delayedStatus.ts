@@ -1,5 +1,7 @@
 const STATUS_SHOW_DELAY_MS = 400;
 const STATUS_MIN_VISIBLE_MS = 400;
+/** A remote reconnect usually finishes within a second; only a longer one is worth a label. */
+export const RECONNECTING_LABEL_DELAY_MS = 2_000;
 
 /**
  * A status shows only after it has stayed set for a moment, then stays shown

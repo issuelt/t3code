@@ -83,6 +83,8 @@ import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentServerConfigsAtom, useNowAfter } from "../../state/threadList.ts";
+import { useDelayedStatus } from "../../lib/useDelayedStatus.ts";
+import { RECONNECTING_LABEL_DELAY_MS } from "@t3tools/client-runtime/delayed-status";
 import { environmentThreadShells, warmThread } from "../../state/threads.ts";
 import { type MenuEntry, ContextMenu } from "../../ui/ContextMenu.tsx";
 import { Icon, preloadIcons } from "../../ui/Icon.tsx";
@@ -1196,7 +1198,7 @@ function defaultThreadCard(
               </View>
             ))}
             <ProviderInstanceIcon
-              driver={provider.instance.driverKind}
+              driver={provider.instance.iconDriverKind}
               size={14}
               iconUrl={provider.iconUrl}
               displayName={provider.instance.displayName}
@@ -1279,7 +1281,16 @@ function ThreadListRowView(props: ThreadRowData) {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const splitRole = useSplitRole();
   const { item, context } = props;
-  const { thread, variant } = item.item;
+  const { thread: rowThread, variant } = item.item;
+  const shownReconnecting = useDelayedStatus(
+    rowThread.id,
+    rowThread.connectionPhase === "reconnecting" ? "reconnecting" : null,
+    RECONNECTING_LABEL_DELAY_MS,
+  );
+  const thread =
+    rowThread.connectionPhase === "reconnecting" && shownReconnecting === null
+      ? { ...rowThread, connectionPhase: "connected" as const }
+      : rowThread;
   const snoozedRow = item.item.snoozed;
   const project = context.project;
   const canOperate = context.canOperate;

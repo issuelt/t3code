@@ -1,3 +1,4 @@
+/// <reference types="node" />
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date -- CI fixture script outside the Effect runtime.
 // Seeds the showcase T3 Code project into a fresh server data folder, then points its threads at
 // the free Replay (dev) provider so a sent message gets a recorded reply instead of a paid model.
@@ -6,6 +7,8 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
+
+import { seedNitroForkFeatures } from "./seed-nitro-fork-features.ts";
 
 const { SHOWCASE_PROJECTS, seedShowcaseEnvironment } = (await import(
   NodeURL.pathToFileURL(NodePath.resolve("scripts/mobile-showcase-environment.ts")).href
@@ -30,6 +33,13 @@ if (command === "workspace") {
   // The seeded sessions name Codex; without them the first send starts a Replay session.
   database.exec("DELETE FROM projection_thread_sessions");
   seedForkFeatures(database, baseDir, replay);
+  seedNitroForkFeatures({
+    database,
+    baseDir,
+    projectId: project.id,
+    workspace: NodePath.join(baseDir, "workspace", project.directory),
+    replay,
+  });
   const threads = database
     .prepare("SELECT thread_id, title FROM projection_threads ORDER BY updated_at DESC")
     .all();
@@ -152,7 +162,7 @@ function seedForkFeatures(database: NodeSqlite.DatabaseSync, baseDir: string, re
     )
     .run(threadId, project!.id, createdAt, updatedAt, JSON.stringify(thread));
   // A side chat under Home, so Home's menu offers its activity items.
-  const sideChatId = "home:fixture-side-chat";
+  const sideChatId = "fixture-home-side-chat";
   database
     .prepare(
       `INSERT INTO orchestration_v2_projection_threads (

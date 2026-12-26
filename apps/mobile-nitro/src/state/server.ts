@@ -17,6 +17,7 @@ import type { EnvironmentId, ScheduledTaskId } from "@t3tools/contracts/baseSche
 import type { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { useMemo } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { appAtomRegistry } from "./registry.ts";
@@ -69,6 +70,28 @@ export function useEnvironmentScope(
       : environmentSession.sessionStateAtom(environmentId),
     (result) => sessionHasScope(result, scope),
   );
+}
+
+/** apps/mobile's useEnvironmentsWithScope: which of `environmentIds` grant this session `scope`. */
+export function useEnvironmentsWithScope(
+  environmentIds: ReadonlyArray<EnvironmentId>,
+  scope: AuthEnvironmentScope,
+): ReadonlySet<EnvironmentId> {
+  const key = environmentIds.join("\n");
+  const permitted = useMemo(
+    () =>
+      Atom.make((get) => {
+        const granted = new Set<EnvironmentId>();
+        for (const environmentId of key.split("\n")) {
+          if (environmentId.length === 0) continue;
+          const id = environmentId as EnvironmentId;
+          if (sessionHasScope(get(environmentSession.sessionStateAtom(id)), scope)) granted.add(id);
+        }
+        return granted;
+      }),
+    [key, scope],
+  );
+  return useAtomValue(permitted);
 }
 
 /** Unlike `!useEnvironmentScope`, stays false until the host has answered without the scope. */

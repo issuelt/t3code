@@ -1,4 +1,4 @@
-"""Drives the Nitro APK on an Android emulator through the eleven usability checks.
+"""Drives the Nitro APK on an Android emulator through twenty checks: eleven for basic use, five for Home and four for the fork features ported to Nitro.
 
 Uses only adb, uiautomator dumps and screencap. Every step saves a screenshot, the view
 hierarchy and a line in results.json; a person still has to look at the screenshots.
@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 
 NITRO = "com.t3tools.nitrotrial"
@@ -320,6 +321,89 @@ try:
     fork_feature_checks()
 except Exception as error:  # A broken check must not hide the steps after it.
     results.append({"step": "fork-features", "passed": False, "detail": repr(error)})
+
+
+# Fork features ported to Nitro, against seed-nitro-fork-features.ts. Each check saves its screen.
+QUEUED_TITLE = "Polish the fixture release notes"
+QUEUED_TEXT = "The release notes still name"
+LIMITED_TITLE = "Retry the fixture nightly upload"
+LINKED_LABEL = "Fixture lab bench"
+
+
+def to_thread_list():
+    for _ in range(5):
+        if find(THREAD_TITLE) is not None:
+            return
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        time.sleep(2)
+    launch()
+    wait_for(THREAD_TITLE, 30)
+
+
+def environment_id():
+    port = urllib.parse.urlsplit(pairing_url.split("#", 1)[0]).port
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/.well-known/t3/environment", timeout=20) as reply:
+        return json.load(reply)["environmentId"]
+
+
+def nitro_fork_feature_checks():
+    to_thread_list()
+    # A thread whose provider hit its usage limit reads Limited in the list.
+    row = wait_for(re.escape(LIMITED_TITLE), 30)
+    limited = find(r"^Limited")
+    record("limited", "n1-limited", row is not None and limited is not None,
+           f"row={'found' if row is not None else 'missing'}; Limited={'shown' if limited is not None else 'missing'}; texts={all_texts()[:25]}")
+
+    # A queued agent message folds to its sender's row, which offers Discard; discarding cancels its run.
+    queued = find(re.escape(QUEUED_TITLE))
+    discard = None
+    sender = None
+    if queued is not None:
+        tap(queued)
+        wait_for(QUEUED_TEXT, 45)
+        discard = wait_for(r"^Discard$", 20, exact=False)
+        # A plain user bubble never names a sender; the agent row's label is the sender's title.
+        sender = find(re.escape(THREAD_TITLE))
+        time.sleep(2)
+    record("discard", "n2-discard", discard is not None and sender is not None,
+           f"message={'shown' if find(QUEUED_TEXT) is not None else 'missing'}; agent row sender={'shown' if sender is not None else 'missing'}; "
+           f"Discard={'shown' if discard is not None else 'missing'}; texts={all_texts()[:25]}")
+    gone = None
+    if discard is not None:
+        tap(discard)
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            root = dump()
+            # A discarded run is no longer queued, so the button goes; the server decides the rest.
+            if find(r"^Discard$", root) is None:
+                gone = True
+                break
+            time.sleep(2)
+        time.sleep(2)
+    record("discarded", "n3-discarded", gone is not None,
+           f"after Discard: message={'still shown' if find(QUEUED_TEXT) is not None else 'gone'}; texts={all_texts()[:25]}")
+
+    # The environment page lists the machines it is linked to.
+    adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW",
+        "-d", f"t3nitro://settings/environments/{environment_id()}", NITRO)
+    heading = wait_for(r"^Linked from ", 30)
+    linked = None
+    for _ in range(4):
+        linked = find(re.escape(LINKED_LABEL))
+        if linked is not None:
+            break
+        adb("shell", "input", "swipe", "540", "1600", "540", "700", "300")
+        time.sleep(2)
+    time.sleep(1)
+    record("linked", "n4-linked", heading is not None and linked is not None,
+           f"heading={'shown' if heading is not None else 'missing'}; link={'shown' if linked is not None else 'missing'}; texts={all_texts()[:30]}")
+    to_thread_list()
+
+
+try:
+    nitro_fork_feature_checks()
+except Exception as error:  # A broken check must not hide the steps after it.
+    results.append({"step": "nitro-fork-features", "passed": False, "detail": repr(error)})
 
 
 # 7. The normal fork app installs beside it and both start.

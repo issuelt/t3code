@@ -332,8 +332,19 @@ export type SettingsRoutes = {
   /** One client, by its row's key; `everywhere` shows it past the Settings filter. */
   AccessClient: { readonly clientKey: string; readonly everywhere?: boolean };
   PairingLink: { readonly environmentId: EnvironmentId };
-  /** `pairingUrl` (from a pairing link) fills in the address and code. */
-  AddEnvironment: { readonly pairingUrl?: string; readonly mode?: "direct" } | undefined;
+  /** Links several of this app's other machines to `environmentId` at once. */
+  LinkEnvironments: { readonly environmentId: EnvironmentId };
+  /**
+   * `pairingUrl` (from a pairing link) fills in the address and code. `pairAgain` fills in the
+   * address of a computer that refused this device's saved login, and pairs only with that one.
+   */
+  AddEnvironment:
+    | {
+        readonly pairingUrl?: string;
+        readonly mode?: "direct";
+        readonly pairAgain?: { readonly host: string; readonly environmentId: EnvironmentId };
+      }
+    | undefined;
   Notifications: undefined;
   General: undefined;
   Language: undefined;

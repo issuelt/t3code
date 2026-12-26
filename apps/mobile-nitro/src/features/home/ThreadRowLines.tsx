@@ -411,7 +411,7 @@ export function renderThreadRowToken(
             </View>
           ))}
           <ProviderInstanceIcon
-            driver={instance.driverKind}
+            driver={instance.iconDriverKind}
             size={14}
             iconUrl={iconUrl}
             displayName={instance.displayName}
