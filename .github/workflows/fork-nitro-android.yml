@@ -88,7 +88,7 @@ jobs:
         run: |
           {
             echo "CCACHE_DIR=$HOME/.cache/ccache"
-            echo "CCACHE_MAXSIZE=3G"
+            echo "CCACHE_MAXSIZE=1G"
             echo "CCACHE_COMPILERCHECK=%compiler% -v"
             echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
             echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
@@ -100,7 +100,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: fork-nitro-ccache-v1-${{ github.run_id }}
+          key: fork-nitro-ccache-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile-nitro/package.json', 'apps/mobile-nitro/Modules/**/cpp/**') }}
           restore-keys: fork-nitro-ccache-v1-
 
       - name: Setup Bun
@@ -118,6 +118,8 @@ jobs:
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
+          # Android saves the full store. A second filtered copy can evict the native caches.
+          save-pnpm-store: "false"
           install-args: --filter=@t3tools/mobile-nitro...
 
       - name: Cache T3Markdown vendor
@@ -224,6 +226,7 @@ jobs:
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
+          save-pnpm-store: "false"
           install-args: --filter=t3... --filter=@t3tools/scripts...
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

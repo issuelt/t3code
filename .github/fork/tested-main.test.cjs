@@ -190,3 +190,299 @@ test("a run skipped by an unrelated label hides neither a pass nor a failure", a
   const failed = { "fork-ci": [skipped, { jobs: changes(), conclusion: "failure" }] };
   assert.equal(await reuse("changes", { runs: failed }), false);
 });
+
+const nightlyVersion = "1.2.3-nightly.20261225.41";
+const linux = "desktop-linux-x64";
+const mac = "desktop-mac-arm64";
+const windows = "desktop-win-x64";
+const android = "android-apk";
+const nitro = "nitro-android-apk";
+
+function nightly(id, missing = []) {
+  const repository = { id: 11, full_name: "issuelt/t3code", private: false };
+  const run = {
+    id,
+    name: "Issuelt Nightly Package",
+    path: ".github/workflows/fork-nightly-package.yml",
+    event: "workflow_dispatch",
+    status: "completed",
+    conclusion: missing.length ? "failure" : "success",
+    run_attempt: 1,
+    head_sha: sha,
+    head_branch: "main",
+    repository,
+    head_repository: repository,
+  };
+  const builds = {
+    [linux]: [
+      job("signed-linux / Build linux-x64", [
+        "Build desktop artifact",
+        `Smoke-test CLI archive ${sha}`,
+        "Upload WSL runtime",
+      ]),
+    ],
+    [mac]: [
+      {
+        ...job("Build mac-arm64", [
+          "Recheck tested main before signing",
+          "Import fork macOS signing certificate",
+          "Build desktop artifact",
+          "Verify macOS certificate pin and run packaged Apple Speech helpers",
+          "Smoke-test CLI archive",
+          "Remove fork macOS signing keychain",
+        ]),
+        labels: ["macos-26"],
+      },
+    ],
+    [android]: [
+      job("android / Build Android APK", [
+        "Resolve the runtime version",
+        "Build APK",
+        "Recheck tested main before signing",
+        "Sign APK with the fork release key",
+        "Require phone and emulator libraries",
+      ]),
+    ],
+    [nitro]: [
+      job("nitro / Build and sign", [
+        "Build release APK",
+        "Recheck tested main before signing",
+        "Sign APK with the fork release key",
+        "Verify the APK",
+      ]),
+      job("nitro / Emulator test", ["Run the seven checks", "Require every check to pass"]),
+    ],
+    [windows]: [
+      job("desktop-win / Build Windows x64 on Linux", [
+        "Download WSL runtime from the build's Linux job",
+        "Build",
+      ]),
+      {
+        ...job("desktop-win / Verify on Windows", ["Verify packaged natives and CLI archive"]),
+        labels: ["windows-2025"],
+      },
+    ],
+  };
+  for (const name of missing) builds[name][0].conclusion = "cancelled";
+  const jobs = [
+    job("Select", [`Select package build ${sha}`]),
+    job("version / version", [
+      "Require the tested main revision before signing",
+      "Resolve nightly version",
+      `Record nightly ${nightlyVersion}`,
+    ]),
+    ...Object.values(builds).flat(),
+  ];
+  const artifacts = Object.keys(builds)
+    .filter((name) => !missing.includes(name))
+    .map((name, index) => ({
+      id: id * 100 + index,
+      name,
+      digest: `sha256:${String(index).repeat(64)}`,
+      expired: false,
+      expires_at: "2099-01-01T00:00:00Z",
+      workflow_run: {
+        id,
+        head_sha: sha,
+        head_branch: "main",
+        repository_id: 11,
+        head_repository_id: 11,
+      },
+    }));
+  return { run, builds, jobs, artifacts };
+}
+
+function restore(target, source, names) {
+  for (const name of names) {
+    for (const item of target.builds[name]) item.conclusion = "skipped";
+    const { id, digest } = source.artifacts.find((artifact) => artifact.name === name);
+    target.jobs.push(
+      job(`Restore ${name} from ${source.run.id}`, [
+        `Verify ${id} ${digest}`,
+        "Upload verified files",
+      ]),
+    );
+    if (name === linux && !names.includes(windows)) {
+      target.jobs[1].steps.push(
+        ...job("", [`Verify WSL source ${source.run.id} ${id} ${digest}`, "Upload WSL runtime"])
+          .steps,
+      );
+    }
+  }
+}
+
+function releases(...runs) {
+  const byId = (run_id) => runs.find(({ run }) => String(run.id) === String(run_id));
+  const github = {
+    request: async (_route, { run_id, attempt_number }) => {
+      assert.equal(attempt_number, 1);
+      const jobs = byId(run_id).jobs.map((item) => ({
+        run_id: Number(run_id),
+        run_attempt: 1,
+        ...item,
+      }));
+      return { data: { jobs, total_count: jobs.length } };
+    },
+    rest: {
+      actions: {
+        getWorkflowRun: async ({ run_id }) => ({ data: byId(run_id).run }),
+        listWorkflowRuns: async () => ({ data: { workflow_runs: runs.map(({ run }) => run) } }),
+        listWorkflowRunArtifacts: async ({ run_id }) => {
+          const { artifacts } = byId(run_id);
+          return { data: { artifacts, total_count: artifacts.length } };
+        },
+      },
+    },
+  };
+  return {
+    plan: (tags = []) =>
+      tested.plan({ github, context, tags, version: "1.2.3-nightly.20261226.42" }),
+    check: () => tested.build({ github, context, sha, version: nightlyVersion, run_id: "9" }),
+  };
+}
+
+test("a dispatch after a Mac shortage keeps the version and four completed platforms", async () => {
+  const first = nightly(1, [mac]);
+  const second = nightly(9);
+  const { plan, check } = releases(second, first);
+  assert.equal((await check()).filter((item) => item.original).length, 0);
+  const { version, reuse } = await plan();
+  assert.equal(version, nightlyVersion);
+  const saved = [linux, android, nitro, windows];
+  assert.deepEqual(
+    reuse.map((item) => item.name),
+    saved,
+  );
+  restore(second, first, saved);
+  const checked = await check();
+  assert.deepEqual(
+    checked.flatMap((item) => item.original ?? []),
+    reuse,
+  );
+  assert.deepEqual((await plan([`v${nightlyVersion}`])).reuse, []);
+});
+
+test("promotion independently rejects foreign, stale or incomplete evidence", async () => {
+  for (const [reason, change] of Object.entries({
+    commit: (source) => {
+      source.run.head_sha = other;
+    },
+    branch: (source) => {
+      source.run.head_branch = "other";
+    },
+    event: (source) => {
+      source.run.event = "pull_request";
+    },
+    workflow: (source) => {
+      source.run.path = ".github/workflows/other.yml";
+    },
+    repository: (source) => {
+      source.run.head_repository = { full_name: "another/t3code" };
+    },
+    version: (source) => {
+      source.jobs[1].steps[2].name = "Record nightly 1.2.3-nightly.20261225.40";
+    },
+    attempt: (source) => {
+      source.run.run_attempt = 2;
+    },
+    jobAttempt: (source) => {
+      source.jobs[0].run_attempt = 2;
+    },
+    expired: (source) => {
+      source.artifacts[0].expired = true;
+    },
+    expiry: (source) => {
+      source.artifacts[0].expires_at = "2000-01-01T00:00:00Z";
+    },
+    owner: (source) => {
+      source.artifacts[0].workflow_run.id = 9;
+    },
+    digest: (source) => {
+      source.artifacts[0].digest = `sha256:${"f".repeat(64)}`;
+    },
+    missing: (source) => {
+      source.artifacts.shift();
+    },
+    duplicate: (source) => {
+      source.artifacts.push(source.artifacts[0]);
+    },
+    windows: (source) => {
+      source.builds[windows][1].conclusion = "failure";
+    },
+    emulator: (source) => {
+      source.builds[nitro][1].steps.pop();
+    },
+    signing: (source) => {
+      source.builds[android][0].steps[3].conclusion = "skipped";
+    },
+    runner: (source) => {
+      source.builds[linux][0].runner_group_name = "Default";
+    },
+    mac: (_, final) => {
+      final.builds[mac][0].steps.splice(3, 1);
+    },
+    extra: (_, final) => {
+      final.jobs.push(job("other", []));
+    },
+    inspectedAttempt: (_, final) => {
+      final.run.run_attempt = 2;
+    },
+    inspectedFile: (_, final) => {
+      final.artifacts[0].expired = true;
+    },
+  })) {
+    const source = nightly(1, [mac]);
+    const final = nightly(9);
+    restore(final, source, [linux, android, nitro, windows]);
+    change(source, final);
+    await assert.rejects(releases(final, source).check(), assert.AssertionError, reason);
+  }
+});
+
+test("a third dispatch takes only original builds and preserves the Linux CLI used on Windows", async () => {
+  const first = nightly(1, [mac, windows]);
+  const second = nightly(2, [mac]);
+  restore(second, first, [linux, android, nitro]);
+  const final = nightly(9);
+  restore(final, first, [linux, android, nitro]);
+  restore(final, second, [windows]);
+  const { plan, check } = releases(final, second, first);
+  const { reuse } = await plan();
+  assert.deepEqual(
+    reuse.map((item) => item.run_id),
+    [1, 1, 1, 2],
+  );
+  assert.deepEqual(
+    (await check()).flatMap((item) => item.original ?? []),
+    reuse,
+  );
+  second.jobs[1].steps.pop();
+  await assert.rejects(check(), /Upload WSL runtime/);
+  assert.equal(
+    (await plan()).reuse.some((item) => item.name === windows),
+    false,
+  );
+});
+
+test("missing verification or stale files rebuild only the affected platforms", async () => {
+  const first = nightly(1, [android]);
+  first.builds[nitro][1].conclusion = "failure";
+  first.artifacts.find((item) => item.name === windows).expired = true;
+  const { plan } = releases(first);
+  assert.deepEqual(
+    (await plan()).reuse.map((item) => item.name),
+    [linux, mac],
+  );
+  first.run.run_attempt = 2;
+  assert.deepEqual((await plan()).reuse, []);
+});
+
+test("the archive gate checks both GitHub digests and the contents of repacked files", () => {
+  require("node:child_process").execFileSync(
+    "python3",
+    ["-B", "-P", "-s", "stage-nightly.test.py"],
+    {
+      cwd: __dirname,
+    },
+  );
+});

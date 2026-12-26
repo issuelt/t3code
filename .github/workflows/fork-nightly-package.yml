@@ -11,11 +11,11 @@ on:
         required: true
         type: string
       mac_runner:
-        description: Runner for the macOS build. t3-fork-mac is a one-job runner on the maintainer's Mac, for when GitHub has no macos-26 runner.
+        description: GitHub-hosted runner for the macOS build
         required: false
         default: macos-26
         type: choice
-        options: [macos-26, t3-fork-mac]
+        options: [macos-26]
 
 concurrency:
   # A label other than full-tests gets its own group, so it cannot cancel a running check.
@@ -77,15 +77,53 @@ jobs:
       stage: version
       revision: ${{ inputs.revision }}
 
+  # Dispatch again with the same revision after a runner shortage. GitHub lists
+  # artifacts by run, not attempt, so never mix reruns into an inspected build.
+  # Keep the usual five artifact names for callers that inspect just this run.
+  restore:
+    # No runner downloads or waits for these files if a Mac cannot be acquired.
+    needs: [version, desktop, desktop-win, signed-linux, android, nitro]
+    if: >-
+      needs.version.result == 'success' && !cancelled() && !failure() &&
+      !contains(needs.*.result, 'cancelled') &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      needs.version.outputs.reuse != '[]'
+    name: Restore ${{ matrix.name }} from ${{ matrix.run_id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.version.outputs.reuse) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/fork
+      - name: Verify ${{ matrix.id }} ${{ matrix.digest }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          ARTIFACT: ${{ toJSON(matrix) }}
+        run: python3 -P -s .github/fork/stage-nightly.py "$VERSION" --restore
+      - name: Upload verified files
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ${{ matrix.name }}
+          path: incoming/${{ matrix.name }}/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+
   # Linux builds in the callee's build stage, so pull requests skip this job.
   desktop:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      !contains(fromJSON(needs.version.outputs.reuse).*.name, 'desktop-mac-arm64')
     needs: version
     name: Build ${{ matrix.platform }}-${{ matrix.arch }}
-    runs-on: ${{ inputs.mac_runner == 't3-fork-mac' && 't3-fork-mac' || 'macos-26' }}
+    runs-on: macos-26
     timeout-minutes: 360
-    env:
-      DEVELOPER_DIR: ${{ inputs.mac_runner == 't3-fork-mac' && '/Applications/Xcode.app/Contents/Developer' || '/Applications/Xcode_26.3.app/Contents/Developer' }}
     strategy:
       fail-fast: false
       matrix:
@@ -136,18 +174,6 @@ jobs:
 
       - name: Install dependencies
         run: vp install
-
-      # That Mac doesn't trust the self-signed certificate, and electron-builder lists only trusted
-      # identities. The next steps still require this certificate's pin on every app.
-      - name: Let electron-builder see the untrusted fork certificate
-        if: runner.environment == 'self-hosted'
-        run: |
-          set -euo pipefail
-          file="$(find node_modules/.pnpm -path '*/app-builder-lib/out/codeSign/macCodeSign.js' | head -n 1)"
-          sed 's/\["find-identity", "-v", "-p", "codesigning"\]/["find-identity", "-p", "codesigning"]/' "$file" > "$RUNNER_TEMP/macCodeSign.js"
-          ! cmp -s "$file" "$RUNNER_TEMP/macCodeSign.js"
-          # Replace the file rather than write through its hard link into the pnpm store.
-          rm "$file" && cp "$RUNNER_TEMP/macCodeSign.js" "$file"
 
       # Official builds bake T3 Connect's public Clerk and relay ids into the bundle;
       # without them, desktop and CLI builds ship with T3 Connect disabled.
@@ -245,7 +271,9 @@ jobs:
 
   # Windows can set up while Linux builds the CLI archive it embeds as its WSL runtime.
   desktop-win:
-    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      !contains(fromJSON(needs.version.outputs.reuse).*.name, 'desktop-win-x64')
     needs: version
     uses: ./.github/workflows/fork-release-windows-build.yml
     with:
@@ -264,7 +292,9 @@ jobs:
 
   signed-linux:
     needs: version
-    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      !contains(fromJSON(needs.version.outputs.reuse).*.name, 'desktop-linux-x64')
     uses: ./.github/workflows/fork-release-linux.yml
     with:
       stage: build
@@ -272,7 +302,9 @@ jobs:
 
   android:
     needs: version
-    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      !contains(fromJSON(needs.version.outputs.reuse).*.name, 'android-apk')
     uses: ./.github/workflows/fork-release-linux.yml
     with:
       stage: android
@@ -284,7 +316,9 @@ jobs:
 
   nitro:
     needs: version
-    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      !contains(fromJSON(needs.version.outputs.reuse).*.name, 'nitro-android-apk')
     uses: ./.github/workflows/fork-nitro-android.yml
     with:
       revision: ${{ inputs.revision }}
