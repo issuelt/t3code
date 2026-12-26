@@ -1211,6 +1211,12 @@ export const ServerFeatureFlags = Schema.Struct({
 });
 export type ServerFeatureFlags = typeof ServerFeatureFlags.Type;
 
+export const ServerUpdateRefusal = Schema.Struct({
+  targetVersion: TrimmedNonEmptyString,
+  reason: TrimmedNonEmptyString,
+});
+export type ServerUpdateRefusal = typeof ServerUpdateRefusal.Type;
+
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
@@ -1237,6 +1243,8 @@ export const ServerConfig = Schema.Struct({
    * omit it still decode; the web dialog uses it to pre-fill the home field.
    */
   providerHomesDir: Schema.optional(TrimmedNonEmptyString),
+  /** Releases this server refuses to install until it restarts, oldest first. */
+  refusedUpdates: Schema.optionalKey(Schema.Array(ServerUpdateRefusal)),
   /** Whether shell subscriptions can emit an opt-in catch-up completion marker. */
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /**
@@ -1638,6 +1646,7 @@ export const ServerConfigDiscoveryUpdatedPayload = Schema.Struct({
   shellRevealInFileManagerKind: Schema.optionalKey(FileManagerRevealKind),
   remoteOpenTargets: Schema.optionalKey(ForwardCompatibleArray(RemoteOpenTarget)),
   directEndpoints: Schema.optionalKey(ForwardCompatibleArray(ServerDirectEndpoint)),
+  refusedUpdates: Schema.optionalKey(Schema.Array(ServerUpdateRefusal)),
 });
 export type ServerConfigDiscoveryUpdatedPayload = typeof ServerConfigDiscoveryUpdatedPayload.Type;
 

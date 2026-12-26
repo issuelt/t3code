@@ -1555,6 +1555,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                 shell.modelSelection,
                 providerSubagentProvider?.models,
               )}
+              environmentId={environmentId}
               status={providerSubagentStatus}
               inspect={
                 providerSubagentProvider?.driver === "antigravity"
@@ -1844,6 +1845,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       worktreeSetupSnapshot === null
         ? null
         : {
+            environmentId,
             snapshot: worktreeSetupSnapshot,
             turnStarted: setupTurnStarted,
             onCancel: () =>

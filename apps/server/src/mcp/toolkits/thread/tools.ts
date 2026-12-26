@@ -100,7 +100,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
   description:
-    "Queue for this or another thread. list in send order (cursor, limit), read up to 16,000 chars, edit text keeping attachments, cancel, reorder before beforeRunId (null for end), or promote_to_steer into active targetRunId now. Writes fail once the message leaves the queue.",
+    "Queue for this or another thread. list in send order (cursor, limit), read up to 16,000 chars, edit text keeping attachments, cancel, reorder before beforeRunId (null for end), or promote_to_steer to steer with it now. Writes fail once the message leaves the queue.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -122,6 +122,7 @@ const QueueTool = Tool.make("t3_queue", {
     Schema.Struct({ items: Schema.Array(queueEntry), nextCursor: Schema.NullOr(NonNegativeInt) }),
     queueEntry,
     OrchestrationV2DispatchCommandResult,
+    Schema.Struct({ delivery: Schema.Literal("steered") }),
   ]),
 }).annotate(Tool.Destructive, true);
 
