@@ -19,6 +19,7 @@ import {
   errorTag,
   makeLocalFileTracer,
   makeTraceSink,
+  type EffectTraceRecord,
   type TraceRecord,
   OtlpHeadersFromString,
 } from "./observability.ts";
@@ -45,13 +46,15 @@ const TraceRecordLine = Schema.Struct({
   exit: Schema.optional(
     Schema.Struct({
       _tag: Schema.String,
+      cause: Schema.optional(Schema.String),
+      causeSpanId: Schema.optional(Schema.String),
     }),
   ),
 });
 
 const decodeTraceRecordLine = Schema.decodeUnknownSync(Schema.fromJsonString(TraceRecordLine));
 
-const makeRecord = (name: string, suffix = ""): TraceRecord => ({
+const makeRecord = (name: string, suffix = ""): EffectTraceRecord => ({
   type: "effect-span",
   name,
   traceId: `trace-${name}-${suffix}`,
@@ -98,9 +101,9 @@ const layerTest = (tracePath: string) =>
 const nodeServicesIt = it.layer(NodeServices.layer);
 
 describe("observability", () => {
-  it.effect("samples only fast successful routine spans in the local file", () =>
+  it.effect("samples quiet successes only in the local file and retains fault ancestry", () =>
     Effect.gen(function* () {
-      const names: Array<string> = [];
+      const records: Array<TraceRecord> = [];
       const delegates: Array<Tracer.Span> = [];
       const tracer = yield* makeLocalFileTracer({
         filePath: "unused",
@@ -110,7 +113,7 @@ describe("observability", () => {
         sampleRoutineSpans: true,
         sink: {
           filePath: "unused",
-          push: (r) => names.push(r.name),
+          push: (r) => records.push(r),
           flush: Effect.void,
           flushSync: () => {},
           close: () => Effect.void,
@@ -118,28 +121,65 @@ describe("observability", () => {
         delegate: Tracer.make({
           span: (options) => {
             const span = new Tracer.NativeSpan(options);
-            span._spanId = "1".repeat(14) + (options.name === "sample" ? "00" : "01");
+            span._spanId =
+              (delegates.length + 1).toString(16).padStart(14, "0") +
+              (options.name === "sample" ? "00" : "01");
             delegates.push(span);
             return span;
           },
         }),
       });
-      for (const name of ["fast", "routine", "sample", "slow", "failed", "logged", "other"]) {
-        const span = yield* Effect.makeSpan(name).pipe(
-          Effect.provideService(Tracer.Tracer, tracer),
-        );
-        if (name === "routine") span.attribute("t3.trace.routine", true);
-        else if (name !== "other") span.attribute("db.system.name", "sqlite");
+      const start = (name: string, parent?: Tracer.Span) =>
+        Effect.makeSpan(name, parent ? { parent } : {}).pipe(Effect.withTracer(tracer));
+      const root = yield* start("root");
+      const parent = yield* start("parent", root);
+      parent.attribute("t3.trace.routine", true);
+      const child = yield* start("child", parent);
+      const sibling = yield* start("sibling", root);
+      // A fork can fail after its immediate parent has already returned.
+      parent.end(parent.status.startTime + 1n, Exit.void);
+      sibling.end(sibling.status.startTime + 2n, Exit.void);
+      assert.isEmpty(records);
+      child.end(child.status.startTime + 3n, Exit.fail("busy"));
+      assert.deepEqual(
+        records.map((r) => r.name),
+        ["child", "parent"],
+      );
+      assert.equal(records[0]?.parentSpanId, parent.spanId);
+      assert.equal(records[1]?.parentSpanId, root.spanId);
+      const interrupted = yield* start("interrupted", root);
+      interrupted.end(interrupted.status.startTime + 4n, Exit.interrupt());
+      root.end(root.status.startTime + 5n, Exit.void);
+      const slow = yield* start("slowParent");
+      const slowChild = yield* start("slowChild", slow);
+      slowChild.end(slowChild.status.startTime + 100_000_000n, Exit.void);
+      slow.end(slow.status.startTime + 100_000_000n, Exit.void);
+      for (const name of ["fast", "sample", "slow", "logged", "httpError", "server.heap.spike"]) {
+        const span = yield* start(name);
+        if (name === "fast" || name === "slow") span.attribute("db.system.name", "sqlite");
         if (name === "logged") span.event("diagnostic", span.status.startTime);
-        span.end(
-          span.status.startTime + (name === "slow" ? 10_000_000n : 9_999_999n),
-          name === "failed" ? Exit.fail("busy") : Exit.void,
-        );
+        if (name === "httpError") span.attribute("http.response.status_code", 503);
+        span.end(span.status.startTime + (name === "slow" ? 10_000_000n : 9_999_999n), Exit.void);
       }
-      assert.deepEqual(names, ["sample", "slow", "failed", "logged", "other"]);
+      assert.deepEqual(
+        records.map((r) => r.name),
+        [
+          "child",
+          "parent",
+          "interrupted",
+          "root",
+          "slowChild",
+          "slowParent",
+          "sample",
+          "slow",
+          "logged",
+          "httpError",
+          "server.heap.spike",
+        ],
+      );
       assert.deepEqual(
         delegates.map((span) => span.status._tag),
-        Array(7).fill("Ended"),
+        Array(13).fill("Ended"),
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -243,6 +283,35 @@ describe("observability", () => {
           records.map((record) => record.name),
           ["before-exit"],
         );
+      }),
+    );
+
+    it.effect("keeps a repeated failure stack in the same file as its references", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tracePath = path.join(yield* fs.makeTempDirectoryScoped(), "trace.ndjson");
+        const sink = yield* makeTraceSink({
+          filePath: tracePath,
+          maxBytes: 2_048,
+          maxFiles: 2,
+          batchWindowMs: 10_000,
+          compactFailures: true,
+        });
+        const cause = "fault\n" + "    at generated\n".repeat(67);
+        for (const name of ["first", "repeat", "next"]) {
+          sink.push({ ...makeRecord(name), exit: { _tag: "Failure", cause } });
+        }
+        yield* sink.flush;
+        sink.push({ ...makeRecord("after-flush"), exit: { _tag: "Failure", cause } });
+        yield* sink.close();
+
+        const [first, repeat] = yield* readTraceRecords(`${tracePath}.2`);
+        assert.equal(first?.exit?.cause, cause);
+        assert.equal(repeat?.exit?.causeSpanId, first?.spanId);
+        for (const file of [`${tracePath}.1`, tracePath]) {
+          assert.equal((yield* readTraceRecords(file))[0]?.exit?.cause, cause);
+        }
       }),
     );
 

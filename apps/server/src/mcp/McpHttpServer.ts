@@ -19,6 +19,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as SynchronizedRef from "effect/SynchronizedRef";
 import type * as Types from "effect/Types";
 import * as AiError from "effect/ai/AiError";
 import * as McpProtocol from "effect/ai/McpProtocol";
@@ -32,6 +33,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { AuthSessionId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
 import { DeviceToolError } from "@t3tools/contracts/device";
+import { isHomeThreadId } from "@t3tools/contracts/home";
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
@@ -1617,6 +1619,77 @@ const withReadableInvalidArguments = Effect.fn("McpHttpServer.withReadableInvali
   },
 );
 
+const queueSender = ({ createdBy, senderThreadId }: ProjectionStore.QueuedMessageSender) => {
+  if (createdBy === "user") return "the user";
+  if (senderThreadId !== null && isHomeThreadId(senderThreadId)) return "Home";
+  if (senderThreadId !== null && /^[\w.:%-]+$/.test(senderThreadId)) {
+    const id =
+      senderThreadId.length <= 64
+        ? senderThreadId
+        : `${senderThreadId.slice(0, 24)}...${senderThreadId.slice(-12)}`;
+    return `agent ${id}`;
+  }
+  return createdBy === "agent" ? "an agent" : "T3 Code";
+};
+
+const queueHint = (senders: ReadonlyArray<ProjectionStore.QueuedMessageSender>) => {
+  const unique = new Set(senders.map(queueSender));
+  const names = unique.delete("the user") ? ["the user", ...unique] : [...unique];
+  const shown = names.length <= 3 ? names : [...names.slice(0, 2), `${names.length - 2} others`];
+  const from = new Intl.ListFormat("en").format(shown);
+  return `${senders.length} queued message${senders.length === 1 ? "" : "s"} from ${from}. Read with t3_queue(action="list").`;
+};
+
+const layerQueueHints = Layer.effect(
+  McpServer.McpServer,
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+    if (Option.isNone(projections)) return server;
+    // The registry reuses the caller object across requests until it revokes the credential.
+    const seen = new WeakMap<
+      McpInvocationContext.McpThreadCaller,
+      SynchronizedRef.SynchronizedRef<number>
+    >();
+    return McpServer.McpServer.of({
+      ...server,
+      addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
+        return server.addTool({
+          ...options,
+          // The tool owns the span. Check after it returns, including calls that waited.
+          handle: Effect.fnUntraced(function* (payload) {
+            const result = yield* options.handle(payload);
+            if (isInputRequired(result)) return result;
+            const scope = Option.getOrUndefined(
+              yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+            );
+            if (scope?.thread === undefined || !scope.capabilities.has("orchestration"))
+              return result;
+            // Serialize only this caller's queue snapshots. Tools and other callers stay concurrent.
+            let count = seen.get(scope.thread);
+            if (count === undefined) {
+              count = SynchronizedRef.makeUnsafe(0);
+              seen.set(scope.thread, count);
+            }
+            const read = projections.value.getQueuedMessageSenders(scope.thread.threadId);
+            const senders = yield* SynchronizedRef.modifyEffect(count, (previous) =>
+              Effect.map(
+                read,
+                (rows) => [rows.length === previous ? undefined : rows, rows.length] as const,
+              ),
+            ).pipe(Effect.orElseSucceed(() => undefined));
+            if (!senders?.length) return result;
+            return new McpSchema.CallToolResult({
+              ...result,
+              content: [...result.content, { type: "text", text: queueHint(senders) }],
+            });
+          }),
+        });
+      }),
+    });
+  }),
+);
+
 /** Hands each call the services its registration was built with; the request's own still win. */
 const provideRegistrationServices = <Services>() =>
   McpServer.middleware<{ provides: Services }>()(
@@ -1659,6 +1732,7 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
         Exclude<Tool.Requirements<Tools[keyof Tools]>, McpInvocationContext.McpInvocationContext>
       >().layer,
     ),
+    Layer.provide(layerQueueHints),
     Layer.provide(McpServer.McpServer.layer),
     Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
   );
@@ -1679,6 +1753,7 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX> & RequirePresentation<Tools>,
 ) =>
   Layer.effectDiscard(withToolAnalytics(withToolResultCapture(withToolSpans(register)))).pipe(
+    Layer.provide(layerQueueHints),
     Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
   );
 

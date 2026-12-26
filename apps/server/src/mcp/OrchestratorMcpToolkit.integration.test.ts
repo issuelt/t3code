@@ -36,6 +36,7 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -591,7 +592,7 @@ describe("orchestrator MCP toolkit", () => {
         const transferReads: Array<string> = [];
         const messageReads: Array<string> = [];
         const runReads: Array<string> = [];
-        const projectionTableReads: Array<string> = [];
+        const projectionReads: Array<string> = [];
         const acknowledgementReads: Array<string> = [];
         const tracer = Tracer.make({
           span(options) {
@@ -611,8 +612,8 @@ describe("orchestrator MCP toolkit", () => {
                 }
                 parent = Option.getOrUndefined(parent.parent);
               }
-              for (const [, table] of query.matchAll(/FROM orchestration_v2_projection_(\w+)/gi)) {
-                projectionTableReads.push(table!);
+              if (/\b(?:FROM|JOIN) orchestration_v2_projection_/i.test(query)) {
+                projectionReads.push(query);
               }
               if (/SELECT[\s\S]*FROM orchestration_v2_projection_context_transfers/i.test(query)) {
                 transferReads.push(query);
@@ -742,16 +743,36 @@ describe("orchestrator MCP toolkit", () => {
         ).toBe("acknowledged");
 
         const messageReadsBeforeCapabilities = messageReads.length;
-        const tableReadsBeforeCapabilities = projectionTableReads.length;
+        const readsBeforeCapabilities = projectionReads.length;
         const capabilities = yield* invoke("orchestrator_capabilities", {}).pipe(
           Effect.withTracer(tracer),
         );
         expect(capabilities.isError).not.toBe(true);
         expect(messageReads).toHaveLength(messageReadsBeforeCapabilities);
-        // The caller check reads only the thread row, never its history.
-        expect(new Set(projectionTableReads.slice(tableReadsBeforeCapabilities))).toEqual(
-          new Set(["threads"]),
+        const reads = projectionReads.slice(readsBeforeCapabilities);
+        expect(reads).toHaveLength(2);
+        const [callerRead, queueRead] = reads;
+        const sql = yield* SqlClient.SqlClient;
+        const plan = (query: string) =>
+          sql
+            .unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`)
+            .pipe(Effect.map((rows) => rows.map((row) => row.detail)));
+        expect(yield* plan(callerRead!)).toEqual([
+          expect.stringMatching(/^SEARCH orchestration_v2_projection_threads .*\(thread_id=\?\)$/),
+        ]);
+        expect(callerRead).toMatch(/WHERE thread_id = \?\s+LIMIT 1\s*$/);
+        // The hint follows the tool. Both lookups must be index seeks even on long threads.
+        expect(yield* plan(queueRead!)).toEqual([
+          expect.stringMatching(/^SEARCH run .*\(thread_id=\? AND status=\?\)$/),
+          expect.stringMatching(/^SEARCH message .*\(message_id=\?\)$/),
+        ]);
+        expect(queueRead).toMatch(/WHERE run\.thread_id = \? AND run\.status = 'queued'\s*$/);
+        expect(queueRead).not.toContain("$.text");
+        // The queue is empty. A null row still exposes every column the query would return.
+        const [sender] = yield* sql.unsafe(
+          `SELECT sender.* FROM (SELECT 1) LEFT JOIN (${queueRead}) AS sender ON 0`,
         );
+        expect(sender).toEqual({ createdBy: null, senderThreadId: null, automatic: null });
         const runReadsBeforeStatus = runReads.length;
         const transferReadsBeforeStatus = transferReads.length;
         const threadRecordReadsBeforeStatus = threadRecordReads.length;

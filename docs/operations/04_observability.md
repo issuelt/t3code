@@ -21,7 +21,11 @@ Logs emitted inside an active span (`Effect.log*`) attach as span events unless 
 
 Event-loop stalls (>2 s) write `server.eventLoop.stall` spans and append to `event-loop-stalls.ndjson` beside the trace file. SQLite spans carry `db.connection` (`writer`/`reader`) and `db.lock_wait_ms` (queue wait off the event loop—subtract it before blaming query speed). Metrics live only in-process unless OTLP export is enabled.
 
-At trace level Info or above (the default), with timing enabled, the local server file samples routine spans: SQLite, workflow runs (step code, retry schedules, cleanup and the agent threads a run starts are excluded; spans an author adds in the workflow body itself are sampled), and spans marked with `routineSpan` from `@t3tools/shared/observability` (high-volume lookups and sweeps). A routine span that succeeds in under 10 ms without events is kept only when its own span ID ends in `00` (about one in 256). The key is per span, not per trace or parent, because background fibers share the server's boot trace and recurring ticks reuse one parent span. Counts and averages for these spans in the local file and Settings → Diagnostics are therefore a biased sample. `T3CODE_TRACE_MIN_LEVEL=Debug` keeps everything. This sampling does not apply to OTLP export.
+With timing enabled at the default trace level (Info) or higher, the local server trace keeps failures, interruptions, HTTP errors, spans with events, slow spans and their local parents. The slow threshold is 10 ms for SQLite and spans marked with `routineSpan`, including workflow bookkeeping. Other server spans use 100 ms. The file keeps about one in 256 other quiet successes, keyed by span ID because background workers can share one trace for hours. Counts, rates and latency summaries in `t3 trace` and Diagnostics describe this sample. OTLP export is unaffected.
+
+For repeated failures within one append, `exit.causeSpanId` points to the full stack earlier in the same file. Diagnostics follows this reference. Codex provider logs keep IDs, timing, status and failure details for commands and MCP calls. They omit the inputs and outputs of successful calls, elicitation prompts, token usage updates and reasoning part markers.
+
+To record the full local trace and detailed Codex events, restart the server with `T3CODE_TRACE_MIN_LEVEL=Debug` before reproducing the issue. Unset it and restart afterward. Redaction and size limits still apply.
 
 ## Local OTLP stack (Grafana LGTM)
 

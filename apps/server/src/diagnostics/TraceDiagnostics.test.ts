@@ -18,7 +18,11 @@ function record(input: {
   readonly spanId: string;
   readonly startMs: number;
   readonly durationMs: number;
-  readonly exit?: { readonly _tag: "Success" | "Failure" | "Interrupted"; readonly cause?: string };
+  readonly exit?: {
+    readonly _tag: "Success" | "Failure" | "Interrupted";
+    readonly cause?: string;
+    readonly causeSpanId?: string;
+  };
   readonly events?: ReadonlyArray<unknown>;
 }) {
   return JSON.stringify({
@@ -75,7 +79,7 @@ describe("TraceDiagnostics", () => {
           spanId: "span-b",
           startMs: 2_000,
           durationMs: 1_500,
-          exit: { _tag: "Failure", cause: "Provider crashed" },
+          exit: { _tag: "Failure", cause: "Provider crashed\n    at generated" },
           events: [
             {
               name: "provider failed",
@@ -90,7 +94,7 @@ describe("TraceDiagnostics", () => {
           spanId: "span-c",
           startMs: 4_000,
           durationMs: 250,
-          exit: { _tag: "Failure", cause: "Provider crashed" },
+          exit: { _tag: "Failure", cause: "Provider crashed", causeSpanId: "span-b" },
         }),
         record({
           name: "git.status",
@@ -134,6 +138,7 @@ describe("TraceDiagnostics", () => {
       assert.equal(diagnostics.commonFailures[0]?.name, "orchestration.dispatch");
       assert.equal(diagnostics.commonFailures[0]?.count, 2);
       assert.equal(diagnostics.latestFailures[0]?.traceId, "trace-c");
+      assert.equal(diagnostics.latestFailures[0]?.cause, "Provider crashed\n    at generated");
       assert.equal(diagnostics.slowestSpans[0]?.traceId, "trace-b");
       assert.equal(diagnostics.latestWarningAndErrorLogs[0]?.message, "status delayed");
       assert.equal(diagnostics.topSpansByCount[0]?.name, "orchestration.dispatch");

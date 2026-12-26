@@ -135,9 +135,11 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
+import * as LogLevel from "effect/LogLevel";
 import * as Option from "effect/Option";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
@@ -145,6 +147,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -165,6 +168,7 @@ import {
   codexSoundDeliveryFailure,
   codexSoundResult,
   codexSoundText,
+  inspectCodexSoundResult,
   isCodexSoundTool,
   saveCodexSound,
   type CodexSoundClip,
@@ -2262,7 +2266,49 @@ function makeCodexProtocolThreadRouter() {
   };
 }
 
+// The projection already holds the transcript. Keep tool timing and identity without walking
+// successful output twice for size limits and redaction. Leave errors and unknown items intact.
+function compactCodexLogFrame(frame: unknown): unknown {
+  if (!Predicate.isObject(frame) || !Predicate.isObject(frame.params)) return frame;
+  const { method, params } = frame;
+  if (method === "thread/tokenUsage/updated" || method === "item/reasoning/summaryPartAdded") {
+    return undefined;
+  }
+  const { threadId, turnId, item } = params;
+  if (method === "mcpServer/elicitation/request") {
+    const { serverName, mode, elicitationId } = params;
+    return { ...frame, params: { threadId, turnId, serverName, mode, elicitationId } };
+  }
+  if ((method !== "item/started" && method !== "item/completed") || !Predicate.isObject(item)) {
+    return frame;
+  }
+  const { type, id, status, exitCode, durationMs, processId, server, tool } = item;
+  if (
+    (type === "commandExecution" || type === "mcpToolCall") &&
+    status === (method === "item/started" ? "inProgress" : "completed") &&
+    item.error == null &&
+    (exitCode == null || exitCode === 0)
+  ) {
+    if (
+      type === "mcpToolCall" &&
+      isCodexSoundTool({ server, tool }) &&
+      inspectCodexSoundResult(item.result).failure !== undefined
+    ) {
+      return frame;
+    }
+    return {
+      ...frame,
+      params: {
+        ...params,
+        item: { type, id, status, exitCode, durationMs, processId, server, tool },
+      },
+    };
+  }
+  return frame;
+}
+
 export function makeCodexAppServerProtocolLogger(input: {
+  readonly traceMinLevel: LogLevel.LogLevel;
   readonly nativeEventLogger: ProviderEventLoggers.EventNdjsonLogger | undefined;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
 }): CodexClient.CodexAppServerClientOptions["logger"] | undefined {
@@ -2271,10 +2317,17 @@ export function makeCodexAppServerProtocolLogger(input: {
     return undefined;
   }
 
+  const compact = LogLevel.isGreaterThanOrEqualTo(input.traceMinLevel, "Info");
   const routeThread = makeCodexProtocolThreadRouter();
   return (event) => {
     if (!shouldPersistProviderEvent("native", event)) return Effect.void;
     const threadId = event.stage === "decoded" ? routeThread(event.direction, event.payload) : null;
+    let logged = event;
+    if (compact && event.stage === "decoded" && event.direction === "incoming") {
+      const payload = compactCodexLogFrame(event.payload);
+      if (payload === undefined) return Effect.void;
+      if (payload !== event.payload) logged = { ...event, payload };
+    }
     return nativeEventLogger
       .write(
         {
@@ -2282,7 +2335,7 @@ export function makeCodexAppServerProtocolLogger(input: {
           protocol: "codex.app-server",
           kind: "protocol",
           providerSessionId: input.providerSessionId,
-          event: redactCodexProtocolValue(boundProviderEventForLogging(event)),
+          event: redactCodexProtocolValue(boundProviderEventForLogging(logged)),
         },
         threadId,
       )
@@ -2486,6 +2539,7 @@ export const openCodexAppServerClient: (
     Effect.sync(release),
   );
   const protocolLogger = makeCodexAppServerProtocolLogger({
+    traceMinLevel: yield* Tracer.MinimumTraceLevel,
     nativeEventLogger,
     providerSessionId: input.providerSessionId,
   });

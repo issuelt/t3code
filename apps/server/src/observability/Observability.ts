@@ -40,7 +40,9 @@ export const layer = Layer.unwrap(
 
     const layerTracer = Layer.unwrap(
       Effect.gen(function* () {
+        const sampleRoutineSpans = ServerConfig.sampleRoutineSpans(config);
         const sink = yield* makeTraceSink({
+          compactFailures: sampleRoutineSpans,
           filePath: config.serverTracePath,
           maxBytes: config.traceMaxBytes,
           maxFiles: config.traceMaxFiles,
@@ -64,7 +66,6 @@ export const layer = Layer.unwrap(
                 resource,
               }).pipe(Effect.provide(OtlpExportFailures.layer("traces")));
 
-        const sampleRoutineSpans = ServerConfig.sampleRoutineSpans(config);
         const tracer = yield* makeLocalFileTracer({
           filePath: config.serverTracePath,
           maxBytes: config.traceMaxBytes,

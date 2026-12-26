@@ -14,7 +14,7 @@ import { isCodexAudio } from "./CodexAudio.ts";
 
 type McpItem = Extract<CodexSchema.V2ThreadItem, { type: "mcpToolCall" }>;
 
-export function isCodexSoundTool(item: Pick<McpItem, "server" | "tool">) {
+export function isCodexSoundTool(item: { readonly server: unknown; readonly tool: unknown }) {
   return (
     item.server === "codex_apps" &&
     (item.tool === "sound.generate_audio" ||
@@ -67,16 +67,20 @@ export function codexSoundText(result: CodexSchema.V2McpToolCallResult) {
   return text.length > 0 ? text : undefined;
 }
 
-export function codexSoundResult(item: McpItem): { item: McpItem; resource?: CodexSoundClip } {
-  if (item.status !== "completed" || !item.result) return { item };
-  const { content, structuredContent } = item.result;
+export function inspectCodexSoundResult(result: unknown): {
+  readonly failure?: "reported" | "invalid-clip";
+  readonly resource?: CodexSoundClip;
+} {
+  if (!Predicate.isObject(result)) return {};
+  const { content, structuredContent } = result;
   if (
-    item.error != null ||
     (Predicate.isObject(structuredContent) && structuredContent.isError === true) ||
-    content.some((block) => Predicate.isObject(block) && block.isError === true)
+    (Array.isArray(content) &&
+      content.some((block) => Predicate.isObject(block) && block.isError === true))
   ) {
-    return { item: { ...item, status: "failed" } };
+    return { failure: "reported" };
   }
+  if (!Array.isArray(content)) return {};
   let hasWav = false;
   for (const block of content) {
     if (
@@ -87,9 +91,19 @@ export function codexSoundResult(item: McpItem): { item: McpItem; resource?: Cod
       continue;
     hasWav = true;
     const clip = decodeClip(block);
-    if (Option.isSome(clip)) return { item, resource: clip.value };
+    if (Option.isSome(clip)) return { resource: clip.value };
   }
-  return { item: hasWav ? codexSoundDeliveryFailure(item, "save") : item };
+  return hasWav ? { failure: "invalid-clip" } : {};
+}
+
+export function codexSoundResult(item: McpItem): { item: McpItem; resource?: CodexSoundClip } {
+  if (item.status !== "completed" || !item.result) return { item };
+  const { failure, resource } = inspectCodexSoundResult(item.result);
+  if (item.error != null || failure === "reported") {
+    return { item: { ...item, status: "failed" } };
+  }
+  if (failure === "invalid-clip") return { item: codexSoundDeliveryFailure(item, "save") };
+  return resource ? { item, resource } : { item };
 }
 
 export const saveCodexSound = Effect.fn("CodexSound.save")(
