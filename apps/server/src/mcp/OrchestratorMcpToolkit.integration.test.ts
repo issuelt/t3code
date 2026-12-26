@@ -36,6 +36,7 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -751,22 +752,27 @@ describe("orchestrator MCP toolkit", () => {
         const reads = projectionReads.slice(readsBeforeCapabilities);
         expect(reads).toHaveLength(2);
         const [callerRead, queueRead] = reads;
-        const tables = (query: string) =>
-          Array.from(
-            query.matchAll(/\b(?:FROM|JOIN) orchestration_v2_projection_(\w+)/gi),
-            ([, table]) => table,
-          );
-        expect(tables(callerRead!)).toEqual(["threads"]);
-        // The hint follows the tool. Allow one indexed lookup of queued senders, never history.
-        expect(tables(queueRead!)).toEqual(["runs", "messages"]);
-        expect(queueRead).toContain(
-          "INDEXED BY orchestration_v2_projection_runs_thread_status_idx",
-        );
+        const sql = yield* SqlClient.SqlClient;
+        const plan = (query: string) =>
+          sql
+            .unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`)
+            .pipe(Effect.map((rows) => rows.map((row) => row.detail)));
+        expect(yield* plan(callerRead!)).toEqual([
+          expect.stringMatching(/^SEARCH orchestration_v2_projection_threads .*\(thread_id=\?\)$/),
+        ]);
+        expect(callerRead).toMatch(/WHERE thread_id = \?\s+LIMIT 1\s*$/);
+        // The hint follows the tool. Both lookups must be index seeks even on long threads.
+        expect(yield* plan(queueRead!)).toEqual([
+          expect.stringMatching(/^SEARCH run .*\(thread_id=\? AND status=\?\)$/),
+          expect.stringMatching(/^SEARCH message .*\(message_id=\?\)$/),
+        ]);
         expect(queueRead).toMatch(/WHERE run\.thread_id = \? AND run\.status = 'queued'\s*$/);
-        expect(queueRead).toContain(
-          "message.message_id = json_extract(run.payload_json, '$.userMessageId')",
-        );
         expect(queueRead).not.toContain("$.text");
+        // The queue is empty. A null row still exposes every column the query would return.
+        const [sender] = yield* sql.unsafe(
+          `SELECT sender.* FROM (SELECT 1) LEFT JOIN (${queueRead}) AS sender ON 0`,
+        );
+        expect(sender).toEqual({ createdBy: null, senderThreadId: null, automatic: null });
         const runReadsBeforeStatus = runReads.length;
         const transferReadsBeforeStatus = transferReads.length;
         const threadRecordReadsBeforeStatus = threadRecordReads.length;
