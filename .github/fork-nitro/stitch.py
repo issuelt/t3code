@@ -14,7 +14,7 @@ SCALE = 0.5
 BAND = 64
 GAP = 16
 try:
-    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 26)
+    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 22)
 except OSError:
     font = ImageFont.load_default()
 

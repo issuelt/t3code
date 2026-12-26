@@ -1,9 +1,10 @@
 """Screenshots the same screens in upstream's Nitro and the fork's Nitro on one emulator.
 
 Both APKs use the package id com.t3tools.nitrotrial with different signing keys, so each one
-installs on a clean slate, pairs with its own code and is uninstalled again. The tour only
-reads: it never sends, discards or changes anything on the server, so both apps see the same
-data. stitch.py then puts each pair side by side.
+installs on a clean slate, pairs with its own code and is uninstalled again. The tour never
+sends, discards or changes thread data, so both apps see the same threads. Last, it cuts the
+emulator's network and revokes its own login to show the reconnecting and refused states.
+stitch.py then puts each pair side by side.
 
 Usage: side_by_side.py <upstream.apk> <fork.apk> <out-dir> <server-base-dir> <port>
 """
@@ -24,6 +25,7 @@ THREAD_TITLE = "Make remote coding feel local"
 THREAD_BODY = r"612 tests passed|remote-first command center|Moonbase"
 # seed.ts and seed-nitro-fork-features.ts.
 HOME_THREAD = "home:fixture"
+HOME_AGENT = "Tune the handoff haptics"
 QUEUED_THREAD = "fixture-queued"
 LIMITED_THREAD = "fixture-limited"
 DRAFT = "Side by side draft"
@@ -104,6 +106,22 @@ def pairing_code():
     return minted.strip().splitlines()[-1].split("#token=", 1)[1]
 
 
+def auth(*args):
+    return subprocess.run(["node", "apps/server/src/bin.ts", "auth", *args, "--base-dir", server_base],
+                          capture_output=True, text=True, timeout=120, check=True,
+                          env={**os.environ, "NO_COLOR": "1"}).stdout
+
+
+def sessions():
+    listed = auth("session", "list", "--json")
+    return {entry["sessionId"] for entry in json.loads(listed[listed.index("["): listed.rindex("]") + 1])}
+
+
+def scroll_down():
+    # Slow enough not to fling, so both apps stop at the same offset.
+    adb("shell", "input", "swipe", "540", "1700", "540", "700", "2500")
+
+
 def back(times=1):
     for _ in range(times):
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
@@ -137,6 +155,7 @@ def tour(side, apk):
         print(f"{side} {name}: {'ok' if ok else 'NOT REACHED'}", flush=True)
 
     adb("uninstall", PACKAGE, check=False)
+    before = sessions()
     adb("install", apk)
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
     clear_system_dialogs()
@@ -184,6 +203,13 @@ def tour(side, apk):
     if menu is not None:
         back()
 
+    model = find("Multi turn", exact=True)
+    if model is not None:
+        tap(model)
+    shot("03b-model-picker", model is not None)
+    if model is not None:
+        back()
+
     field = next(iter(editors()), None)
     if field is not None:
         tap(field)
@@ -193,8 +219,8 @@ def tour(side, apk):
     back()
 
     open_link("settings")
-    shot("05-settings", wait_for(r"^About$", 20) is not None)
-    adb("shell", "input", "swipe", "540", "1800", "540", "500", "300")
+    shot("05-settings", wait_for(r"^Connections$", 20) is not None)
+    scroll_down()
     shot("05b-settings-scrolled", settle=2)
 
     open_link("settings/about")
@@ -202,11 +228,24 @@ def tour(side, apk):
 
     open_link(f"settings/environments/{environment}")
     shot("07-environment", wait_for(r"Fixture|Pairing|Paired", 20) is not None)
-    adb("shell", "input", "swipe", "540", "1800", "540", "500", "300")
+    scroll_down()
     shot("07b-environment-scrolled", settle=2)
 
     open_link(f"threads/{environment}/{urllib.parse.quote(HOME_THREAD, safe='')}")
     shot("08-home-thread", wait_for(r"Two threads finished", 30) is not None)
+
+    menu = find(r"^More options$|^More$")
+    if menu is not None:
+        tap(menu)
+    shot("08b-home-menu", menu is not None, settle=2)
+    if menu is not None:
+        back()
+    # Upstream has no folded rows, so there both shots repeat the thread as it is.
+    for name, label in (("08c-home-agent-expanded", re.escape(HOME_AGENT)), ("08d-home-watch-expanded", r"^Watch report$")):
+        folded = find(label) if side == "fork" else None
+        if folded is not None:
+            tap(folded)
+        shot(name, side == "upstream" or folded is not None)
 
     open_link(f"threads/{environment}/{QUEUED_THREAD}")
     shot("09-queued-agent-message", wait_for(r"The release notes still name", 30) is not None)
@@ -218,8 +257,31 @@ def tour(side, apk):
     shot("11-add-environment", wait_for(r"Pairing code|Connect locally instead|Add environment", 20) is not None)
 
     to_thread_list()
-    adb("shell", "input", "swipe", "540", "1800", "540", "600", "300")
+    scroll_down()
     shot("12-thread-list-scrolled", settle=2)
+
+    # The fork waits two seconds before it calls a dropped connection Reconnecting.
+    try:
+        adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
+        shot("13-offline-after-1s", settle=1)
+        shot("13b-offline-after-15s", settle=14)
+    finally:
+        adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
+    time.sleep(15)
+
+    # A login the server no longer accepts: the fork offers Pair again.
+    own = sessions() - before
+    for session in own:
+        auth("session", "revoke", session)
+    adb("shell", "am", "force-stop", PACKAGE)
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+    time.sleep(10)
+    open_link(f"settings/environments/{environment}")
+    again = wait_for(r"^Pair again$", 40 if side == "fork" else 10)
+    shot("14-login-refused", bool(own) and (side == "upstream" or again is not None))
+    if again is not None:
+        tap(again)
+        shot("14b-pair-again", wait_for(r"Pairing code", 20) is not None)
 
     adb("uninstall", PACKAGE, check=False)
     return seen

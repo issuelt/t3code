@@ -420,7 +420,7 @@ jobs:
             timeout 125m sh -c 'until test -e "$RUNNER_TEMP/nitro-ready"; do sleep 1; done'
             test -s "$RUNNER_TEMP/nitro-pairing"
             mkdir -p nitro-results && adb logcat -c || true
-            if ls nitro-upstream-apk/*.apk >/dev/null 2>&1; then timeout 30m python3 -I .github/fork-nitro/side_by_side.py "$(ls nitro-upstream-apk/*.apk)" "$(ls nitro-apk/*.apk)" nitro-sbs "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT" || touch nitro-results/side-by-side-failed; fi
+            if ls nitro-upstream-apk/*.apk >/dev/null 2>&1; then timeout 30m python3 -I .github/fork-nitro/side_by_side.py "$(ls nitro-upstream-apk/*.apk)" "$(ls nitro-apk/*.apk)" nitro-sbs "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT" || touch nitro-results/side-by-side-failed; bash .github/fork-nitro/server.sh pair "$RUNNER_TEMP/t3-nitro" "$SERVER_PORT" > "$RUNNER_TEMP/nitro-pairing"; fi
             python3 -I .github/fork-nitro/emulator_test.py "$(ls nitro-apk/*.apk)" "$(ls fork-apk/*.apk | head -n 1)" nitro-results "$(cat "$RUNNER_TEMP/nitro-pairing")" "$(ls nitro-upgrade-apk/*.apk)" "$RUNNER_TEMP/t3-nitro" || touch nitro-results/failed
             adb logcat -d > nitro-results/logcat.txt || true
 
