@@ -18,6 +18,7 @@ import { readPreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentSession } from "../../state/server.ts";
 import { runSpeech } from "../../state/voice.ts";
+import { showAlert } from "../../ui/uikit.ts";
 import { capturesAudio, globalVoiceSession } from "../voice/voiceSession.ts";
 
 /** Speech plays through an Android module; iOS has none yet. */
@@ -30,45 +31,36 @@ export const systemVoices = () => speechPlayer().systemVoices();
 
 const recording = () => capturesAudio(globalVoiceSession.getSnapshot().state.phase);
 
-/** Holds the phone's audio for one playback, and pauses it for what must not play over it. */
-function audioSession(settings: ReadAloudSettings) {
-  const hidden = () => !settings.backgroundPlayback && currentAppState() === "background";
-  const stopWatching = [
-    onAppStateChange(() => {
-      if (hidden()) readAloudController.pause();
-    }),
-    globalVoiceSession.subscribe(() => {
-      if (recording()) readAloudController.pause();
-    }),
-  ];
-  const player = speechPlayer();
+/** The phone's audio while a reply is read; one session covers all parts of a long reply. */
+let session: { settings: ReadAloudSettings; end: () => void } | null = null;
+
+/** Keeps the phone's audio until the reading ends, and pauses it for what must not play over it. */
+function openSession(player: SpeechPlayer, settings: ReadAloudSettings) {
   player.setOnSessionAction((action) => {
     if (action === "play") void readAloudController.resume();
     else if (action === "pause") readAloudController.pause();
     else readAloudController.stop();
   });
-  return {
-    /** False when the app is off screen and may not read there; it is paused then. */
-    begin: () => {
-      if (recording()) throw new Error(m(msg("Finish recording before reading aloud.")));
-      if (hidden()) {
-        readAloudController.pause();
-        return false;
-      }
-      const granted = player.startSession(
-        {
-          title: "T3 Code",
-          text: m(msg("Read aloud")),
-          play: m(msg("Resume reading")),
-          pause: m(msg("Pause reading")),
-          stop: m(msg("Stop reading")),
-        },
-        settings.backgroundPlayback,
-      );
-      if (!granted) throw new Error(m(msg("Another app is using the audio. Try again.")));
-      return true;
-    },
+  const stopWatching = [
+    onAppStateChange(() => {
+      if (session && hidden(session.settings)) readAloudController.pause();
+    }),
+    globalVoiceSession.subscribe(() => {
+      if (recording()) readAloudController.pause();
+    }),
+    readAloudController.subscribe(() => {
+      if (readingEnded()) {
+        // A jump or a new speed ends one reading and starts the next in the same turn.
+        queueMicrotask(() => {
+          if (readingEnded()) session?.end();
+        });
+      } else player.setSessionPaused(readAloudController.getSnapshot().status === "paused");
+    }),
+  ];
+  session = {
+    settings,
     end: () => {
+      session = null;
       for (const stop of stopWatching) stop();
       player.setOnSessionAction(undefined);
       player.endSession();
@@ -76,21 +68,54 @@ function audioSession(settings: ReadAloudSettings) {
   };
 }
 
+function readingEnded() {
+  const { status } = readAloudController.getSnapshot();
+  return status === "idle" || status === "error";
+}
+
+const hidden = (settings: ReadAloudSettings) =>
+  !settings.backgroundPlayback && currentAppState() === "background";
+
+/** Whether speech may play now. False leaves the reading paused, to be resumed later. */
+function takeAudio(player: SpeechPlayer, settings: ReadAloudSettings): boolean {
+  if (recording()) throw new Error(m(msg("Finish recording before reading aloud.")));
+  if (hidden(settings)) {
+    readAloudController.pause();
+    return false;
+  }
+  const granted = player.startSession(
+    {
+      title: "T3 Code",
+      text: m(msg("Read aloud")),
+      play: m(msg("Resume reading")),
+      pause: m(msg("Pause reading")),
+      stop: m(msg("Stop reading")),
+    },
+    settings.backgroundPlayback,
+  );
+  if (granted) {
+    if (session === null) openSession(player, settings);
+    else session.settings = settings;
+    return true;
+  }
+  const refused = m(msg("Another app is using the audio. Try again."));
+  if (session === null) throw new Error(refused);
+  // Such as during a phone call: the place in the reply is kept.
+  readAloudController.pause();
+  void showAlert(m(msg("Could not read aloud")), refused);
+  return false;
+}
+
 // The native player is shared, so a playback that was replaced must not stop its successor.
 let playing: symbol | null = null;
 
-function takePlayer(settings: ReadAloudSettings, stopPlayer: (player: SpeechPlayer) => void) {
+function takePlayer(stopPlayer: () => void): () => void {
   const owner = Symbol();
   playing = owner;
-  const session = audioSession(settings);
-  return {
-    begin: session.begin,
-    stop: () => {
-      if (playing !== owner) return;
-      playing = null;
-      stopPlayer(speechPlayer());
-      session.end();
-    },
+  return () => {
+    if (playing !== owner) return;
+    playing = null;
+    stopPlayer();
   };
 }
 
@@ -121,17 +146,17 @@ function systemPlayback(text: string, settings: ReadAloudSettings): SpeechPlayba
     pieces.clear();
     player.stopSpeaking();
   };
-  const audio = takePlayer(settings, () => {
+  const stopPlayer = takePlayer(() => {
     silence();
     player.setOnSpeech(undefined);
   });
   return {
     play: async () => {
-      if (audio.begin()) speech.speak();
+      if (takeAudio(player, settings)) speech.speak();
     },
     pause: silence,
     stop: () => {
-      audio.stop();
+      stopPlayer();
       speech.finish();
     },
     finished: speech.finished,
@@ -172,7 +197,7 @@ async function environmentPlayback(
       true,
     ));
   const finished = Promise.withResolvers<void>();
-  const audio = takePlayer(settings, () => {
+  const stopPlayer = takePlayer(() => {
     player.setOnStatus(undefined);
     player.release();
   });
@@ -186,12 +211,12 @@ async function environmentPlayback(
   player.load(speech.url, rate);
   return {
     play: async () => {
-      if (audio.begin()) player.play();
+      if (takeAudio(player, settings)) player.play();
     },
     pause: () => player.pause(),
     stop: () => {
       timed?.stop();
-      audio.stop();
+      stopPlayer();
       finished.resolve();
     },
     finished: finished.promise,

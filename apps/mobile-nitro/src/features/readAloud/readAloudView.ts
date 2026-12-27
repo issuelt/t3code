@@ -13,12 +13,10 @@ import { readPreferences } from "../../state/preferences.ts";
 import { showAlert } from "../../ui/uikit.ts";
 import { readAloudController } from "./playback.ts";
 
-/** A reply read aloud can read; `markdown` is all of it, which can be more than one view shows. */
+/** A finished reply, which read aloud can read; `markdown` is all of it, which can be more than one view shows. */
 export interface ReadAloudTarget {
   readonly id: string;
   readonly markdown: string;
-  /** Finished, so it can be read from a selection. */
-  readonly readable: boolean;
   /** The reply's host's `windowsDrivePaths` capability. */
   readonly windowsDrivePaths: boolean | undefined;
 }
@@ -131,7 +129,7 @@ export function bindReadAloudView(
   };
 
   const { readAloud: settings } = readPreferences();
-  if (target.readable && settings.provider !== "off") {
+  if (settings.provider !== "off") {
     view.setOnReadFrom(m(msg("Read from here")), (start) => {
       const place = readAloudTapAtShown(markdown, view.citationText(), start, SHOWN);
       void readAloudController

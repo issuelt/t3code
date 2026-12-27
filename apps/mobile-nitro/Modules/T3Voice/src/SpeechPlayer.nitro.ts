@@ -49,11 +49,18 @@ export declare class SpeechPlayer extends HybridObject {
   setOnStatus(listener?: (status: SpeechPlayerStatus) => void): void;
 
   /**
-   * Takes the phone's audio for speech; false when another app keeps it. With `background`, a media
-   * notification keeps the app reading while it is not on screen.
+   * Takes the phone's audio for speech; false when another app keeps it, such as a phone call. With
+   * `background`, a media notification keeps the app reading while it is not on screen. Android ends
+   * the session itself when the app is swiped away or its screen is destroyed, because nothing in
+   * JavaScript runs after that, and when a reading stays paused.
    */
   startSession(text: SpeechSessionText, background: boolean): boolean;
+  /** Paused, the notification can be swiped away, which stops; loading the next part is no pause. */
+  setSessionPaused(paused: boolean): void;
   endSession(): void;
-  /** `play`, `pause` or `stop`, from the notification, headphones or another app taking the audio. */
+  /**
+   * `play`, `pause` or `stop`, from the notification, headphones or another app taking the audio.
+   * Android has already paused or stopped when this is called.
+   */
   setOnSessionAction(listener?: (action: string) => void): void;
 }

@@ -20,14 +20,17 @@ export function useReadAloudSettings(): ReadAloudSettings {
   return readAloudSupported ? settings : DEFAULT_READ_ALOUD_SETTINGS;
 }
 
-/** The reply as read aloud knows it; undefined while read aloud is off. */
+/**
+ * The reply as read aloud knows it; undefined while read aloud is off or the reply unfinished, so a
+ * streaming reply's view is not bound again with every piece of text.
+ */
 export function useReadAloudTarget(
   threadRef: ScopedThreadRef,
   messageId: string,
   markdown: string,
-  readable: boolean,
+  finished: boolean,
 ): ReadAloudTarget | undefined {
-  const enabled = useReadAloudSettings().provider !== "off";
+  const enabled = useReadAloudSettings().provider !== "off" && finished;
   const { environmentId, threadId } = threadRef;
   const windowsDrivePaths = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
@@ -39,11 +42,10 @@ export function useReadAloudTarget(
         ? {
             id: `${environmentId}:${threadId}:${messageId}`,
             markdown,
-            readable,
             windowsDrivePaths,
           }
         : undefined,
-    [enabled, environmentId, threadId, messageId, markdown, readable, windowsDrivePaths],
+    [enabled, environmentId, threadId, messageId, markdown, windowsDrivePaths],
   );
 }
 

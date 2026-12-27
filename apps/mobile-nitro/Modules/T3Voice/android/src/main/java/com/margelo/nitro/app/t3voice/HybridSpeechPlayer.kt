@@ -28,7 +28,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 
 class HybridSpeechPlayer : HybridSpeechPlayerSpec() {
   private val main = Handler(Looper.getMainLooper())
-  private val context: Context get() = AndroidHost.context.applicationContext
+  // Kept, because the host has no context left once its activity is destroyed.
+  private val context: Context by lazy { AndroidHost.context.applicationContext }
 
   private var onSpeech: Callback<(id: String, event: String, charIndex: Double) -> Unit>? = null
   private var onStatus: Callback<(status: SpeechPlayerStatus) -> Unit>? = null
@@ -71,6 +72,8 @@ class HybridSpeechPlayer : HybridSpeechPlayerSpec() {
     val waiting = waitingForEngine.toList()
     waitingForEngine.clear()
     for (action in waiting) action(if (success) started else null)
+    // Only listed its voices, or was stopped meanwhile, so it need not stay connected.
+    if (!session.isOpen) shutDownEngine()
   }
 
   private val progress = object : UtteranceProgressListener() {
@@ -152,6 +155,13 @@ class HybridSpeechPlayer : HybridSpeechPlayerSpec() {
     speechGeneration++
     engine?.stop()
     session.playing(false, 0L, 1f)
+  }
+
+  private fun shutDownEngine() {
+    if (waitingForEngine.isNotEmpty()) return
+    engine?.shutdown()
+    engine = null
+    engineReady = false
   }
 
   override fun setOnSpeech(listener: Callback<(id: String, event: String, charIndex: Double) -> Unit>?) {
@@ -261,22 +271,50 @@ class HybridSpeechPlayer : HybridSpeechPlayerSpec() {
   // The phone's audio and the media notification.
 
   private val audioManager get() = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-  private var hasFocus = false
+  // JavaScript asks for the focus on its own thread; the phone takes it away on the main thread.
+  @Volatile private var hasFocus = false
   private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
     .setAudioAttributes(SPEECH_ATTRIBUTES)
     .setWillPauseWhenDucked(true)
     .setOnAudioFocusChangeListener(
       { change ->
-        if (change == AudioManager.AUDIOFOCUS_LOSS) hasFocus = false
-        if (change < 0) act("pause")
+        // Lost for a phone call as well, so Play asks for it again instead of talking over the call.
+        hasFocus = change > 0
+        if (!hasFocus) act("pause")
       },
       main,
     )
     .build()
 
-  private val session = ReadAloudSession { action -> act(action) }
+  private val session: ReadAloudSession = ReadAloudSession({ action -> act(action) }, { hostGone() })
 
-  private fun act(action: String) = onMain { onSessionAction?.callAndForget(action) }
+  /** Does what the user or the system asked for right here; JavaScript hears of it afterwards. */
+  private fun act(action: String): Unit = onMain {
+    if (action == "pause") {
+      player?.pause()
+      speechGeneration++
+      engine?.stop()
+      session.setPaused(true)
+    }
+    val listener = onSessionAction
+    if (action == "stop") stopEverything()
+    listener?.callAndForget(action)
+  }
+
+  private fun stopEverything() {
+    speechGeneration++
+    engine?.stop()
+    release()
+    endSession()
+  }
+
+  /** The app's screen or task is gone and JavaScript with it: nothing may call into it any more. */
+  private fun hostGone(): Unit = onMain {
+    onSessionAction = null
+    onSpeech = null
+    onStatus = null
+    stopEverything()
+  }
 
   override fun startSession(text: SpeechSessionText, background: Boolean): Boolean {
     if (!hasFocus) {
@@ -287,10 +325,17 @@ class HybridSpeechPlayer : HybridSpeechPlayerSpec() {
     return true
   }
 
+  override fun setSessionPaused(paused: Boolean) = onMain { session.setPaused(paused) }
+
   override fun endSession() {
-    if (hasFocus) audioManager.abandonAudioFocusRequest(focus)
+    // At once, so a reading started right after this asks again. Also when the focus was lost: the
+    // request still waits to get it back.
+    audioManager.abandonAudioFocusRequest(focus)
     hasFocus = false
-    onMain { session.end() }
+    onMain {
+      session.end()
+      shutDownEngine()
+    }
   }
 
   override fun setOnSessionAction(listener: Callback<(action: String) -> Unit>?) {
@@ -317,6 +362,12 @@ class HybridSpeechPlayer : HybridSpeechPlayerSpec() {
       .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
       .build()
 
-    override fun constructor() = HybridSpeechPlayer()
+    private var current: HybridSpeechPlayer? = null
+
+    // JavaScript makes one for its lifetime, so a second one means it was loaded again.
+    override fun constructor(): HybridSpeechPlayer {
+      current?.hostGone()
+      return HybridSpeechPlayer().also { current = it }
+    }
   }
 }

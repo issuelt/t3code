@@ -1,4 +1,4 @@
-"""Drives the Nitro APK on an Android emulator through thirty-two checks: eleven for basic use, five for Home, four for the fork features ported to Nitro, seven for goals, follow-ups, question files and pull request routing, and five for read aloud.
+"""Drives the Nitro APK on an Android emulator through thirty-three checks: eleven for basic use, five for Home, four for the fork features ported to Nitro, seven for goals, follow-ups, question files and pull request routing, and six for read aloud.
 
 Uses only adb, uiautomator dumps and screencap. Every step saves a screenshot, the view
 hierarchy and a line in results.json; a person still has to look at the screenshots.
@@ -649,7 +649,7 @@ READ_ALOUD_TITLE = "Read the harbor notes"
 def media_session():
     """Nitro's media session as (is playing, position in ms), or None while it has none."""
     text = adb("shell", "dumpsys", "media_session", check=False)
-    match = re.search(r"t3-read-aloud.*?PlaybackState \{state=(?:PLAYING\(|PAUSED\()?(\d).*?position=(\d+)", text, re.S)
+    match = re.search(r"t3-read-aloud.*?PlaybackState \{state=(?:[A-Z_]+\()?(\d+).*?position=(\d+)", text, re.S)
     return (match.group(1) == "3", int(match.group(2))) if match else None
 
 
@@ -736,7 +736,7 @@ def read_aloud_checks():
     background, positions = moving(5)
     adb("shell", "cmd", "statusbar", "expand-notifications")
     time.sleep(3)
-    notified = "t3_read_aloud" in adb("shell", "dumpsys", "notification", "--noredact", check=False)
+    notified = "channel=t3_read_aloud" in adb("shell", "dumpsys", "notification", "--noredact", check=False)
     record("read-aloud-background", "r5-read-aloud-background", background and notified,
            f"session {positions}; notification={notified}; texts={all_texts()[:20]}")
     adb("shell", "cmd", "statusbar", "collapse")
@@ -746,6 +746,27 @@ def read_aloud_checks():
     time.sleep(2)
     results[-1]["detail"] += f"; session after Stop={media_session()}"
     results[-1]["passed"] = results[-1]["passed"] and media_session() is None
+
+    # Swiped away while it reads: JavaScript ends with the screen, so Android itself has to stop.
+    # The recent apps screen shows the current app in the middle, and a swipe up removes it.
+    again = tap_labelled(r"^Read aloud$") and wait_for(r"^Reading aloud$", 30) is not None
+    time.sleep(3)
+    reading, positions = moving(3)
+    served = "ReadAloudService" in adb("shell", "dumpsys", "activity", "services", NITRO, check=False)
+    adb("shell", "input", "keyevent", "KEYCODE_APP_SWITCH")
+    time.sleep(3)
+    shot("r6a-recent-apps")
+    adb("shell", "input", "swipe", "540", "1200", "540", "100", "150")
+    time.sleep(5)
+    # `dumpsys activity recents` keeps a line for each task that still exists.
+    task_gone = f"{NITRO}/" not in adb("shell", "dumpsys", "activity", "recents", check=False)
+    after = media_session()
+    service_after = "ReadAloudService" in adb("shell", "dumpsys", "activity", "services", NITRO, check=False)
+    record("read-aloud-swiped-away", "r6-read-aloud-swiped-away",
+           again and reading and served and task_gone and after is None and not service_after,
+           f"reading={reading} {positions}; service={served}; task gone={task_gone}; then session={after}, service={service_after}")
+    launch()
+    time.sleep(8)
     to_thread_list()
 
 
