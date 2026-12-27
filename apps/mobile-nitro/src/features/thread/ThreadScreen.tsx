@@ -192,6 +192,7 @@ import {
 import { BackgroundWorkLines } from "./ThreadBackgroundWorkScreen.tsx";
 import { ThreadGuestShareBar, useThreadGuestShare } from "./ThreadGuestShareBar.tsx";
 import { useCanShareWithGuest } from "./ThreadGuestShareScreen.tsx";
+import { GoalPill } from "./GoalSheet.tsx";
 import { ReadAloudBar, ReadAloudLeaveGuard } from "../readAloud/ReadAloudBar.tsx";
 import { ThreadHandoffCard } from "./ThreadHandoffCard.tsx";
 import {
@@ -1387,6 +1388,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           />
         ) : null}
         <ThreadInlineWorkflowCards threadRef={threadRef} />
+        {approval === null && userInput === null ? <GoalPill target={threadRef} /> : null}
         <ReadAloudBar threadRef={threadRef} />
         <ThreadStatusPills
           threadRef={threadRef}
@@ -1422,6 +1424,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       sideChatsShown,
       threadRef,
       toggleAgentsInspector,
+      userInput,
     ],
   );
 

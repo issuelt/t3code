@@ -149,6 +149,7 @@ export function insertThread(
   title: string,
   createdAt: string,
   updatedAt: string,
+  activeProviderThreadId: string | null = null,
 ) {
   const thread = {
     createdBy: "user",
@@ -165,7 +166,7 @@ export function insertThread(
     linkedPullRequest: null,
     pullRequests: [],
     branchPullRequest: null,
-    activeProviderThreadId: null,
+    activeProviderThreadId,
     historyOrigin: "native",
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
     forkedFrom: null,
@@ -190,9 +191,17 @@ export function insertThread(
         thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
         active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json,
         provider_instance_id, fork_run_ids_json
-      ) VALUES (?, ?, ?, 'devReplay', 'full-access', 'default', NULL, ?, ?, NULL, NULL, ?, 'devReplay', NULL)`,
+      ) VALUES (?, ?, ?, 'devReplay', 'full-access', 'default', ?, ?, ?, NULL, NULL, ?, 'devReplay', NULL)`,
     )
-    .run(threadId, input.projectId, title, createdAt, updatedAt, JSON.stringify(thread));
+    .run(
+      threadId,
+      input.projectId,
+      title,
+      activeProviderThreadId,
+      createdAt,
+      updatedAt,
+      JSON.stringify(thread),
+    );
 }
 
 export function insertRun(

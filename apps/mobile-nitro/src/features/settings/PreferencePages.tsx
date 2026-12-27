@@ -220,7 +220,7 @@ export function ChatScreen() {
         ))}
       </GroupedSection>
       <Note>
-        {m(msg("Long-press on send, which uses the other option once, is not available yet."))}
+        {m(msg("Long-press the send button to use the other option for a single message."))}
       </Note>
       <GroupedSection title={m(msg("Opening threads"))}>
         <ToggleRow

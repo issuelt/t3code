@@ -244,6 +244,7 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`pair`,
             msg({ context: "settings search keyword" })`add environment`,
             msg({ context: "settings search keyword" })`remote`,
+            msg("Pull request routing"),
             "tailscale",
           ],
           open: openPage("Environments"),

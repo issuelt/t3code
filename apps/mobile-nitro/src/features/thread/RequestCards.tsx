@@ -10,14 +10,13 @@ import {
   type ThreadPendingApproval,
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { buildPendingUserInputAnswers } from "@t3tools/client-runtime/state/pending-user-input";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderApprovalOption } from "@t3tools/contracts/providerPolicy";
 import { textDirection, withTextDirectionMark } from "@t3tools/shared/textDirection";
 import { msg, plural, part as gtPart } from "gt-i18n";
 import { isLiquidGlassSupported } from "nitro-ui-glass";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
@@ -27,8 +26,8 @@ import {
   respondingRequestsAtom,
   respondToApproval,
   selectUserInputOption,
-  setUserInputCustomAnswer,
   submitUserInput,
+  userInputAnswersAtom,
   userInputDrafts,
   userInputDraftsAtom,
 } from "../../state/threadRequests.ts";
@@ -43,6 +42,7 @@ import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { useScreenSize } from "./embedWidth.ts";
 import { MessageMarkdown } from "./MessageMarkdown.tsx";
+import { QuestionAnswerField } from "./QuestionAnswerField.tsx";
 
 const NOOP_SELECT = () => {};
 
@@ -343,11 +343,13 @@ export function PendingUserInputCard(props: {
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const { request } = props;
+  const { request, threadRef } = props;
   const [collapsed, setCollapsed] = useState(false);
   const drafts = userInputDrafts(useAtomValue(userInputDraftsAtom), props.threadRef, request);
   const responding = useAtomValue(respondingRequestsAtom)[request.requestId] === true;
-  const answers = buildPendingUserInputAnswers(request.questions, drafts);
+  const answers = useAtomValue(
+    useMemo(() => userInputAnswersAtom(threadRef, request), [threadRef, request]),
+  );
   const canRespond = request.responseCapability !== "not_resumable";
   const disabled = !canRespond || responding;
   const stop = props.onStop ? (
@@ -505,32 +507,12 @@ export function PendingUserInputCard(props: {
                   })}
                 </GroupedSection>
                 {question.allowCustomAnswer !== false ? (
-                  <TextInput
-                    multiline
-                    defaultValue={draft?.customAnswer ?? ""}
-                    placeholder={
-                      question.options.length === 0
-                        ? m(msg("Type your answer"))
-                        : m(msg("Or type a custom answer"))
-                    }
-                    onTextChanged={(change) =>
-                      setUserInputCustomAnswer(props.threadRef, request, question, change.text)
-                    }
-                    layout={{
-                      minHeight: 48,
-                      maxHeight: 140,
-                      height: undefined,
-                      paddingLeft: 14,
-                      paddingRight: 14,
-                      paddingTop: 12,
-                      paddingBottom: 12,
-                      borderWidth: 1,
-                    }}
-                    style={{
-                      background: theme.inputBackground,
-                      cornerRadius: 16,
-                      borderColor: theme.inputBorder,
-                    }}
+                  <QuestionAnswerField
+                    threadRef={props.threadRef}
+                    request={request}
+                    question={question}
+                    answer={draft?.customAnswer ?? ""}
+                    disabled={disabled || !props.canOperate}
                   />
                 ) : null}
               </View>

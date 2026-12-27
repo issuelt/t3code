@@ -10,6 +10,7 @@ import * as NodeURL from "node:url";
 
 import { seedNitroForkFeatures } from "./seed-nitro-fork-features.ts";
 import { seedNitroReadAloud } from "./seed-nitro-read-aloud.ts";
+import { seedNitroGoalAndQuestions } from "./seed-nitro-goal-and-questions.ts";
 
 const { SHOWCASE_PROJECTS, seedShowcaseEnvironment } = (await import(
   NodeURL.pathToFileURL(NodePath.resolve("scripts/mobile-showcase-environment.ts")).href
@@ -34,20 +35,16 @@ if (command === "workspace") {
   // The seeded sessions name Codex; without them the first send starts a Replay session.
   database.exec("DELETE FROM projection_thread_sessions");
   seedForkFeatures(database, baseDir, replay);
-  seedNitroForkFeatures({
+  const fixture = {
     database,
     baseDir,
     projectId: project.id,
     workspace: NodePath.join(baseDir, "workspace", project.directory),
     replay,
-  });
-  seedNitroReadAloud({
-    database,
-    baseDir,
-    projectId: project.id,
-    workspace: NodePath.join(baseDir, "workspace", project.directory),
-    replay,
-  });
+  };
+  seedNitroForkFeatures(fixture);
+  seedNitroReadAloud(fixture);
+  seedNitroGoalAndQuestions(fixture);
   const threads = database
     .prepare("SELECT thread_id, title FROM projection_threads ORDER BY updated_at DESC")
     .all();
