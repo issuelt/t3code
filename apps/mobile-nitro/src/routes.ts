@@ -355,6 +355,9 @@ export type SettingsRoutes = {
   Keyboard: undefined;
   Voice: undefined;
   VoiceAdvanced: undefined;
+  ReadAloud: undefined;
+  ReadAloudProvider: undefined;
+  ReadAloudChoice: { readonly kind: "model" | "voice" };
   VoiceModels: { readonly environmentId: EnvironmentId };
   CloudVoice: { readonly environmentId: EnvironmentId };
   Providers: undefined;
@@ -419,6 +422,8 @@ export type SettingsRoutes = {
   McpServer: undefined;
   McpServerVariable: { readonly variableId: number };
   HomeWidgets: undefined;
+  /** `widgetId` opens one placed widget; without it, the defaults. */
+  UsageWidget: { readonly widgetId?: string } | undefined;
   ScheduledTask: {
     readonly environmentId: EnvironmentId;
     readonly taskId: string | null;

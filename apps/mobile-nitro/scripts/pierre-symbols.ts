@@ -219,6 +219,7 @@ const SYMBOLS: Record<string, string> = {
   sparkles: "IconSparkles",
   square: "IconSquircle",
   "square.3.layers.3d": "IconLayers",
+  "speaker.wave.2": "IconVolume",
   "square.and.arrow.up": "IconShare",
   "square.and.pencil": "IconPencil",
   "square.grid.2x2": "IconGrid",

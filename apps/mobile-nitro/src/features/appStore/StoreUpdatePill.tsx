@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-i18n";
+import { Platform } from "nitro-ui-core";
 import { Text, View } from "nitro-ui-renderer";
+import { useSyncExternalStore } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
@@ -9,11 +11,24 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
-import { openStorePage, storeUpdateAtom } from "./storeUpdate.ts";
+import { globalVoiceSession } from "../voice/voiceSession.ts";
+import { holdsUnsavedWorkAtom, voiceIsBusy } from "./forkUpdates.ts";
+import { installStoreUpdate, storeUpdateAtom } from "./storeUpdate.ts";
 
-/** The store release to offer, or null once the user has closed its notice. */
-export function useOfferedStoreUpdate(): string | null {
+/**
+ * The update to install, or null. Android's restart would lose a recording, attached files and
+ * typed answers, so it is not offered while there are any; the next launch runs the update anyway.
+ */
+export function useStoreUpdate(): string | null {
   const update = useAtomValue(storeUpdateAtom);
+  const holdsUnsavedWork = useAtomValue(holdsUnsavedWorkAtom);
+  const isVoiceBusy = useSyncExternalStore(globalVoiceSession.subscribe, voiceIsBusy, voiceIsBusy);
+  return Platform.OS === "android" && (holdsUnsavedWork || isVoiceBusy) ? null : update;
+}
+
+/** The update to offer, or null once the user has closed its notice. */
+export function useOfferedStoreUpdate(): string | null {
+  const update = useStoreUpdate();
   const dismissed = useAtomValue(preferencesAtom, (prefs) => prefs.dismissedStoreUpdate);
   return update === dismissed ? null : update;
 }
@@ -24,6 +39,7 @@ export function StoreUpdatePill(props: { readonly update: string }) {
   const m = useMessages();
   const insets = useSafeArea("left", "right");
   const bottom = useFloatingBottom(12);
+  const isAndroid = Platform.OS === "android";
   return (
     <View
       layout={{
@@ -47,14 +63,14 @@ export function StoreUpdatePill(props: { readonly update: string }) {
         numberOfLines={1}
         layout={{ flex: 1, minWidth: 0, marginLeft: 8 }}
       >
-        {m(msg("Update available"))}
+        {m(isAndroid ? msg("Update ready") : msg("Update available"))}
       </Text>
       <Pressable
-        onPress={openStorePage}
+        onPress={installStoreUpdate}
         layout={{ height: 44, justifyContent: "center", paddingLeft: 12, paddingRight: 12 }}
       >
         <Text fontSize={13} fontWeight="medium" color={theme.primaryText}>
-          {m(msg("Update"))}
+          {m(isAndroid ? msg("Restart") : msg("Update"))}
         </Text>
       </Pressable>
       <Pressable

@@ -106,6 +106,12 @@ const pendingImportsAtom = Atom.make<ReadonlyArray<PendingImport>>([]).pipe(Atom
 export const draftImportsPendingAtom = Atom.family((key: string) =>
   Atom.map(pendingImportsAtom, (imports) => imports.some((pending) => pending.key === key)),
 );
+/** Whether a composer or an answer holds files, or is still copying one. Only memory knows them. */
+export const holdsDraftFilesAtom = Atom.make(
+  (get) =>
+    get(pendingImportsAtom).length > 0 ||
+    Object.values(get(draftsAtom)).some((draft) => draft.attachments.length > 0),
+);
 
 /** The draft an import's result belongs in now; null once that draft was discarded. */
 interface ImportTarget<Input extends { readonly environmentId?: EnvironmentId }> {

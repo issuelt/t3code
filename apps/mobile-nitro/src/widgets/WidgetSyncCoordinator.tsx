@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  androidWidgetRefreshDeadlines,
+  withAndroidWidgetSnapshots,
+} from "@t3tools/client-runtime/usage-widget-snapshot";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
@@ -17,10 +21,10 @@ import {
 import { preferencesAtom, preferencesLoadedAtom } from "../state/preferences.ts";
 import { appAtomRegistry } from "../state/registry.ts";
 import { serverEnvironment } from "../state/server.ts";
-import { themeFor } from "../ui/theme.ts";
 import { republishAppShortcuts } from "../features/shortcuts/appShortcutsRuntime.ts";
 import { republishAgentActivityWidget } from "./agentActivityWidget.ts";
 import {
+  androidUsageWidgetText,
   buildSubscriptionUsageSnapshot,
   subscriptionUsageDeadlines,
   WIDGET_REFRESH_INTERVAL,
@@ -48,14 +52,21 @@ const settledPresentationsAtom = environmentPresentations.presentationsWithProvi
 const snapshotAtoms = new Map<string, ReturnType<typeof makeSnapshotAtom>>();
 
 function makeSnapshotAtom(resolve: MessageResolver) {
-  return Atom.make((get) =>
-    buildSubscriptionUsageSnapshot(
-      get(settledPresentationsAtom),
+  return Atom.make((get) => {
+    const presentations = get(settledPresentationsAtom);
+    const snapshot = buildSubscriptionUsageSnapshot(
+      presentations,
       "t3nitro://settings/usage?tab=limits",
       Platform.OS === "android" ? Infinity : 6,
       resolve,
-    ),
-  ).pipe(Atom.withEquality((a, b) => JSON.stringify(a) === JSON.stringify(b)));
+    );
+    if (Platform.OS !== "android") return snapshot;
+    const { subscriptionWidgets } = get(preferencesAtom);
+    return {
+      ...withAndroidWidgetSnapshots(snapshot, presentations, subscriptionWidgets, resolve),
+      androidText: androidUsageWidgetText(resolve),
+    };
+  }).pipe(Atom.withEquality((a, b) => JSON.stringify(a) === JSON.stringify(b)));
 }
 
 function snapshotAtom(locale: string, resolve: MessageResolver) {
@@ -120,12 +131,6 @@ function installSubscriptionUsageRefresh(): () => void {
   };
 }
 
-function widgetTheme(preferences: typeof preferencesAtom extends Atom.Atom<infer A> ? A : never) {
-  const light = themeFor(preferences.lightThemeId, "light").variables;
-  const dark = themeFor(preferences.darkThemeId, "dark").variables;
-  return createWidgetTheme(preferences.theme, { light, dark });
-}
-
 /**
  * Publishes throttled, deferred subscription usage and agent activity snapshots to native
  * Home Screen widgets (iOS WidgetKit & Android AppWidgetProvider).
@@ -151,8 +156,11 @@ export function WidgetSyncCoordinator() {
     const timer = setTimeout(() => {
       hasPublishedOnceRef.current = true;
       try {
-        const theme = widgetTheme(preferences);
-        const deadlines = subscriptionUsageDeadlines(snapshot, Date.now());
+        const theme = createWidgetTheme(preferences);
+        const deadlines =
+          "android" in snapshot
+            ? androidWidgetRefreshDeadlines(snapshot, Date.now())
+            : subscriptionUsageDeadlines(snapshot, Date.now());
         t3Platform().setWidgetSnapshot(
           "SubscriptionUsage",
           JSON.stringify({ ...snapshot, theme }),
@@ -170,7 +178,7 @@ export function WidgetSyncCoordinator() {
     if (!catalog.isReady || !preferencesLoaded) return;
     const timer = setTimeout(() => {
       try {
-        publishHomeWidgets(homeWidgetSources, widgetTheme(preferences), resolve);
+        publishHomeWidgets(homeWidgetSources, createWidgetTheme(preferences), resolve);
       } catch {
         // Non-fatal if widget host is unavailable.
       }

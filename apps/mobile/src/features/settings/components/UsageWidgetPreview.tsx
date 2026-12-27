@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, useColorScheme, useWindowDimensions, View } from "react-native";
 
 import { AppText as Text } from "../../../components/ui/AppText";
-import type { AndroidSubscriptionUsageSnapshot } from "../../../widgets/androidSubscriptionUsageSnapshot";
+import type { AndroidSubscriptionUsageSnapshot } from "@t3tools/client-runtime/usage-widget-snapshot";
 import { createWidgetTheme } from "../../../widgets/widgetTheme";
 import { useAppearancePreferences } from "../appearance/AppearancePreferencesProvider";
 

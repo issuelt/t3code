@@ -11,3 +11,4 @@ android/**/.cxx/
 src/features/browser/previewStream.generated.ts
 src/features/devices/deviceStream.generated.ts
 android/app/google-services.json
+android/app/src/main/assets/t3-update.json

@@ -686,6 +686,11 @@ export function AppearanceScreen() {
               selected={typography.monoFontId}
               onSelect={(monoFontId) => void savePreferences({ monoFontId })}
             />
+            <ToggleRow
+              title={m(msg("Render math"))}
+              value={preferences.mathRenderingEnabled}
+              onChange={(mathRenderingEnabled) => void savePreferences({ mathRenderingEnabled })}
+            />
           </GroupedSection>
 
           <GroupedSection key="code" title={m(msg("Code & Diffs"))}>

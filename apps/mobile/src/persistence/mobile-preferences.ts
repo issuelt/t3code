@@ -36,7 +36,7 @@ import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-sto
 import {
   resolveWidgetPreferences,
   type SubscriptionWidgetPreferences,
-} from "../widgets/subscriptionWidgetPreferences";
+} from "@t3tools/client-runtime/usage-widget-preferences";
 
 const PREFERENCES_KEY = "t3code.preferences";
 const PREFERENCES_FALLBACK_KEY = "t3code.preferences.fallback";

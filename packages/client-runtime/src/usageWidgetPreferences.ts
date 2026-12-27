@@ -49,7 +49,7 @@ export const DEFAULT_WIDGET_CONFIGURATION: SubscriptionWidgetConfiguration = {
   showUpdatedAt: true,
 };
 
-const WidgetPreferences = Schema.Struct({
+export const WidgetPreferences = Schema.Struct({
   defaults: SubscriptionWidgetConfiguration,
   widgets: Schema.Record(Schema.String, SubscriptionWidgetConfiguration),
 });

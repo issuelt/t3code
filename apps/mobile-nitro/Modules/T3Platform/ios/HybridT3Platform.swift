@@ -483,6 +483,10 @@ final class HybridT3Platform: HybridT3PlatformSpec {
 
   func requestPinHomeWidget(key: String) throws -> Bool { false }
 
+  func requestPinUsageWidget() throws -> Bool { false }
+
+  func usageWidgetIds() throws -> [Double] { [] }
+
   private static func describe(_ status: UNAuthorizationStatus) -> String {
     switch status {
     case .authorized, .provisional, .ephemeral: return "granted"

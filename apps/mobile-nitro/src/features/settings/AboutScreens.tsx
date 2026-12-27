@@ -29,7 +29,9 @@ import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { copyText, hitchRecorder, shareFile } from "../../ui/uikit.ts";
 import { WebView } from "../../ui/WebView.tsx";
-import { openStorePage, storePlatform, storeUpdateAtom } from "../appStore/storeUpdate.ts";
+import { runningForkUpdate } from "../appStore/forkUpdates.ts";
+import { installStoreUpdate, storePlatform } from "../appStore/storeUpdate.ts";
+import { useStoreUpdate } from "../appStore/StoreUpdatePill.tsx";
 import { ActionRow, ConfirmRow, Note, SettingsPage, TextBlock, ToggleRow } from "./controls.tsx";
 import { formatStartupCrashReport, type StartupCrashRecord } from "./crashLog.logic.ts";
 import { clearStartupCrashRecords, loadStartupCrashRecords } from "./crashLog.ts";
@@ -39,7 +41,8 @@ export function AboutScreen() {
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const m = useMessages();
-  const storeUpdate = useAtomValue(storeUpdateAtom);
+  const storeUpdate = useStoreUpdate();
+  const runningUpdate = runningForkUpdate();
   const isAndroid = Platform.OS === "android";
   return (
     <SettingsPage>
@@ -58,14 +61,22 @@ export function AboutScreen() {
         <GroupedRow
           icon="info.circle"
           title={m(msg("Version"))}
-          detail={t3Platform().appVersion()}
+          detail={runningUpdate ?? t3Platform().appVersion()}
         />
+        {runningUpdate === null ? null : (
+          <GroupedRow
+            icon="iphone"
+            title={m(msg("Installed app"))}
+            detail={t3Platform().appVersion()}
+          />
+        )}
         {storeUpdate === null ? null : (
           <GroupedRow
             icon="arrow.down.circle"
-            title={m(msg("Update available"))}
+            title={m(isAndroid ? msg("Update ready") : msg("Update available"))}
+            detail={isAndroid ? m(msg("Restart")) : undefined}
             chevron
-            onPress={openStorePage}
+            onPress={installStoreUpdate}
           />
         )}
         <GroupedRow

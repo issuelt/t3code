@@ -1,7 +1,7 @@
 import { requireOptionalNativeModule } from "expo";
 import { tryOpenExternalUrl } from "../lib/openExternalUrl";
 import type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
-import { androidWidgetRefreshDeadlines } from "./androidSubscriptionUsageSnapshot";
+import { androidWidgetRefreshDeadlines } from "@t3tools/client-runtime/usage-widget-snapshot";
 
 let tapUrl: string | undefined;
 let listening = false;

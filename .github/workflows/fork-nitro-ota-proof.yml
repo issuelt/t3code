@@ -1,0 +1,253 @@
+name: Fork Nitro OTA Proof
+
+# Proves over-the-air updates with the real Expo server on an emulator, with the two APKs that Fork
+# Nitro Android builds for the same commit: one that trusts only the release key, and one that also
+# takes this proof's throwaway key. It publishes to the channel nitro-ota-test only and deletes that
+# again. The release key never reaches it: apps on the channel fork refuse whatever this can publish.
+on:
+  pull_request:
+    # Each of these also starts fork-nitro-android.yml.
+    paths:
+      - .github/workflows/fork-nitro-ota-proof.yml
+      - .github/fork-nitro/ota_proof.py
+      - .github/fork-nitro/ota_publish.sh
+      - .github/fork/publish-ota.cjs
+      - .github/fork/sign-ota.cjs
+      - apps/mobile-nitro/scripts/ota-release.ts
+      - apps/mobile-nitro/src/features/appStore/**
+      - apps/mobile-nitro/Modules/T3Platform/android/**/*ForkUpdate*
+      - patches/nitro-ui-runtime@*.patch
+
+permissions:
+  contents: read
+  actions: read
+
+# The runs share one channel, and a cancelled one still has to delete its updates.
+concurrency: nitro-ota-test
+
+jobs:
+  proof:
+    name: Update on an emulator
+    if: >-
+      github.repository == 'issuelt/t3code' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SERVER_PORT: "13781"
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Install EAS CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/ota" ota-results
+          npm install --prefix "$RUNNER_TEMP/eas" --ignore-scripts --no-audit --no-fund \
+            --before=2026-12-20 eas-cli@28.5.0
+          echo "EAS=$RUNNER_TEMP/eas/node_modules/.bin/eas" >> "$GITHUB_ENV"
+
+      # First, so a bad token or a change at Expo shows within a minute. The emulator test needs this
+      # update too: it is for another runtime, so the app must never see it.
+      - name: Publish an update for another runtime
+        env: &publish
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          node .github/fork/publish-ota.cjs channel nitro-ota-test
+          (umask 077 && openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$RUNNER_TEMP/other.pem")
+          echo 'throw new Error("for another runtime")' > "$RUNNER_TEMP/ota/other.js"
+          OTA_SIGNING_KEY="$(cat "$RUNNER_TEMP/other.pem")" env -u EXPO_TOKEN node .github/fork/sign-ota.cjs bundle \
+            "$RUNNER_TEMP/ota/other.js" nitro-ota-test "$(printf 'nitro-%064d' "$GITHUB_RUN_ID")" 9.9.9-other 2000000000 "$RUNNER_TEMP/ota/update-other"
+          node .github/fork/publish-ota.cjs publish "$RUNNER_TEMP/ota/update-other" | tee -a "$RUNNER_TEMP/ota/groups"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+          install-args: --filter=t3... --filter=@t3tools/scripts... --filter=@t3tools/mobile-nitro...
+
+      # One bundle that shows a changed line under About, one that throws and one that shows nothing.
+      - name: Build the test bundles
+        run: |
+          set -euo pipefail
+          vp run --filter @t3tools/mobile-nitro prepare:native
+          cd apps/mobile-nitro
+          make() {
+            node scripts/ota-release.ts bundle "$RUNNER_TEMP/ota/$1.js" | tee -a "$RUNNER_TEMP/ota/runtimes"
+            git diff --stat -- src
+            git checkout -- src
+          }
+          sed -i 's/detail="Nitro UI 0.6.1"/detail="Nitro UI 0.6.1, over the air"/' src/features/settings/AboutScreens.tsx
+          make good
+          sed -i 's/^registerApp(Root);$/if (Date.now() > 0) throw new Error("Broken on purpose");\nregisterApp(Root);/' src/index.tsx
+          make throws
+          sed -i 's/^  if (loaded === null) return null;$/  if (loaded === null || Date.now() > 0) return null;/' src/index.tsx
+          make hangs
+          (cd "$RUNNER_TEMP/ota" && sha256sum ./*.js)
+          test "$(sort -u "$RUNNER_TEMP/ota/runtimes" | wc -l)" = 1
+
+      - name: Wait for this commit's signed APK
+        id: apk
+        timeout-minutes: 45
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          retries: 3
+          script: |
+            const { repo } = context;
+            const head_sha = context.payload.pull_request.head.sha;
+            for (;;) {
+              const { data } = await github.rest.actions.listWorkflowRuns({
+                ...repo, workflow_id: 'fork-nitro-android.yml', head_sha, event: 'pull_request',
+              });
+              const run = data.workflow_runs[0];
+              if (run) {
+                const { data: { artifacts } } = await github.rest.actions.listWorkflowRunArtifacts({
+                  ...repo, run_id: run.id, name: 'nitro-ota-proof',
+                });
+                if (artifacts.length > 0) return core.setOutput('run', run.id);
+                if (run.status === 'completed') throw new Error(`Run ${run.id} has no proof APK`);
+              }
+              await new Promise(resolve => setTimeout(resolve, 10_000));
+            }
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-apk
+          path: release-apk
+          run-id: ${{ steps.apk.outputs.run }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nitro-ota-proof
+          path: ota-proof
+          run-id: ${{ steps.apk.outputs.run }}
+          github-token: ${{ github.token }}
+
+      # The same commit has to give the same runtime version on another machine.
+      - name: Read the APK
+        run: |
+          set -euo pipefail
+          apk="$PWD/ota-proof/proof.apk"
+          runtime="$(head -n 1 "$RUNNER_TEMP/ota/runtimes")"
+          unzip -p "$apk" assets/t3-update.json | tee ota-results/t3-update.json
+          test "$(jq -r .runtimeVersion ota-results/t3-update.json)" = "$runtime"
+          test "$(jq -r .channel ota-results/t3-update.json)" = nitro-ota-test
+          aapt2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -n 1)"
+          code="$("$aapt2" dump badging "$apk" | sed -n "s/^package:.* versionCode='\([0-9]*\)'.*/\1/p")"
+          {
+            echo "RELEASE_APK=$(ls "$PWD"/release-apk/*.apk)"
+            echo "APK=$apk"
+            echo "RUNTIME=$runtime"
+            echo "CODE=$code"
+            echo "PACKAGE=$("$aapt2" dump packagename "$apk")"
+          } >> "$GITHUB_ENV"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Start the T3 server with fixture data
+        run: |
+          set -euo pipefail
+          url="$(bash .github/fork-nitro/server.sh start "$RUNNER_TEMP/t3-ota" "$SERVER_PORT" | tail -n 1)"
+          echo "::add-mask::${url#*#token=}"
+          (umask 077 && printf '%s' "$url" > "$RUNNER_TEMP/ota/pairing")
+
+      # It asks for each update with a file want-<name>; the steps below publish it and answer with
+      # have-<name>. So the Expo token never reaches the emulator's step.
+      - name: Drive the app
+        id: emulator
+        background: true
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          cores: 3
+          ram-size: 4096M
+          disable-animations: true
+          script: |
+            adb shell svc power stayon true
+            adb logcat -c || true
+            python3 -I .github/fork-nitro/ota_proof.py "$RELEASE_APK" "$APK" "$PACKAGE" "$RUNNER_TEMP/ota" ota-results || touch ota-results/failed
+            touch "$RUNNER_TEMP/ota/done"
+            adb logcat -d > ota-results/logcat.txt || true
+
+      # A failed upload fails its own scenario in the driver, and the others still run.
+      - name: Publish a good update
+        continue-on-error: true
+        env: *publish
+        run: bash .github/fork-nitro/ota_publish.sh good good "$RUNTIME" 2
+
+      - name: Publish an update without a signature
+        continue-on-error: true
+        env: *publish
+        run: bash .github/fork-nitro/ota_publish.sh unsigned good "$RUNTIME" 3 none
+
+      - name: Publish an update with a signature for another build
+        continue-on-error: true
+        env: *publish
+        run: bash .github/fork-nitro/ota_publish.sh forged good "$RUNTIME" 4 forged
+
+      - name: Publish an update that throws
+        continue-on-error: true
+        env: *publish
+        run: bash .github/fork-nitro/ota_publish.sh throws throws "$RUNTIME" 5
+
+      - name: Publish an update that shows nothing
+        continue-on-error: true
+        env: *publish
+        run: bash .github/fork-nitro/ota_publish.sh hangs hangs "$RUNTIME" 6
+
+      - name: Wait for the app
+        wait: emulator
+
+      - name: Delete the test updates
+        if: always()
+        env: *publish
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/ota/groups" || exit 0
+          xargs node .github/fork/publish-ota.cjs delete < "$RUNNER_TEMP/ota/groups"
+          test -n "${RUNTIME:-}" || exit 0
+          answer="$(curl -sS -o /dev/null -w '%{http_code}' \
+            https://u.expo.dev/fd29666e-aaba-4835-86a6-fb34063c496e \
+            -H 'accept: multipart/mixed' -H 'expo-platform: android' -H 'expo-protocol-version: 1' \
+            -H 'expo-channel-name: nitro-ota-test' -H "expo-runtime-version: $RUNTIME")"
+          echo "nitro-ota-test now answers $answer for $RUNTIME" | tee -a ota-results/after-delete.txt
+          test "$answer" = 204
+
+      - name: Stop the T3 server
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/ota/pairing"
+          bash .github/fork-nitro/server.sh stop "$RUNNER_TEMP/t3-ota" "$SERVER_PORT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: nitro-ota-results
+          path: ota-results/
+          retention-days: 14
+
+      - name: Require every check to pass
+        run: |
+          cat ota-results/results.json
+          test ! -e ota-results/failed

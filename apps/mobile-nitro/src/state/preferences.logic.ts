@@ -11,10 +11,16 @@ import {
 } from "@t3tools/client-runtime/pull-request-list";
 import { SavedViewIdentity } from "@t3tools/client-runtime/saved-views";
 import { readSearchQueryHistory } from "@t3tools/client-runtime/search-query-history";
+import { DEFAULT_ACTIVITY_FILTER } from "@t3tools/client-runtime/pull-request-activity-filter";
+import {
+  resolveWidgetPreferences,
+  WidgetPreferences,
+} from "@t3tools/client-runtime/usage-widget-preferences";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { IssueInvolvement, IssueListSort, IssueListState } from "@t3tools/contracts/issue";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
+import { DEFAULT_READ_ALOUD_SETTINGS, ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import { SidebarProjectGroupingMode, ToolCallVisibility } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -237,6 +243,11 @@ const NavigationTabSchema = Schema.Literals(NAVIGATION_TAB_ORDER);
 
 const ThreadRowLayoutSchema = Schema.Record(Schema.String, Schema.Array(Schema.String));
 
+const PullRequestActivityVisibility = Schema.Struct({
+  bots: Schema.Boolean,
+  resolved: Schema.Boolean,
+});
+
 const Preferences = Schema.Struct({
   /** The client `language` setting: a locale code or "system", as apps/mobile saves it. */
   language: Schema.String,
@@ -263,6 +274,14 @@ const Preferences = Schema.Struct({
   pullRequestListFilters: PullRequestListPreferences,
   pullRequestMergeMethod: Schema.NullOr(PullRequestMergeMethod),
   pullRequestNewestFirst: Schema.Boolean,
+  pullRequestHideTestFiles: Schema.Boolean,
+  pullRequestHideViewedFiles: Schema.Boolean,
+  /** Which hidden-by-default activity a pull request shows. */
+  pullRequestActivityVisibility: PullRequestActivityVisibility,
+  /** Draw formulas; off shows them as typed. */
+  mathRenderingEnabled: Schema.Boolean,
+  /** What the Android usage widgets show, by widget id, with defaults for the rest. */
+  subscriptionWidgets: WidgetPreferences,
   pullRequestSavedViews: Schema.Array(PullRequestSavedView),
   issueSavedViews: Schema.Array(IssueSavedView),
   sidebarThreadGroupTint: Schema.Boolean,
@@ -304,6 +323,7 @@ const Preferences = Schema.Struct({
   microphones: Schema.Array(MicrophoneEntrySchema),
   dictationEnabled: Schema.Boolean,
   rawAudioEnabled: Schema.NullOr(Schema.Boolean),
+  readAloud: ReadAloudSettings,
   /** Whether iOS Live Activities / Android ongoing agent activity updates are enabled. */
   liveActivitiesEnabled: Schema.Boolean,
   /** Push only approvals, questions and failures; finished turns stay quiet. */
@@ -341,6 +361,14 @@ export const DEFAULT_PREFERENCES: Preferences = {
   pullRequestListFilters: { environmentId: null, controls: {} },
   pullRequestMergeMethod: null,
   pullRequestNewestFirst: true,
+  pullRequestHideTestFiles: false,
+  pullRequestHideViewedFiles: false,
+  pullRequestActivityVisibility: {
+    bots: DEFAULT_ACTIVITY_FILTER.bots,
+    resolved: DEFAULT_ACTIVITY_FILTER.resolved,
+  },
+  mathRenderingEnabled: true,
+  subscriptionWidgets: resolveWidgetPreferences(undefined),
   pullRequestSavedViews: [],
   issueSavedViews: [],
   sidebarThreadGroupTint: false,
@@ -372,6 +400,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   microphones: [],
   dictationEnabled: true,
   rawAudioEnabled: null,
+  readAloud: DEFAULT_READ_ALOUD_SETTINGS,
   liveActivitiesEnabled: true,
   notificationsOnlyWhenNeeded: false,
   streamingHapticsEnabled: false,
@@ -625,6 +654,25 @@ export function decodePreferences(raw: string | undefined): Preferences {
         ? record.microphones.filter(cachedSchemaIs(MicrophoneEntrySchema))
         : DEFAULT_PREFERENCES.microphones,
     dictationEnabled: boolOr(record.dictationEnabled, DEFAULT_PREFERENCES.dictationEnabled),
+    pullRequestHideTestFiles: boolOr(
+      record.pullRequestHideTestFiles,
+      DEFAULT_PREFERENCES.pullRequestHideTestFiles,
+    ),
+    pullRequestHideViewedFiles: boolOr(
+      record.pullRequestHideViewedFiles,
+      DEFAULT_PREFERENCES.pullRequestHideViewedFiles,
+    ),
+    pullRequestActivityVisibility: fieldOr(
+      PullRequestActivityVisibility,
+      record.pullRequestActivityVisibility,
+      DEFAULT_PREFERENCES.pullRequestActivityVisibility,
+    ),
+    mathRenderingEnabled: boolOr(
+      record.mathRenderingEnabled,
+      DEFAULT_PREFERENCES.mathRenderingEnabled,
+    ),
+    subscriptionWidgets: resolveWidgetPreferences(record.subscriptionWidgets),
+    readAloud: fieldOr(ReadAloudSettings, record.readAloud, DEFAULT_PREFERENCES.readAloud),
     rawAudioEnabled:
       record.rawAudioEnabled === null || typeof record.rawAudioEnabled === "boolean"
         ? record.rawAudioEnabled

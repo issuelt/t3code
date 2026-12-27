@@ -661,6 +661,18 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     return manager.requestPinAppWidget(provider, null, callback)
   }
 
+  private val usageWidget get() =
+    ComponentName(AndroidHost.context.packageName, "com.t3tools.nitrotrial.SubscriptionUsageWidgetProvider")
+
+  override fun requestPinUsageWidget(): Boolean {
+    val manager = AppWidgetManager.getInstance(AndroidHost.context)
+    return manager.isRequestPinAppWidgetSupported && manager.requestPinAppWidget(usageWidget, null, null)
+  }
+
+  override fun usageWidgetIds(): DoubleArray =
+    AppWidgetManager.getInstance(AndroidHost.context).getAppWidgetIds(usageWidget)
+      .map { it.toDouble() }.toDoubleArray()
+
   private fun privateKey(scalar: ArrayBuffer) =
     KeyFactory.getInstance("EC").generatePrivate(ECPrivateKeySpec(BigInteger(1, scalar.toByteArray()), P256))
 

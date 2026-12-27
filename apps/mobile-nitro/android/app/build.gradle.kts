@@ -19,6 +19,12 @@ android {
     targetSdk = 36
     versionCode = providers.gradleProperty("nitroVersionCode").orNull?.toInt() ?: 1
     versionName = providers.gradleProperty("nitroVersionName").orNull ?: "1.0"
+    // The key fork-nitro-ota-proof.yml signs its test updates with. A release build must not set it.
+    providers.gradleProperty("nitroOtaTestKey").orNull?.let { key ->
+      val update = file("src/main/assets/t3-update.json").readText()
+      check("\"channel\":\"nitro-ota-test\"" in update) { "nitroOtaTestKey is only for the channel nitro-ota-test" }
+      resValue("string", "t3_ota_test_key", key)
+    }
   }
   sourceSets["main"].jniLibs.srcDir("../../../mobile/modules/t3-terminal/android/src/main/jniLibs")
   signingConfigs {

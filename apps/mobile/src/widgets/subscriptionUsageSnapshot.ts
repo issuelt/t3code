@@ -12,7 +12,7 @@ import { type M, mSource, msg, plural, part } from "gt-react-native";
 import type { MessageResolver } from "../i18n/messages";
 
 import { providerColors } from "../features/usage/providerColors";
-import type { AndroidSubscriptionUsageSnapshot } from "./subscriptionUsageTypes";
+import type { AndroidSubscriptionUsageSnapshot } from "@t3tools/client-runtime/usage-widget-snapshot";
 import type { WidgetTheme } from "./widgetTheme";
 
 /**

@@ -10,20 +10,18 @@ import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import { openUrl, t3Platform } from "../../platform/native.ts";
 import { whenLaunchSettled } from "../../platform/startupTrace.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { checkForkUpdate, confirmForkUpdateStart, restartIntoForkUpdate } from "./forkUpdates.ts";
 
 export const storePlatform = Platform.OS === "ios" ? "ios" : "android";
 
-/** The newer store release this device can install, or null. */
+/** The newer store release this device can install, on Android the update its next start runs, or null. */
 export const storeUpdateAtom = Atom.make<string | null>(null).pipe(
   Atom.keepAlive,
   Atom.withLabel("nitro:store-update"),
 );
 
 async function readStoreUpdate(): Promise<string | null> {
-  if (Platform.OS === "android") {
-    const versionCode = await t3Platform().readPlayStoreUpdate();
-    return versionCode === undefined ? null : String(versionCode);
-  }
+  if (Platform.OS === "android") return checkForkUpdate();
   const build = t3Platform().getAppBuild();
   return fetchAppStoreUpdate({
     bundleId: build.bundleId,
@@ -40,11 +38,17 @@ export function installStoreUpdateChecks(): () => void {
   // before launch has settled.
   const checkAfterLaunch = () => void whenLaunchSettled().then(check);
   checkAfterLaunch();
-  return onAppStateChange((state) => {
+  const stopConfirming = confirmForkUpdateStart();
+  const stopForegroundChecks = onAppStateChange((state) => {
     if (state === "active") checkAfterLaunch();
   });
+  return () => {
+    stopConfirming();
+    stopForegroundChecks();
+  };
 }
 
-export function openStorePage(): void {
-  openUrl(storePageUrl(storePlatform));
+export function installStoreUpdate(): void {
+  if (Platform.OS === "android") void restartIntoForkUpdate();
+  else openUrl(storePageUrl(storePlatform));
 }

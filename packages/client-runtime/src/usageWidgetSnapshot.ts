@@ -1,4 +1,4 @@
-import { mSource as m, msg } from "gt-react-native";
+import { mSource, msg, type M } from "gt-i18n";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   collectLimitAccounts,
@@ -9,12 +9,10 @@ import {
   type LimitAccount,
 } from "@t3tools/shared/usageLimits";
 
-import type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
-import type { AndroidSubscriptionUsageSnapshot } from "./subscriptionUsageTypes";
 import type {
   SubscriptionWidgetConfiguration,
   SubscriptionWidgetPreferences,
-} from "./subscriptionWidgetPreferences";
+} from "./usageWidgetPreferences.ts";
 
 export type WidgetPresentations = ReadonlyMap<
   EnvironmentId,
@@ -23,7 +21,29 @@ export type WidgetPresentations = ReadonlyMap<
   }
 >;
 
-export type { AndroidSubscriptionUsageSnapshot } from "./subscriptionUsageTypes";
+export interface AndroidSubscriptionUsageSnapshot {
+  configuration: Pick<
+    SubscriptionWidgetConfiguration,
+    "density" | "theme" | "percentage" | "showBars" | "showResetTimes" | "showUpdatedAt"
+  >;
+  checkedAt: number;
+  groups: Array<{
+    id: string;
+    name: string;
+    detail: string;
+    windows: Array<{
+      id: string;
+      label: string;
+      remaining: number;
+      reset: string;
+      resetsAt: number | null;
+      resetDisplay: SubscriptionWidgetConfiguration["resetDisplay"];
+      expiresAt: number;
+    }>;
+    totalWindows: number;
+  }>;
+  emptyMessage: string;
+}
 
 const MAX_AGE = 15 * 60_000;
 const KIND_ORDER = { session: 0, weekly: 1, monthly: 2, other: 3 };
@@ -33,7 +53,7 @@ export function subscriptionWidgetAccountId(account: LimitAccount) {
   return account.subscriptionKey ?? account.key;
 }
 
-export function subscriptionWidgetAccountName(account: LimitAccount) {
+export function subscriptionWidgetAccountName(account: LimitAccount, m: M = mSource) {
   return (
     account.displayName ??
     m(msg`Account ${{ id: limitAccountDisplayId(account).slice(0, 8).toUpperCase() }}`)
@@ -43,6 +63,7 @@ export function subscriptionWidgetAccountName(account: LimitAccount) {
 function collectWidgetGroups(
   presentations: WidgetPresentations,
   configuration: SubscriptionWidgetConfiguration,
+  m: M,
 ) {
   const showEnvironment =
     configuration.showEnvironment === "auto"
@@ -71,7 +92,7 @@ function collectWidgetGroups(
   const groups = pools.map((pool) => {
     const providerName = pool.driver === "codex" ? "Codex" : "Claude";
     const account = pool.accounts[0]!;
-    const accountName = subscriptionWidgetAccountName(account);
+    const accountName = subscriptionWidgetAccountName(account, m);
     const period = pool.driver === "codex" ? configuration.codexPeriod : configuration.claudePeriod;
     const windows = pool.windows
       .filter((window) => period === "all" || period === "tightest" || window.kind === period)
@@ -110,7 +131,7 @@ function collectWidgetGroups(
           id: `${window.kind}:${window.id}`,
           label: window.label,
           remaining: window.remainingPercent,
-          reset: formatReset(window),
+          reset: formatReset(window, m),
           resetsAt: window.resets[0]?.at ?? null,
           resetDisplay:
             configuration.quotaResetDisplays[preferenceId] ?? configuration.resetDisplay,
@@ -129,8 +150,9 @@ function collectWidgetGroups(
 export function collectSubscriptionWidgetQuotas(
   presentations: WidgetPresentations,
   configuration: SubscriptionWidgetConfiguration,
+  m: M = mSource,
 ) {
-  return collectWidgetGroups(presentations, configuration).groups.flatMap((group) =>
+  return collectWidgetGroups(presentations, configuration, m).groups.flatMap((group) =>
     group.windows.map((window) => ({
       id: window.preferenceId,
       account: group.name,
@@ -142,8 +164,9 @@ export function collectSubscriptionWidgetQuotas(
 export function buildAndroidSubscriptionUsageSnapshot(
   presentations: WidgetPresentations,
   configuration: SubscriptionWidgetConfiguration,
+  m: M = mSource,
 ): AndroidSubscriptionUsageSnapshot {
-  const { groups, accounts } = collectWidgetGroups(presentations, configuration);
+  const { groups, accounts } = collectWidgetGroups(presentations, configuration, m);
   groups.sort((a, b) => {
     switch (configuration.sort) {
       case "name":
@@ -186,8 +209,58 @@ export function buildAndroidSubscriptionUsageSnapshot(
   };
 }
 
+export interface AndroidWidgetText {
+  readonly refresh: string;
+  readonly left: string;
+  readonly used: string;
+  readonly timeLeft: string;
+  readonly resetIn: string;
+}
+
+/** One quota as SubscriptionUsageWidgetProvider.kt draws it at `now`, for the preview in the app. */
+export function androidWidgetRow(
+  window: AndroidSubscriptionUsageSnapshot["groups"][number]["windows"][number],
+  configuration: AndroidSubscriptionUsageSnapshot["configuration"],
+  text: AndroidWidgetText,
+  now: number,
+) {
+  if (now >= window.expiresAt) {
+    return { label: `${window.label} · ${text.refresh}`, percent: null, low: false, reset: null };
+  }
+  const used = configuration.percentage === "used";
+  const percent = used ? 100 - window.remaining : window.remaining;
+  const share = (used ? text.used : text.left).replace("{percent}", String(percent));
+  return {
+    label: `${window.label} · ${share}`,
+    percent: configuration.showBars ? percent : null,
+    low: window.remaining <= 10,
+    reset: configuration.showResetTimes ? widgetReset(window, text, now) : null,
+  };
+}
+
+function widgetReset(
+  window: AndroidSubscriptionUsageSnapshot["groups"][number]["windows"][number],
+  text: AndroidWidgetText,
+  now: number,
+) {
+  if (!window.resetsAt || window.resetDisplay === "reset") return window.reset;
+  const minutes = Math.max(1, Math.ceil((window.resetsAt - now) / 60_000));
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const time = days ? `${days}d ${hours}h` : hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+  return window.resetDisplay === "both"
+    ? `${window.reset} · ${text.timeLeft.replace("{time}", time)}`
+    : text.resetIn.replace("{time}", time);
+}
+
 /** Refresh countdown text while readings are fresh, using the existing non-wakeup alarm. */
-export function androidWidgetRefreshDeadlines(snapshot: SubscriptionUsageSnapshot, now: number) {
+export function androidWidgetRefreshDeadlines(
+  snapshot: {
+    readonly providers: ReadonlyArray<{ readonly expiresAt: number }>;
+    readonly android?: AndroidWidgetSnapshots;
+  },
+  now: number,
+) {
   const entries = snapshot.android
     ? [snapshot.android.defaults, ...Object.values(snapshot.android.widgets)]
     : [];
@@ -210,16 +283,16 @@ export function androidWidgetRefreshDeadlines(snapshot: SubscriptionUsageSnapsho
   return [...deadlines].filter((at) => at > now).sort((a, b) => a - b);
 }
 
-function formatReset(window: LimitPoolWindow) {
+function formatReset(window: LimitPoolWindow, m: M) {
   return window.resets[0]
     ? m(
         msg`Next reset ${{
-          time: new Date(window.resets[0].at).toLocaleString(undefined, {
+          time: new Intl.DateTimeFormat(undefined, {
             month: "short",
             day: "numeric",
             hour: "numeric",
             minute: "2-digit",
-          }),
+          }).format(window.resets[0].at),
         }}`,
       )
     : m(msg("Reset time unavailable"));
@@ -233,19 +306,26 @@ function windowExpiry(window: LimitPoolWindow) {
   return Number.isFinite(deadline) ? deadline : 0;
 }
 
-export function withAndroidWidgetSnapshots(
-  snapshot: SubscriptionUsageSnapshot,
+/** What each placed widget shows by its id; `defaults` is for one without settings of its own. */
+export interface AndroidWidgetSnapshots {
+  readonly defaults: AndroidSubscriptionUsageSnapshot;
+  readonly widgets: Readonly<Record<string, AndroidSubscriptionUsageSnapshot>>;
+}
+
+export function withAndroidWidgetSnapshots<Snapshot extends object>(
+  snapshot: Snapshot,
   presentations: WidgetPresentations,
   preferences: SubscriptionWidgetPreferences,
-): SubscriptionUsageSnapshot {
+  m: M = mSource,
+): Snapshot & { readonly android: AndroidWidgetSnapshots } {
   return {
     ...snapshot,
     android: {
-      defaults: buildAndroidSubscriptionUsageSnapshot(presentations, preferences.defaults),
+      defaults: buildAndroidSubscriptionUsageSnapshot(presentations, preferences.defaults, m),
       widgets: Object.fromEntries(
         Object.entries(preferences.widgets).map(([id, configuration]) => [
           id,
-          buildAndroidSubscriptionUsageSnapshot(presentations, configuration),
+          buildAndroidSubscriptionUsageSnapshot(presentations, configuration, m),
         ]),
       ),
     },

@@ -5,6 +5,7 @@ import { Text, View } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";
 import { useAppForeground } from "../../lib/screenState.ts";
 import { useUnloadedAssetUrl } from "../../state/assets.ts";
+import { readAloudController } from "../readAloud/playback.ts";
 import { createAudioPlayer, type AudioPlayerStatus } from "../../ui/AudioPlayer.ts";
 import { Button } from "../../ui/Button.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -87,6 +88,7 @@ function AudioFilePreviewSession(props: {
       if (status.didJustFinish || (status.duration > 0 && status.currentTime >= status.duration)) {
         player.seek(0);
       }
+      readAloudController.pause();
       player.play();
     }
   };

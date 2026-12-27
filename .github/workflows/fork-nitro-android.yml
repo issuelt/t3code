@@ -12,6 +12,14 @@ on:
       - .github/workflows/fork-nitro-android.yml
       - .github/fork-nitro/**
       - apps/mobile-nitro/android/**
+      # fork-nitro-ota-proof.yml tests the APK of this run.
+      - .github/workflows/fork-nitro-ota-proof.yml
+      - .github/fork/publish-ota.cjs
+      - .github/fork/sign-ota.cjs
+      - apps/mobile-nitro/scripts/ota-release.ts
+      - apps/mobile-nitro/src/features/appStore/**
+      - apps/mobile-nitro/Modules/T3Platform/android/**/*ForkUpdate*
+      - patches/nitro-ui-runtime@*.patch
   workflow_call:
     inputs:
       revision:
@@ -147,6 +155,12 @@ jobs:
             printf 'set(NITRO_UI_RENDERER "%s")\n' "$renderer" >> "$config"
           fi
 
+      # The channel and the hash of everything native, for over-the-air updates.
+      - name: Name the over-the-air runtime
+        env:
+          CHANNEL: ${{ inputs.revision != '' && 'fork' || 'nitro-ota-test' }}
+        run: node apps/mobile-nitro/scripts/ota-release.ts write "$CHANNEL"
+
       # Built unsigned-for-release (debug key); the next step re-signs with the fork key.
       - name: Build release APK
         id: apk
@@ -165,6 +179,11 @@ jobs:
           ls -la app/build/outputs/apk/release/app-release.apk
           ccache --show-stats
           ccache --print-stats | awk '$1 == "cache_miss" { print "misses=" $2 }' >> "$GITHUB_OUTPUT"
+
+      - name: Require the over-the-air runtime to match the build
+        run: |
+          node apps/mobile-nitro/scripts/ota-release.ts check \
+            apps/mobile-nitro/android/app/build/outputs/apk/release/app-release.apk
 
       - name: Recheck tested main before signing
         if: inputs.revision != ''
@@ -205,6 +224,10 @@ jobs:
           "$aapt2" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code):" | tee "$RUNNER_TEMP/badging.txt"
           grep -q "name='com.t3tools.t3code.preview' versionCode='$VERSION_CODE' versionName='$VERSION'" "$RUNNER_TEMP/badging.txt"
           python3 -I .github/fork/check-apk.py "$apk"
+          # Only the proof's own APK below may take updates signed with a test key.
+          "$aapt2" dump resources "$apk" > "$RUNNER_TEMP/resources.txt"
+          grep -q "string/app_name" "$RUNNER_TEMP/resources.txt"
+          ! grep -q "t3_ota_test_key" "$RUNNER_TEMP/resources.txt" || exit 1
           {
             echo "### Android APK"
             echo '```'
@@ -220,6 +243,57 @@ jobs:
           path: release-android/
           if-no-files-found: error
           retention-days: 14
+
+      # fork-nitro-ota-proof.yml signs its updates with a key that only this pull request's proof APK
+      # trusts, on the test channel. The first command shows that a release build refuses such a key.
+      - name: Build the app for the over-the-air proof
+        if: github.event_name == 'pull_request'
+        working-directory: apps/mobile-nitro/android
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/ota-proof"
+          openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$GITHUB_WORKSPACE/ota-proof/test-key.pem"
+          key="$(openssl pkey -in "$GITHUB_WORKSPACE/ota-proof/test-key.pem" -pubout -outform DER | base64 -w 0)"
+          update=app/src/main/assets/t3-update.json
+          cp "$update" "$RUNNER_TEMP/t3-update.json"
+          sed -i 's/"channel":"nitro-ota-test"/"channel":"fork"/' "$update"
+          if ./gradlew :app:help --no-daemon -PnitroOtaTestKey="$key" > "$RUNNER_TEMP/refused.txt" 2>&1; then
+            echo "::error::A release build took the test key"
+            exit 1
+          fi
+          grep "nitroOtaTestKey is only for the channel nitro-ota-test" "$RUNNER_TEMP/refused.txt"
+          cp "$RUNNER_TEMP/t3-update.json" "$update"
+          ./gradlew :app:assembleRelease --no-daemon --build-cache \
+            -PnitroVersionCode="$VERSION_CODE" -PnitroVersionName="$VERSION_NAME" \
+            -PnitroUIAbis=arm64-v8a,x86_64 -PnitroApplicationId=com.t3tools.t3code.preview \
+            -PnitroOtaTestKey="$key" -Dorg.gradle.workers.max=3 \
+            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8"
+          node ../scripts/ota-release.ts check app/build/outputs/apk/release/app-release.apk
+
+      - name: Sign the app for the over-the-air proof
+        if: github.event_name == 'pull_request'
+        env:
+          KEYSTORE: ${{ secrets.FORK_ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.FORK_ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/release.p12"' EXIT
+          (umask 077 && printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.p12")
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          "$apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias t3code-fork --v4-signing-enabled false --out ota-proof/proof.apk \
+            apps/mobile-nitro/android/app/build/outputs/apk/release/app-release.apk
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request'
+        with:
+          name: nitro-ota-proof
+          path: ota-proof/
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Save new C++ compiler output
         if: steps.ccache.outputs.cache-hit != 'true' && steps.apk.outputs.misses > 0

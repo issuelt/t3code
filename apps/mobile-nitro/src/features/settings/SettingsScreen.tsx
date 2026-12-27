@@ -23,6 +23,7 @@ import {
   useSplitRole,
 } from "../../navigation/splitView.ts";
 import type { SettingsRoutes } from "../../routes.ts";
+import { readAloudSupported } from "../readAloud/playback.ts";
 import { cloudAccountAtom, cloudAccountLoadedAtom } from "../../state/cloud.ts";
 import { environmentCatalog } from "../../state/environments.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
@@ -106,6 +107,9 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
     case "Keyboard":
       return "keyboard";
     case "Voice":
+    case "ReadAloud":
+    case "ReadAloudProvider":
+    case "ReadAloudChoice":
     case "VoiceModels":
     case "CloudVoice":
       return "voice";
@@ -144,6 +148,7 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
     case "McpServerVariable":
       return "tools";
     case "HomeWidgets":
+    case "UsageWidget":
       return "home-widgets";
     case "Projects":
     case "Project":
@@ -414,6 +419,7 @@ function settingsSections(input: {
           terms: [
             msg("Model memory"),
             msg("Unload now"),
+            ...(readAloudSupported ? [msg("Read aloud")] : []),
             msg("Raw audio"),
             msg({ context: "settings search keyword" })`microphone`,
             msg({ context: "settings search keyword" })`dictation`,
@@ -512,7 +518,7 @@ function settingsSections(input: {
           id: "home-widgets",
           icon: "square.grid.2x2",
           title: m(msg("Home Screen widgets")),
-          terms: [msg({ context: "settings search keyword" })`widget`],
+          terms: [msg({ context: "settings search keyword" })`widget`, msg("Usage widget")],
           open: openPage("HomeWidgets"),
         },
       ],

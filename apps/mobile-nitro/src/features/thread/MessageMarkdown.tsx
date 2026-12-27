@@ -94,6 +94,7 @@ import {
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
 import { openThreadPullRequest } from "./git/threadGit.ts";
 import { hasMentionCandidates, type MentionLinkTarget, useMentionLinks } from "./mentionLinks.ts";
+import type { ReadAloudTarget } from "../readAloud/readAloudView.ts";
 import { MessageAudio } from "./MessageAudio.tsx";
 import {
   type MessageLinkMenuItemId,
@@ -822,6 +823,7 @@ function InlineResolvedMarkdown(props: {
   readonly text: string;
   readonly streaming?: boolean | undefined;
   readonly environmentId: EnvironmentId;
+  readonly readAloud?: ReadAloudTarget | undefined;
   readonly inlineAssets: ReadonlyArray<InlineAssetEntry>;
   readonly onLinkPress: (url: string) => void;
   readonly onCite?: MessageMarkdownProps["onCite"];
@@ -873,6 +875,7 @@ function InlineResolvedMarkdown(props: {
         onLinkPress={props.onLinkPress}
         linkMenusJson={props.linkMenusJson}
         onCite={props.onCite}
+        readAloud={props.readAloud}
         onLinkMenuAction={props.onLinkMenuAction}
         linksJson={props.linksJson}
         variant={props.variant}
@@ -890,6 +893,8 @@ interface MessageMarkdownProps {
   readonly text: string;
   readonly streaming?: boolean;
   readonly directory?: string | null;
+  /** The reply this is, when it can be read aloud. */
+  readonly readAloud?: ReadAloudTarget | undefined;
   /** The assistant reply the text is, whose agent's folders a relative file link can fall back to. */
   readonly reply?: MessageReply | undefined;
   /** Where the message is drawn, when not on the thread's canvas (a user bubble). */
@@ -1190,6 +1195,7 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
         onLinkPress={openInlineLink}
         linkMenusJson={linkMenusJson}
         onCite={props.onCite}
+        readAloud={props.readAloud}
         onLinkMenuAction={onLinkMenuAction}
         linksJson={props.linksJson}
         variant={props.variant}
@@ -1208,6 +1214,7 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
       onLinkPress={openInlineLink}
       linkMenusJson={linkMenusJson}
       onCite={props.onCite}
+      readAloud={props.readAloud}
       onLinkMenuAction={onLinkMenuAction}
       linksJson={props.linksJson}
       variant={props.variant}

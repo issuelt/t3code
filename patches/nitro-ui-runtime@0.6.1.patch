@@ -70,3 +70,53 @@ index 7bf1c879a1b8c2c2f9aa624df4f8b9b4320eb926..6813c26940171acb1d6cdc2598224edc
      margelo::nitro::runtime::AndroidRuntime::registerNatives();
      nitroUIRegisterAppNatives();
    });
+diff --git a/android/src/main/java/com/margelo/nitroui/runtime/NitroActivity.kt b/android/src/main/java/com/margelo/nitroui/runtime/NitroActivity.kt
+index a7b16bd8b6aa9c7217cf0bab3f74abb12a127a80..d35c89d651b2b807f5a90dd1e48174b2b91d840d 100644
+--- a/android/src/main/java/com/margelo/nitroui/runtime/NitroActivity.kt
++++ b/android/src/main/java/com/margelo/nitroui/runtime/NitroActivity.kt
+@@ -14,11 +14,19 @@ import androidx.lifecycle.LifecycleEventObserver
+ import androidx.lifecycle.ViewModelProvider
+ import com.margelo.nitro.renderer.AndroidHost
+ import com.margelo.nitro.renderer.HybridApplication
++import java.io.File
+ 
+ /** Hosts a JS application whose runtime survives Activity recreation. */
+ open class NitroActivity : AppCompatActivity() {
+   internal lateinit var session: NitroSession
+   protected open val bundleAsset = "main.js"
++
++  /** A bundle on disk to start instead of [bundleAsset], or null. Release builds only. */
++  protected open fun updatedBundle(): File? = null
++
++  /** The bundle from [updatedBundle] threw while starting, so [bundleAsset] starts instead. */
++  protected open fun onUpdatedBundleFailed(error: Throwable) {}
++
+   private val reloadOnStart = LifecycleEventObserver { _, event ->
+     if (event == Lifecycle.Event.ON_START) reload()
+   }
+@@ -61,10 +69,24 @@ open class NitroActivity : AppCompatActivity() {
+   }
+ 
+   private fun startBundled() {
++    val update = updatedBundle()
++    if (update != null) {
++      try {
++        startBundle(update)
++        return
++      } catch (error: Throwable) {
++        onUpdatedBundleFailed(error)
++      }
++    }
++    startBundle(null)
++  }
++
++  private fun startBundle(update: File?) {
+     session.close()
+     val runtime = JSRuntime(this)
+     session.runtime = runtime
+-    runtime.evaluateAsset(applicationContext.assets, bundleAsset)
++    if (update == null) runtime.evaluateAsset(applicationContext.assets, bundleAsset)
++    else runtime.evaluateFile(update.path, bundleAsset)
+     val window = HybridApplication.createWindow()
+     session.window = window
+     window.makeKeyAndVisible()

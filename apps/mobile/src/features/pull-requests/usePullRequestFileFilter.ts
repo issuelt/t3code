@@ -8,7 +8,7 @@ import {
   filterPullRequestTestFiles,
   filterPullRequestViewedFiles,
   viewedFilePaths,
-} from "./pullRequestFileFilters";
+} from "@t3tools/client-runtime/pull-request-file-filters";
 import type { usePullRequestFilesViewed } from "./usePullRequestFilesViewed";
 
 const PATH_SEPARATOR = "\0";

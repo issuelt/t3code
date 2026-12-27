@@ -732,12 +732,6 @@ function guideListItems(state: GuideNoticeInput, resolve: MessageResolver): Arra
 
 const NO_CHECKS = Atom.make(AsyncResult.initial<null, never>(false));
 
-// Bot and resolved visibility outlive the screen, as apps/mobile's saved preference does.
-const activityVisibility = Atom.make({
-  bots: DEFAULT_ACTIVITY_FILTER.bots,
-  resolved: DEFAULT_ACTIVITY_FILTER.resolved,
-}).pipe(Atom.keepAlive);
-
 /** apps/mobile's usePullRequestMaintainerEdits: the toggle, kept until a host reading has it. */
 function useMaintainerEdits(
   params: PullRequestParams,
@@ -863,7 +857,7 @@ export function PullRequestScreen() {
   const guide = useReviewGuide(params, section === "guide");
   const stackState = usePullRequestStack(params, pr);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const visibility = useAtomValue(activityVisibility);
+  const visibility = useAtomValue(preferencesAtom).pullRequestActivityVisibility;
   const newestFirst = useAtomValue(preferencesAtom).pullRequestNewestFirst;
   const [kind, setKind] = useState(DEFAULT_ACTIVITY_FILTER.kind);
   const filter: ActivityFilter = useMemo(
@@ -1363,7 +1357,9 @@ export function PullRequestScreen() {
     () => ({
       setFilter: (next) => {
         if (next.bots !== filter.bots || next.resolved !== filter.resolved)
-          appAtomRegistry.set(activityVisibility, { bots: next.bots, resolved: next.resolved });
+          void savePreferences({
+            pullRequestActivityVisibility: { bots: next.bots, resolved: next.resolved },
+          });
         if (next.newestFirst !== filter.newestFirst)
           void savePreferences({ pullRequestNewestFirst: next.newestFirst });
         setKind(next.kind);

@@ -7,21 +7,23 @@
     android:padding="14dp"
     android:background="@drawable/widget_card_bg">
 
-    <LinearLayout
+    <ListView
         android:id="@+id/widget_rows"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:orientation="vertical" />
+        android:divider="@null"
+        android:listSelector="@android:color/transparent" />
 
     <TextView
-        android:id="@+id/widget_overflow"
+        android:id="@+id/widget_empty"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:textSize="10sp"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center_vertical"
+        android:text="Open T3 to connect"
+        android:textSize="12sp"
         android:textColor="#8E8E93"
-        android:maxLines="1"
-        android:ellipsize="end"
         android:visibility="gone" />
 
     <TextView
@@ -29,7 +31,6 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="Tap to connect in T3"
         android:textSize="10sp"
         android:textColor="#8E8E93"
         android:maxLines="1"

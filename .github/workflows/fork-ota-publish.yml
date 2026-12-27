@@ -1,0 +1,131 @@
+name: Fork OTA Publish
+
+# Offers a released Android app's own bundle to phones that already run the same native build.
+# Fork Promote calls it once the GitHub release exists. If Expo was down then, dispatch it by hand
+# with the tag. It reads the bundle from the released APK, so nothing is built again.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published nightly tag including v
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency: fork-ota-publish
+
+jobs:
+  # Its own job, since code from npm could read a job's secrets from the runner's memory.
+  sign:
+    name: Sign the released bundle
+    if: github.repository == 'issuelt/t3code' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Holds the key every app checks updates with. GitHub gives it to runs from main only.
+    environment: nitro-ota
+    outputs:
+      signed: ${{ steps.upload.outcome }}
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/fork
+            apps/mobile-nitro/Modules/T3Platform/android
+
+      - name: Get the released app
+        id: get
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]]
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --output app.apk \
+            --pattern "T3-Code-${TAG#v}-android.apk"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          "$apksigner" verify --print-certs app.apk > certs.txt
+          grep -q "SHA-256 digest: 1efbb2ba4b48bd062959684e8bf4b955576e16b907f8853e0490d289a5cf0d22" certs.txt
+
+      - name: Sign its bundle
+        id: sign
+        if: steps.get.outcome == 'success'
+        continue-on-error: true
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.NITRO_OTA_SIGNING_KEY }}
+        run: node .github/fork/sign-ota.cjs release app.apk "${TAG#v}" ota-update
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        if: steps.sign.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: ota-update
+          path: ota-update/
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    name: Publish it to Expo
+    needs: sign
+    if: ${{ !cancelled() && needs.sign.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/fork
+            apps/mobile-nitro/Modules/T3Platform/android
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: signed
+        if: needs.sign.outputs.signed == 'success'
+        continue-on-error: true
+        with:
+          name: ota-update
+          path: ota-update
+
+      - name: Install EAS CLI
+        id: eas
+        if: steps.signed.outcome == 'success'
+        continue-on-error: true
+        run: |
+          npm install --prefix "$RUNNER_TEMP/eas" --ignore-scripts --no-audit --no-fund \
+            --before=2026-12-20 eas-cli@28.5.0
+
+      # It checks the signature with the app's own key before it uploads anything.
+      - name: Publish to Expo
+        id: publish
+        if: steps.eas.outcome == 'success'
+        continue-on-error: true
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          group="$(EAS="$RUNNER_TEMP/eas/node_modules/.bin/eas" \
+            node .github/fork/publish-ota.cjs publish ota-update)"
+          echo "Offered $TAG over the air, update group $group" >> "$GITHUB_STEP_SUMMARY"
+
+      # The release is out by now, and Obtainium offers its APK either way.
+      - name: Report a missed update
+        if: steps.publish.outcome != 'success'
+        env:
+          CALLED: ${{ github.workflow_ref != format('{0}/.github/workflows/fork-ota-publish.yml@{1}', github.repository, github.ref) }}
+        run: |
+          message="$TAG is released, but not offered over the air. Dispatch Fork OTA Publish with this tag to try again."
+          echo "::warning title=No over-the-air update::$message"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+          [ "$CALLED" = true ]

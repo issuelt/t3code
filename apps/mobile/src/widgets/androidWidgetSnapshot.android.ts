@@ -5,9 +5,9 @@ import { mobilePreferencesAtom } from "../state/preferences";
 import {
   withAndroidWidgetSnapshots,
   type WidgetPresentations,
-} from "./androidSubscriptionUsageSnapshot";
+} from "@t3tools/client-runtime/usage-widget-snapshot";
 import type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
-import { resolveWidgetPreferences } from "./subscriptionWidgetPreferences";
+import { resolveWidgetPreferences } from "@t3tools/client-runtime/usage-widget-preferences";
 
 /** Configured Android widgets need the saved preferences; publish nothing until they load. */
 export function androidWidgetSnapshot(

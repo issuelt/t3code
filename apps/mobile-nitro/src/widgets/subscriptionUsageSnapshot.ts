@@ -184,7 +184,17 @@ const resetTime = (at: number) => {
   return resetTimeFormatter.format(new Date(at));
 };
 
-function subscriptionUsageText(
+/** The Android widget fills these in itself: its percentages and countdowns move on without the app. */
+export function androidUsageWidgetText(resolve: MessageResolver) {
+  return {
+    left: resolve(msg`${{ percent: "{percent}" }}% left`),
+    used: resolve(msg`${{ percent: "{percent}" }}% used`),
+    timeLeft: resolve(msg`${{ time: "{time}" }} left`),
+    resetIn: resolve(msg`Reset in ${{ time: "{time}" }}`),
+  };
+}
+
+export function subscriptionUsageText(
   resolve: MessageResolver,
   maxHiddenWindows: number,
 ): SubscriptionUsageText {

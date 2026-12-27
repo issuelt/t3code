@@ -127,3 +127,12 @@ jobs:
           gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
           gh release create "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --verify-tag --target "$GITHUB_SHA" \
             --title "Fork nightly $TAG" --notes "Built from $GITHUB_SHA in run $BUILD_RUN. Manifest SHA-256: $MANIFEST_SHA256." --prerelease
+
+  update:
+    name: Offer it over the air
+    needs: promote
+    uses: ./.github/workflows/fork-ota-publish.yml
+    with:
+      tag: ${{ inputs.tag }}
+    # An environment's secret reaches a called workflow only this way.
+    secrets: inherit

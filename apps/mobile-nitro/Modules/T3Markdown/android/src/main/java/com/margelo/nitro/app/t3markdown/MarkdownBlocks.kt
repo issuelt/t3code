@@ -4,7 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.content.res.Resources
 import android.graphics.Canvas
+import android.graphics.CornerPathEffect
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
@@ -330,11 +332,92 @@ internal class RenderedDocument(
   val needsMath: Boolean = false,
 )
 
+/** What is read aloud now, as offsets in the document's `citationText()`; `wordStart` can be negative. */
+internal class Reading(
+  val blockStart: Int,
+  val blockEnd: Int,
+  val wordStart: Int,
+  val wordEnd: Int,
+  val blockColor: Int,
+  val wordColor: Int,
+)
+
+/** The part of a `Reading` in one run of text, as offsets in the run's own text; empty when none. */
+internal data class RunReading(val block: IntRange, val word: IntRange, val blockColor: Int, val wordColor: Int) {
+  fun draw(canvas: Canvas, layout: Layout, width: Float) {
+    val length = layout.text.length
+    val radius = READING_RADIUS_DP * density
+    if (!block.isEmpty() && block.last < length) {
+      paint.pathEffect = null
+      paint.color = blockColor
+      val top = layout.getLineTop(layout.getLineForOffset(block.first)).toFloat()
+      val bottom = layout.getLineBottom(layout.getLineForOffset(block.last)).toFloat()
+      canvas.drawRoundRect(0f, top, width, bottom, radius, radius, paint)
+    }
+    if (!word.isEmpty() && word.last < length) {
+      layout.getSelectionPath(word.first, word.last + 1, path)
+      paint.pathEffect = CornerPathEffect(radius)
+      paint.color = wordColor
+      canvas.drawPath(path, paint)
+    }
+  }
+
+  // Drawn on the main thread only.
+  private companion object {
+    const val READING_RADIUS_DP = 4f
+    val density = Resources.getSystem().displayMetrics.density
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val path = Path()
+  }
+}
+
+/**
+ * The index in `this` of each character `plainText(includeImageAlt = false)` keeps, or null when it
+ * keeps them all. Without image names that text only leaves characters out.
+ */
+private fun CharSequence.shownIndexes(): IntArray? {
+  if (this !is Spanned) return null
+  val hidden = BooleanArray(length)
+  fun hide(start: Int, end: Int) = hidden.fill(true, start.coerceAtLeast(0), end.coerceAtMost(length))
+  for (marker in getSpans(0, length, ListMarkerSpan::class.java)) hide(getSpanStart(marker), getSpanEnd(marker))
+  for (image in getSpans(0, length, MarkdownImageSpan::class.java)) hide(getSpanStart(image), getSpanEnd(image))
+  for (code in getSpans(0, length, BackgroundColorSpan::class.java)) {
+    val start = getSpanStart(code)
+    val end = getSpanEnd(code)
+    if (end - start < 2 || this[start] != ' ' || this[end - 1] != ' ') continue
+    hide(start, start + 1)
+    hide(end - 1, end)
+  }
+  if (hidden.none { it }) return null
+  return indices.filterNot { hidden[it] }.toIntArray()
+}
+
+/** One segment's share of the document's `citationText()`. */
+private class ShownPart(val start: Int, val length: Int, private val indexes: IntArray?) {
+  /** `from` to `to` (exclusive) of the document as a range of the segment's own text. */
+  fun rangeOf(from: Int, to: Int): IntRange {
+    val first = max(from - start, 0)
+    val last = min(to - start, length) - 1
+    if (from < 0 || first > last) return IntRange.EMPTY
+    return if (indexes == null) first..last else indexes[first]..indexes[last]
+  }
+
+  fun offsetOf(own: Int): Int {
+    val shown = if (indexes == null) own else indexes.binarySearch(own).let { if (it < 0) -it - 1 else it }
+    return start + min(shown, length)
+  }
+}
+
 /** What a document's views tell the hybrid view; one instance per document view. */
 internal class MarkdownCallbacks {
   var mathScrollKey = ""
   var citeLabel = ""
   var onCite: ((String, Int, Int) -> Unit)? = null
+  var readFromLabel = ""
+  var onReadFrom: ((Int) -> Unit)? = null
+
+  /** Plain text was tapped, at an offset in the run's own text; null while nothing listens. */
+  var onTextPress: ((MarkdownTextView, Int) -> Unit)? = null
   var onLinkClick: ((String) -> Unit)? = null
   var onLinkLongClick: ((url: String, anchor: View, x: Float, y: Float) -> Unit)? = null
   var onImageClick: ((String) -> Unit)? = null
@@ -851,6 +934,10 @@ internal class MarkdownContainerView(context: Context) : ViewGroup(context) {
   private var cachedWidthMode = -1
   private var cachedPacked = 0L
 
+  private var reading: Reading? = null
+  private var shownParts: List<ShownPart?>? = null
+  private val tintPaint = Paint()
+
   private var selectionView: TextView? = null
   private var selectionHost: MarkdownTextView? = null
 
@@ -875,6 +962,70 @@ internal class MarkdownContainerView(context: Context) : ViewGroup(context) {
         onRange(length + start, length + end)
       }
       append(part)
+    }
+  }
+
+  /** Where each segment's text sits in `citationText()`; null for one that shows none. */
+  private fun shownParts(): List<ShownPart?> = shownParts ?: run {
+    var at = 0
+    segments.map { segment ->
+      val indexes = (segment as? TextSegment)?.text?.shownIndexes()
+      val length = when (segment) {
+        is TextSegment -> indexes?.size ?: segment.text.length
+        is MathSegment -> segment.formula.source.length
+        is CodeSegment -> segment.code.length
+        is TableSegment -> segment.citationText().length
+      }
+      if (length == 0) return@map null
+      if (at > 0) at++
+      ShownPart(at, length, indexes).also { at += length }
+    }.also { shownParts = it }
+  }
+
+  fun setReading(next: Reading?) {
+    if (next == null && reading == null) return
+    reading = next
+    applyReading()
+  }
+
+  private fun applyReading() {
+    val current = reading
+    shownParts().forEachIndexed { index, part ->
+      val run = getChildAt(index) as? MarkdownTextView ?: return@forEachIndexed
+      run.reading = if (current == null || part == null) null else {
+        RunReading(
+          part.rangeOf(current.blockStart, current.blockEnd),
+          part.rangeOf(current.wordStart, current.wordEnd),
+          current.blockColor,
+          current.wordColor,
+        )
+      }
+    }
+    invalidate()
+    // A reply laid out in this frame has no lines to measure yet.
+    if (current != null) post { if (reading === current) reportReadingLine(current) }
+  }
+
+  private fun reportReadingLine(current: Reading) {
+    shownParts().forEachIndexed { index, part ->
+      val word = part?.rangeOf(current.wordStart, current.wordEnd) ?: return@forEachIndexed
+      val child = getChildAt(index)
+      if (word.isEmpty() || child == null) return@forEachIndexed
+      val layout = (child as? MarkdownTextView)?.renderedLayout
+      if (layout == null) {
+        ReadAloudScroller.lineRead(child, 0, min(child.height, (MIN_TOUCH_TARGET_DP * density).roundToInt()))
+      } else if (word.last < layout.text.length) {
+        val top = layout.getLineTop(layout.getLineForOffset(word.first))
+        ReadAloudScroller.lineRead(child, top, layout.getLineBottom(layout.getLineForOffset(word.last)) - top)
+      }
+      return
+    }
+  }
+
+  /** `listener` gets where in `citationText()` plain text was tapped. */
+  fun setOnShownTextPress(listener: ((Int) -> Unit)?) {
+    callbacks.onTextPress = listener?.let { press ->
+      { run, offset -> shownParts().getOrNull(indexOfChild(run))?.let { press(it.offsetOf(offset)) } }
     }
   }
 
@@ -949,6 +1100,15 @@ internal class MarkdownContainerView(context: Context) : ViewGroup(context) {
               }
               if (start != end) callbacks.onCite?.invoke(text, start, end)
             }
+            mode.finish()
+            true
+          }
+        }
+        if (callbacks.onReadFrom != null) {
+          val copyOrder = menu.findItem(android.R.id.copy)?.order ?: Menu.NONE
+          menu.add(Menu.NONE, Menu.NONE, copyOrder + 1, callbacks.readFromLabel).setOnMenuItemClickListener {
+            val start = min(view.selectionStart, view.selectionEnd)
+            shownParts().getOrNull(indexOfChild(host))?.let { callbacks.onReadFrom?.invoke(it.offsetOf(start)) }
             mode.finish()
             true
           }
@@ -1042,6 +1202,8 @@ internal class MarkdownContainerView(context: Context) : ViewGroup(context) {
     }
     for (stale in childCount - 1 downTo next.size) recycle(stale)
     shownDocument = document
+    shownParts = null
+    if (reading != null) applyReading()
     barPaint.color = style.blockquoteBorder
     invalidateMeasureCache()
     requestLayout()
@@ -1179,6 +1341,17 @@ internal class MarkdownContainerView(context: Context) : ViewGroup(context) {
       }
     }
     super.dispatchDraw(canvas)
+    // Code and tables draw their own background, so the block tint goes over them.
+    val current = reading ?: return
+    tintPaint.color = current.blockColor
+    shownParts().forEachIndexed { index, part ->
+      val child = getChildAt(index)
+      if (part == null || child == null || child is MarkdownTextView) return@forEachIndexed
+      if (part.rangeOf(current.blockStart, current.blockEnd).isEmpty()) return@forEachIndexed
+      canvas.drawRect(
+        child.left.toFloat(), child.top.toFloat(), child.right.toFloat(), child.bottom.toFloat(), tintPaint,
+      )
+    }
   }
 
   companion object {

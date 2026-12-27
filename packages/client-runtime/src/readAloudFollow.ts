@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/global-date -- scroll timing runs in native callbacks, outside an Effect runtime.
 /** After the user scrolls, following waits this long and for the word to be back in view. */
 const FOLLOW_PAUSE_MS = 3_000;
 /** The word stays in the middle of the feed; leaving that band scrolls it to 40%. As on the web. */
