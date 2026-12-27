@@ -855,6 +855,9 @@ def daily_parity_checks():
            f"widget followed={followed is not None and left_over is None}; texts={all_texts()[:30]}")
     page = None
     if ids:
+        # Percentage left the page scrolled down, and an open page keeps its place.
+        launch()
+        to_thread_list()
         adb("shell", "am", "start", "-n", f"{NITRO}/com.t3tools.nitrotrial.UsageWidgetConfigureActivity",
             "--ei", "appWidgetId", str(ids[0]))
         page = wait_for(r"^Home screen widget 1$", 20) or scroll_to(r"^Home screen widget 1$", 4)
@@ -864,7 +867,11 @@ def daily_parity_checks():
     launch()
 
     # An agent that has not answered Stop: the thread says so, and Force stop asks before it acts.
+    # A running app would fetch the thread while the Replay turn ends, and never see the edit after it.
+    adb("shell", "am", "force-stop", NITRO)
     leave_stop_unanswered("fixture-stop")
+    launch()
+    wait_for(THREAD_TITLE, 60)
     opened = open_listed_thread("Stop the fixture crane")
     silent = wait_for(r"^Not responding to Stop$", 30) if opened else None
     button = find(r"^Force stop the agent$")
