@@ -198,7 +198,6 @@ const linux = "desktop-linux-x64";
 const mac = "desktop-mac-arm64";
 const windows = "desktop-win-x64";
 const android = "android-apk";
-const nitro = "nitro-android-apk";
 
 function nightly(id, missing = []) {
   const repository = { id: 11, full_name: "issuelt/t3code", private: false };
@@ -238,22 +237,13 @@ function nightly(id, missing = []) {
       },
     ],
     [android]: [
-      job("android / Build Android APK", [
-        "Resolve the runtime version",
-        "Build APK",
-        "Recheck tested main before signing",
-        "Sign APK with the fork release key",
-        "Require phone and emulator libraries",
-      ]),
-    ],
-    [nitro]: [
-      job("nitro / Build and sign", [
+      job("android / Build and sign", [
         "Build release APK",
         "Recheck tested main before signing",
         "Sign APK with the fork release key",
         "Verify the APK",
       ]),
-      job("nitro / Emulator test", ["Run the twenty checks", "Require every check to pass"]),
+      job("android / Emulator test", ["Run the emulator checks", "Require every check to pass"]),
     ],
     [windows]: [
       job("desktop-win / Build Windows x64 on Linux", [
@@ -344,14 +334,14 @@ function releases(...runs) {
   };
 }
 
-test("a dispatch after a Mac shortage keeps the version and four completed platforms", async () => {
+test("a dispatch after a Mac shortage keeps the version and three completed platforms", async () => {
   const first = nightly(1, [mac]);
   const second = nightly(9);
   const { plan, check } = releases(second, first);
   assert.equal((await check()).filter((item) => item.original).length, 0);
   const { version, reuse } = await plan();
   assert.equal(version, nightlyVersion);
-  const saved = [linux, android, nitro, windows];
+  const saved = [linux, android, windows];
   assert.deepEqual(
     reuse.map((item) => item.name),
     saved,
@@ -457,10 +447,10 @@ test("promotion independently rejects foreign, stale or incomplete evidence", as
       source.builds[windows][1].conclusion = "failure";
     },
     emulator: (source) => {
-      source.builds[nitro][1].steps.pop();
+      source.builds[android][1].steps.pop();
     },
     signing: (source) => {
-      source.builds[android][0].steps[3].conclusion = "skipped";
+      source.builds[android][0].steps[2].conclusion = "skipped";
     },
     runner: (source) => {
       source.builds[linux][0].runner_group_name = "Default";
@@ -481,7 +471,7 @@ test("promotion independently rejects foreign, stale or incomplete evidence", as
   })) {
     const source = nightly(1, [mac]);
     const final = nightly(9);
-    restore(final, source, [linux, android, nitro, windows]);
+    restore(final, source, [linux, android, windows]);
     change(source, final);
     await assert.rejects(releases(final, source).check(), assert.AssertionError, reason);
   }
@@ -490,15 +480,15 @@ test("promotion independently rejects foreign, stale or incomplete evidence", as
 test("a third dispatch takes only original builds and preserves the Linux CLI used on Windows", async () => {
   const first = nightly(1, [mac, windows]);
   const second = nightly(2, [mac]);
-  restore(second, first, [linux, android, nitro]);
+  restore(second, first, [linux, android]);
   const final = nightly(9);
-  restore(final, first, [linux, android, nitro]);
+  restore(final, first, [linux, android]);
   restore(final, second, [windows]);
   const { plan, check } = releases(final, second, first);
   const { reuse } = await plan();
   assert.deepEqual(
     reuse.map((item) => item.run_id),
-    [1, 1, 1, 2],
+    [1, 1, 2],
   );
   assert.deepEqual(
     (await check()).flatMap((item) => item.original ?? []),
@@ -513,8 +503,9 @@ test("a third dispatch takes only original builds and preserves the Linux CLI us
 });
 
 test("missing verification or stale files rebuild only the affected platforms", async () => {
-  const first = nightly(1, [android]);
-  first.builds[nitro][1].conclusion = "failure";
+  const first = nightly(1);
+  first.run.conclusion = "failure";
+  first.builds[android][1].conclusion = "failure";
   first.artifacts.find((item) => item.name === windows).expired = true;
   const { plan } = releases(first);
   assert.deepEqual(

@@ -12,22 +12,18 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { globalVoiceSession } from "../voice/voiceSession.ts";
+import { holdsUnsavedWorkAtom, voiceIsBusy } from "./forkUpdates.ts";
 import { installStoreUpdate, storeUpdateAtom } from "./storeUpdate.ts";
 
-const readVoiceIsIdle = () => {
-  const { state, pendingSend } = globalVoiceSession.getSnapshot();
-  return (state.phase === "idle" || state.phase === "error") && pendingSend === null;
-};
-
-/** The update to install, or null. A restart would lose a recording, so none is offered during one. */
+/**
+ * The update to install, or null. Android's restart would lose a recording, attached files and
+ * typed answers, so it is not offered while there are any; the next launch runs the update anyway.
+ */
 export function useStoreUpdate(): string | null {
   const update = useAtomValue(storeUpdateAtom);
-  const voiceIsIdle = useSyncExternalStore(
-    globalVoiceSession.subscribe,
-    readVoiceIsIdle,
-    readVoiceIsIdle,
-  );
-  return voiceIsIdle ? update : null;
+  const holdsUnsavedWork = useAtomValue(holdsUnsavedWorkAtom);
+  const isVoiceBusy = useSyncExternalStore(globalVoiceSession.subscribe, voiceIsBusy, voiceIsBusy);
+  return Platform.OS === "android" && (holdsUnsavedWork || isVoiceBusy) ? null : update;
 }
 
 /** The update to offer, or null once the user has closed its notice. */

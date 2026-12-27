@@ -1,17 +1,40 @@
 // Publishes a Nitro bundle to the fork's Expo project, for the Android app's over-the-air updates.
-// Needs EXPO_TOKEN and EAS, the path of an installed eas-cli.
+// Needs EXPO_TOKEN, EAS (the path of an installed eas-cli) and OTA_SIGNING_KEY, a P-256 key as PEM.
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { createHash } = require("node:crypto");
+const { createHash, createPublicKey, sign } = require("node:crypto");
 const { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 
 const usage = `Usage: publish-ota.cjs release <apk> <version>
-       publish-ota.cjs bundle <main.js> <channel> <runtime version> <version> <version code>
+       publish-ota.cjs bundle <main.js> <channel> <runtime version> <version> <version code> [none | forged]
+       publish-ota.cjs channel <name>
        publish-ota.cjs delete <update group>...`;
 const projectId = "fd29666e-aaba-4835-86a6-fb34063c496e";
+const appKey = join(
+  __dirname,
+  "../../apps/mobile-nitro/Modules/T3Platform/android/src/main/java/com/margelo/nitro/app/t3platform",
+  "ForkUpdateSignature.kt",
+);
+// The app stops a larger download (ForkUpdates.kt).
+const maxBundleBytes = 64 * 1024 * 1024;
 const url = `https://u.expo.dev/${projectId}`;
+
+// The app rebuilds this text from Expo's answer (ForkUpdateSignature.kt).
+function signature(update, hash) {
+  const lines = [
+    "t3code-ota-v1",
+    `bundle ${hash}`,
+    `runtime ${update.runtimeVersion}`,
+    `channel ${update.channel}`,
+    `version ${update.version}`,
+    `version-code ${update.versionCode}`,
+  ];
+  return sign("sha256", Buffer.from(lines.join("\n")), process.env.OTA_SIGNING_KEY).toString(
+    "base64",
+  );
+}
 
 // EAS reads an Expo app's config and the folder its own bundler would have written.
 function project(update) {
@@ -28,7 +51,7 @@ function project(update) {
       runtimeVersion: update.runtimeVersion,
       updates: { url },
       android: { package: "com.t3tools.t3code.preview", versionCode: update.versionCode },
-      extra: { eas: { projectId } },
+      extra: { eas: { projectId }, signature: update.signature },
     },
   });
   mkdirSync(join(directory, "dist"));
@@ -52,9 +75,8 @@ function eas(directory, args) {
   return JSON.parse(output.slice(output.search(/^[[{]/m)));
 }
 
-/** What the server offers an installed app now, or null. */
-async function served({ channel, runtimeVersion }) {
-  const response = await fetch(url, {
+function ask({ channel, runtimeVersion }) {
+  return fetch(url, {
     headers: {
       accept: "multipart/mixed",
       "expo-platform": "android",
@@ -64,6 +86,11 @@ async function served({ channel, runtimeVersion }) {
     },
     signal: AbortSignal.timeout(30_000),
   });
+}
+
+/** What the server offers an installed app now, or null. */
+async function served(update) {
+  const response = await ask(update);
   if (response.status === 204) return null;
   const body = await response.text();
   assert.equal(response.status, 200, `Expo answered ${response.status}: ${body.slice(0, 200)}`);
@@ -72,7 +99,9 @@ async function served({ channel, runtimeVersion }) {
 }
 
 async function publish(update) {
-  const hash = createHash("sha256").update(readFileSync(update.bundle)).digest("base64url");
+  const contents = readFileSync(update.bundle);
+  assert(contents.length <= maxBundleBytes, `The bundle has ${contents.length} bytes`);
+  const hash = createHash("sha256").update(contents).digest("base64url");
   const code = (manifest) => manifest?.extra.expoClient.android?.versionCode ?? 0;
   const isOurs = (manifest) =>
     manifest?.launchAsset.hash === hash && code(manifest) === update.versionCode;
@@ -85,7 +114,7 @@ async function publish(update) {
   // EAS uploads the file first and creates the update last, in one request.
   const target = ["--channel", update.channel, "--message", update.version];
   const published = eas(
-    project(update),
+    project({ signature: signature(update, hash), ...update }),
     ["update", "--skip-bundler", "--input-dir", "dist", "--platform", "android"].concat(target),
   );
   for (let attempt = 1; ; attempt++) {
@@ -97,16 +126,32 @@ async function publish(update) {
 }
 
 async function main([command, ...args]) {
+  if (command === "channel") {
+    const [channel] = args;
+    assert.notEqual(channel, "fork");
+    if ((await ask({ channel, runtimeVersion: "none" })).status !== 404) return;
+    eas(project({ version: "0.0.0", runtimeVersion: "none", versionCode: 1 }), [
+      "channel:create",
+      channel,
+    ]);
+    return;
+  }
   if (command === "delete") {
     const directory = project({ version: "0.0.0", runtimeVersion: "none", versionCode: 1 });
     for (const group of args) eas(directory, ["update:delete", group]);
     return;
   }
   if (command === "bundle") {
-    const [bundle, channel, runtimeVersion, version, code] = args;
+    const [bundle, channel, runtimeVersion, version, code, broken] = args;
     // Only a released APK may reach installed apps.
     assert.notEqual(channel, "fork");
     const update = { bundle, channel, runtimeVersion, version, versionCode: Number(code) };
+    if (broken === "none") update.signature = undefined;
+    // Signed, but for another build than the one it claims to be.
+    if (broken === "forged") {
+      const hash = createHash("sha256").update(readFileSync(bundle)).digest("base64url");
+      update.signature = signature({ ...update, versionCode: update.versionCode - 1 }, hash);
+    }
     console.log(await publish(update));
     return;
   }
@@ -117,6 +162,10 @@ async function main([command, ...args]) {
   const app = JSON.parse(embedded("t3-update.json"));
   assert.equal(app.projectId, projectId);
   assert.equal(app.channel, "fork");
+  const publicKey = createPublicKey(process.env.OTA_SIGNING_KEY)
+    .export({ type: "spki", format: "der" })
+    .toString("base64");
+  assert(readFileSync(appKey, "utf8").includes(`"${publicKey}"`), "The app trusts another key");
   assert.match(app.runtimeVersion, /^nitro-[0-9a-f]{64}$/);
   const versionCode = Number(/^\d+\.\d+\.\d+-nightly\.\d{8}\.([1-9]\d*)$/.exec(version)?.[1]);
   assert(Number.isSafeInteger(versionCode), `Unexpected version ${version}`);

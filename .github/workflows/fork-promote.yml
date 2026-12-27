@@ -134,5 +134,5 @@ jobs:
     uses: ./.github/workflows/fork-ota-publish.yml
     with:
       tag: ${{ inputs.tag }}
-    secrets:
-      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+    # An environment's secret reaches a called workflow only this way.
+    secrets: inherit

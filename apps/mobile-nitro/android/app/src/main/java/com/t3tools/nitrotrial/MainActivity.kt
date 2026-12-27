@@ -32,9 +32,20 @@ class MainActivity : NitroActivity() {
     }
     WindowCompat.setDecorFitsSystemWindows(window, false)
     AndroidNavigationChrome.applyWindowChrome(this)
+    ForkLegacyImport.showNotice(this)
     if (savedInstanceState == null && !launchedFromHistory) {
       forwardIntent(intent)
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    ForkUpdates.onResume(applicationContext)
+  }
+
+  override fun onPause() {
+    ForkUpdates.onPause(applicationContext)
+    super.onPause()
   }
 
   override fun updatedBundle(): File? = ForkUpdates.bundleToStart(applicationContext)

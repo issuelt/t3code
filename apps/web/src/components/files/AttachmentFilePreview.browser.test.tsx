@@ -79,7 +79,6 @@ import {
 } from "~/hooks/useSettings";
 import { AttachmentFilePreview } from "./AttachmentFilePreview";
 import LargeTextViewer from "./LargeTextViewer";
-import { MermaidFilePreview } from "./MermaidFilePreview";
 import JSZip from "jszip";
 import BinaryViewer from "./BinaryViewer";
 import demoDmgUrl from "../../../test/fixtures/disk-images/demo.dmg?url";
@@ -736,28 +735,6 @@ for (const event of queued) self.dispatchEvent(new MessageEvent("message", { dat
     }
   });
 });
-describe("standalone Mermaid previews", () => {
-  it.each([
-    'A@{ "img": "//attacker.invalid/pixel.png" }',
-    'A["<img src=//attacker.invalid/pixel.png>"]',
-  ])("rejects resource syntax before Mermaid lays out %s", async (node) => {
-    using imageSource = vi
-      .spyOn(HTMLImageElement.prototype, "src", "set")
-      .mockImplementation(() => {});
-    await using screen = await render(<MermaidFilePreview text={`flowchart LR\n${node}`} />);
-    // The first case loads the Mermaid viewer chunk, which can take over a second on a slow runner.
-    await vi.waitFor(
-      () =>
-        expect(screen.container.querySelector('[role="alert"]')?.textContent).toContain(
-          "Show Mermaid source",
-        ),
-      { timeout: 10_000 },
-    );
-    expect(imageSource).not.toHaveBeenCalled();
-    expect(screen.container.querySelector("svg")).toBeNull();
-  });
-});
-
 describe("document output sanitization", () => {
   it("preserves table content and raster data while removing scripts and network resources", () => {
     const wrapped = "data:image/png;base64,iVBORw0K\nGgo=\n";
@@ -1158,7 +1135,7 @@ it.each(["archive"] as const)("reauthorizes and retries a failed %s attachment",
   }
 });
 
-it("toggles a Mermaid attachment between diagram and source through the lazy preview", async () => {
+it("opens a Mermaid attachment as text", async () => {
   const text = "flowchart LR\nA --> B";
   const file = new Blob([text], { type: "text/vnd.mermaid" });
   await using screen = await render(
@@ -1169,25 +1146,9 @@ it("toggles a Mermaid attachment between diagram and source through the lazy pre
       file={file}
     />,
   );
-  // The first laid-out diagram loads Mermaid's layout chunks, which can take over a second on a slow runner.
-  await vi.waitFor(
-    () => expect(screen.container.querySelector("[data-markdown-mermaid] svg path")).not.toBeNull(),
-    { timeout: 10_000 },
-  );
-  await screen.getByRole("button", { name: "Expand diagram" }).click();
-  await vi.waitFor(() => {
-    const image = document.querySelector<HTMLImageElement>('[role="dialog"] img');
-    expect(image?.alt).toBe("Mermaid diagram");
-    expect(image?.naturalWidth).toBeGreaterThan(0);
+  await vi.waitFor(() => expect(screen.container.querySelector("pre")?.textContent).toBe(text), {
+    timeout: 10_000,
   });
-  await page.getByRole("button", { name: "Close image preview" }).click();
-  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
-  await screen.getByRole("button", { name: "Show Mermaid source" }).click();
-  await vi.waitFor(() => expect(screen.container.querySelector("pre")?.textContent).toBe(text));
-  await screen.getByRole("button", { name: "Show rendered diagram" }).click();
-  await vi.waitFor(() =>
-    expect(screen.container.querySelector("[data-markdown-mermaid] svg path")).not.toBeNull(),
-  );
   expect(screen.container.querySelector('[role="alert"]')).toBeNull();
 });
 

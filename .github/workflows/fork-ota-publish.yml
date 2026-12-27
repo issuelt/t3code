@@ -9,9 +9,6 @@ on:
       tag:
         required: true
         type: string
-    secrets:
-      EXPO_TOKEN:
-        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -30,13 +27,17 @@ jobs:
     if: github.repository == 'issuelt/t3code' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # Holds the key every app checks updates with. GitHub gives it to runs from main only.
+    environment: nitro-ota
     env:
       TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
         with:
           persist-credentials: false
-          sparse-checkout: .github/fork
+          sparse-checkout: |
+            .github/fork
+            apps/mobile-nitro/Modules/T3Platform/android
 
       - name: Get the released app and EAS CLI
         id: get
@@ -67,6 +68,7 @@ jobs:
         continue-on-error: true
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          OTA_SIGNING_KEY: ${{ secrets.NITRO_OTA_SIGNING_KEY }}
           APP: ${{ steps.get.outputs.app }}
         run: |
           set -o pipefail

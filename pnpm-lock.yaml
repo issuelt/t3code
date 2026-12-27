@@ -288,9 +288,6 @@ catalogs:
     micromark-util-types:
       specifier: 2.0.2
       version: 2.0.2
-    pele:
-      specifier: ^1.8.0
-      version: 1.8.0
     pg:
       specifier: 8.23.1
       version: 8.23.1
@@ -881,9 +878,6 @@ importers:
       gt-react-native:
         specifier: 12.0.0
         version: 12.0.0(@types/react@19.3.0)(@voidzero-dev/vite-plus-core@8.4.0(@types/node@24.12.4)(@volar/typescript@2.4.28(typescript@6.0.3))(esbuild@0.28.2)(jiti@2.7.0)(terser@5.48.0)(tsrs@7.1.0-beta.tsrs7)(typescript@6.0.3)(yaml@2.9.0))(react-native@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(typescript@6.0.3)
-      pele:
-        specifier: 'catalog:'
-        version: 1.8.0
       react:
         specifier: 'catalog:'
         version: 19.3.0
@@ -1559,9 +1553,6 @@ importers:
       pdfjs-dist:
         specifier: 6.4.299
         version: 6.4.299
-      pele:
-        specifier: 'catalog:'
-        version: 1.8.0
       property-information:
         specifier: ^7.2.0
         version: 7.2.0
@@ -13988,10 +13979,6 @@ packages:
   pe-library@0.4.1:
     resolution: {integrity: sha512-eRWB5LBz7PpDu4PUlwT0PhnQfTQJlDDdPa35urV4Osrm0t0AqQFGn+UIkU3klZvwJ8KPO3VbBFsXquA6p6kqZw==}
     engines: {node: '>=12', npm: '>=6'}
-
-  pele@1.8.0:
-    resolution: {integrity: sha512-AYmHttE70cwNJVXdfPMCANGivFlmc3bGGpMG0GqH5S5vE3RgtEuLlkqbhRfe94Csv/ZEd1TUbv2dMUHpw4p1Bg==}
-    engines: {node: '>=20'}
 
   pend@1.2.0:
     resolution: {integrity: sha512-F3asv42UuXchdzt+xXqfW1OGlVBe+mxa2mqI0pg5yAHZPvFmY3Y6drSf/GQ1A86WgWEN9Kzh/WrgKa6iGcHXLg==}
@@ -27937,8 +27924,6 @@ snapshots:
       '@napi-rs/canvas': 1.0.13
 
   pe-library@0.4.1: {}
-
-  pele@1.8.0: {}
 
   pend@1.2.0: {}
 

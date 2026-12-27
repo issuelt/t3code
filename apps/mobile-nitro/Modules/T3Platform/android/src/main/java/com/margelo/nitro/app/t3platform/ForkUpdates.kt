@@ -3,14 +3,13 @@ package com.margelo.nitro.app.t3platform
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.pm.PackageInfoCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ProcessLifecycleOwner
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -25,16 +24,22 @@ import org.json.JSONObject
  * Newer JavaScript for the installed APK, from the fork's Expo project (Expo Updates protocol 1).
  *
  * The APK's `t3-update.json` names the channel and the runtime version, a hash of everything native
- * (scripts/ota-release.ts). A build without that file never asks. A downloaded bundle has to
- * confirm its first start; one that does not is dropped for good and the APK's own bundle runs.
+ * (scripts/ota-release.ts). A build without that file never asks. The app runs only bundles signed
+ * with the release key (ForkUpdateSignature). Each start has to settle: an update that fails its
+ * first start, or two later ones in a row, is dropped for good and the APK's own bundle runs.
  */
 object ForkUpdates {
   private const val TAG = "T3ForkUpdates"
-  private const val CONFIRM_TIMEOUT_MS = 30_000L
+  private const val SETTLE_TIMEOUT_MS = 30_000L
+  private const val MAX_FAILURES_ONCE_CONFIRMED = 2
+  /** An update that hangs must not come back for ever because the user leaves before the timeout. */
+  private const val MAX_LEFT_FIRST_STARTS = 3
+  private const val MAX_MANIFEST_BYTES = 1L * 1024 * 1024
+  private const val MAX_BUNDLE_BYTES = 64L * 1024 * 1024
 
   private const val INSTALL = "install"
   private const val READY = "ready"
-  private const val STARTING = "starting"
+  private const val START = "start"
   private const val CONFIRMED = "confirmed"
   private const val REJECTED = "rejected"
 
@@ -44,6 +49,7 @@ object ForkUpdates {
     OkHttpClient.Builder()
       .connectTimeout(15, TimeUnit.SECONDS)
       .readTimeout(30, TimeUnit.SECONDS)
+      .callTimeout(10, TimeUnit.MINUTES)
       .followSslRedirects(false)
       .build()
   }
@@ -59,16 +65,26 @@ object ForkUpdates {
 
   private class Update(val id: String, val version: String, val versionCode: Long, val size: Long)
 
+  /** An update's latest start. [inFront] is false once the user left it, which is no failure. */
+  private class Start(val id: String, val failures: Int, val left: Int, val inFront: Boolean)
+
   private class Offer(val manifest: JSONObject, val extensions: JSONObject)
 
   @Volatile private var installed: Installed? = null
   @Volatile private var running: Update? = null
+  /** The running update's start until it settles. Main thread, like everything about starts. */
+  private var settling: Start? = null
+  private var inFront = false
   private var watchdog: Runnable? = null
 
   fun runningVersion(): String? = running?.version
 
   /** The downloaded bundle to start, or null for the APK's own. */
   fun bundleToStart(context: Context): File? {
+    stopWatching()
+    // A screen rebuilt in this process starts again without anything having failed.
+    val interrupted = settling
+    settling = null
     running = null
     val app = installed(context) ?: return null
     val prefs = prefs(context)
@@ -79,23 +95,27 @@ object ForkUpdates {
       return null
     }
     val update = ready(prefs) ?: return null
-    if (prefs.getString(STARTING, null) == update.id) {
-      reject(context, update.id, "its last start never finished")
-      return null
-    }
+    val confirmed = isConfirmed(prefs, update.id)
+    val last = lastStart(prefs)?.takeIf { it.id == update.id }
+    val isNewProcess = interrupted?.id != update.id
+    val failures = (last?.failures ?: 0) + if (isNewProcess && last?.inFront == true) 1 else 0
+    val left = (last?.left ?: 0) + if (isNewProcess && last?.inFront == false) 1 else 0
     val bundle = bundle(context, update.id)
-    if (bundle.length() != update.size) {
-      reject(context, update.id, "its file is incomplete")
+    val refusal = when {
+      failures >= failureLimit(confirmed) -> "it ended early in its last $failures start(s)"
+      !confirmed && left >= MAX_LEFT_FIRST_STARTS -> "it was left $left times before it showed the app"
+      bundle.length() != update.size -> "its file is incomplete"
+      else -> null
+    }
+    if (refusal != null) {
+      reject(context, update.id, refusal)
       return null
     }
     directory(context).listFiles()?.forEach { if (it != bundle) it.delete() }
-    if (prefs.getString(CONFIRMED, null) != update.id) {
-      // On disk before the bundle runs, so a crash that takes the process down still counts.
-      prefs.edit().putString(STARTING, update.id).commit()
-      watchStart(context, update)
-    }
     running = update
-    Log.i(TAG, "starts update ${update.id} (${update.version})")
+    settling = Start(update.id, failures, left, inFront)
+    trackStart(context)
+    Log.i(TAG, "starts update ${update.id} (${update.version}), failures=$failures, left=$left")
     return bundle
   }
 
@@ -103,12 +123,24 @@ object ForkUpdates {
     running?.let { reject(context, it.id, "it threw while starting: ${error.message}") }
   }
 
+  fun onResume(context: Context) = setInFront(context, true)
+
+  /** Android may end the app from here on without the update being at fault. */
+  fun onPause(context: Context) = setInFront(context, false)
+
+  private fun setInFront(context: Context, value: Boolean) {
+    inFront = value
+    val start = settling ?: return
+    settling = Start(start.id, start.failures, start.left, value)
+    trackStart(context)
+  }
+
   fun confirmStart(context: Context) {
     val update = running ?: return
+    if (settling == null) return
     stopWatching()
-    val prefs = prefs(context)
-    if (prefs.getString(CONFIRMED, null) == update.id) return
-    prefs.edit().putString(CONFIRMED, update.id).remove(STARTING).commit()
+    settling = null
+    prefs(context).edit().putString(CONFIRMED, update.id).remove(START).commit()
     Log.i(TAG, "keeps update ${update.id} (${update.version})")
   }
 
@@ -123,9 +155,14 @@ object ForkUpdates {
   fun check(context: Context): String? {
     val app = installed(context) ?: return null
     val prefs = prefs(context)
-    val offer = fetchOffer(app)
-    if (offer == null) Log.i(TAG, "no update on ${app.channel} for runtime ${app.runtimeVersion}")
-    else take(context, app, prefs, offer)
+    val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    if (connectivity.isActiveNetworkMetered) {
+      Log.i(TAG, "waits for an unmetered network")
+    } else {
+      val offer = fetchOffer(app)
+      if (offer == null) Log.i(TAG, "no update on ${app.channel} for runtime ${app.runtimeVersion}")
+      else take(context, app, prefs, offer)
+    }
     return ready(prefs)?.takeIf { it.id != running?.id }?.version
   }
 
@@ -135,12 +172,26 @@ object ForkUpdates {
     val release = manifest.getJSONObject("extra").getJSONObject("expoClient")
     val version = release.getString("version")
     val versionCode = release.getJSONObject("android").getLong("versionCode")
+    val asset = manifest.getJSONObject("launchAsset")
+    val signed = ForkUpdateSignature.Signed(
+      bundleHash = asset.getString("hash"),
+      assetHashes = manifest.getJSONArray("assets").let { assets ->
+        List(assets.length()) { assets.getJSONObject(it).getString("hash") }
+      },
+      runtimeVersion = manifest.getString("runtimeVersion"),
+      channel = app.channel,
+      version = version,
+      versionCode = versionCode,
+    )
+    val signature = release.optJSONObject("extra")?.optString("signature").orEmpty()
     val newest = maxOf(app.versionCode, ready(prefs)?.versionCode ?: 0, running?.versionCode ?: 0)
     val refusal = when {
       !updateId.matches(id) -> "its id is malformed"
-      manifest.getString("runtimeVersion") != app.runtimeVersion -> "it is for another runtime version"
+      signature.isEmpty() -> "it has no signature"
+      !ForkUpdateSignature.isValid(context, signed, signature) -> "its signature is not valid"
+      signed.runtimeVersion != app.runtimeVersion -> "it is for another runtime version"
       // The renderer finds images and fonts only among the APK's own resources.
-      manifest.getJSONArray("assets").length() > 0 -> "it carries files this app cannot load"
+      signed.assetHashes.isNotEmpty() -> "it carries files this app cannot load"
       id in rejected(prefs) -> "it failed before"
       versionCode <= newest -> "it is not newer than $newest"
       else -> null
@@ -149,14 +200,13 @@ object ForkUpdates {
       Log.i(TAG, "leaves update $id ($version): $refusal")
       return
     }
-    val asset = manifest.getJSONObject("launchAsset")
     val headers = offer.extensions.optJSONObject("assetRequestHeaders")?.optJSONObject(asset.getString("key"))
     val bundle = bundle(context, id)
     val partial = File(bundle.path + ".part")
     val hash = download(asset.getString("url"), headers, partial)
-    if (hash != asset.getString("hash")) {
+    if (hash != signed.bundleHash) {
       partial.delete()
-      reject(context, id, "its download has hash $hash instead of ${asset.getString("hash")}")
+      reject(context, id, "its download has hash $hash instead of ${signed.bundleHash}")
       return
     }
     if (!partial.renameTo(bundle)) throw IOException("Could not store update $id")
@@ -181,8 +231,10 @@ object ForkUpdates {
     client.newCall(request).execute().use { response ->
       if (response.code == 204) return null
       if (!response.isSuccessful) throw IOException("The update server answered ${response.code}")
+      val body = response.body!!
+      if (body.source().request(MAX_MANIFEST_BYTES + 1)) throw IOException("The update's manifest is too large")
       val parts = HashMap<String, JSONObject>()
-      MultipartReader(response.body!!).use { reader ->
+      MultipartReader(body).use { reader ->
         while (true) {
           val part = reader.nextPart() ?: break
           val name = part.headers["content-disposition"]?.let { Regex("name=\"(\\w+)\"").find(it) }
@@ -207,9 +259,12 @@ object ForkUpdates {
       FileOutputStream(file).use { output ->
         val input = response.body!!.byteStream()
         val buffer = ByteArray(64 * 1024)
+        var size = 0L
         while (true) {
           val count = input.read(buffer)
           if (count < 0) break
+          size += count
+          if (size > MAX_BUNDLE_BYTES) throw IOException("The update is larger than $MAX_BUNDLE_BYTES bytes")
           digest.update(buffer, 0, count)
           output.write(buffer, 0, count)
         }
@@ -219,22 +274,47 @@ object ForkUpdates {
     return Base64.encodeToString(digest.digest(), Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
   }
 
-  /** Goes back to the APK's bundle when [update] shows no working app: a hang throws nothing. */
-  private fun watchStart(context: Context, update: Update) {
+  /** Records [settling] on disk before anything can crash, and times it while it is in front. */
+  private fun trackStart(context: Context) {
     stopWatching()
-    val check = object : Runnable {
-      override fun run() {
-        // JavaScript pauses in the background, so only time in front counts.
-        if (!ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-          mainHandler.postDelayed(this, CONFIRM_TIMEOUT_MS)
-          return
-        }
-        reject(context, update.id, "it did not show the app within ${CONFIRM_TIMEOUT_MS / 1000} s")
-        restart(context)
-      }
-    }
+    val start = settling ?: return
+    val prefs = prefs(context)
+    val edit = prefs.edit().putString(START, encode(start))
+    // An update in daily use has survived a start, so its launches need not wait for the disk.
+    if (isConfirmed(prefs, start.id)) edit.apply() else edit.commit()
+    if (!start.inFront) return
+    val check = Runnable { onStartTimeout(context, start) }
     watchdog = check
-    mainHandler.postDelayed(check, CONFIRM_TIMEOUT_MS)
+    mainHandler.postDelayed(check, SETTLE_TIMEOUT_MS)
+  }
+
+  /** A hang throws nothing and ends nothing, so only time tells. */
+  private fun onStartTimeout(context: Context, start: Start) {
+    val failures = start.failures + 1
+    if (failures >= failureLimit(isConfirmed(prefs(context), start.id))) {
+      reject(context, start.id, "it did not show the app within ${SETTLE_TIMEOUT_MS / 1000} s")
+    } else {
+      val counted = Start(start.id, failures, start.left, inFront = false)
+      prefs(context).edit().putString(START, encode(counted)).commit()
+    }
+    restart(context)
+  }
+
+  private fun failureLimit(confirmed: Boolean) = if (confirmed) MAX_FAILURES_ONCE_CONFIRMED else 1
+
+  private fun isConfirmed(prefs: SharedPreferences, id: String) = prefs.getString(CONFIRMED, null) == id
+
+  private fun encode(start: Start) =
+    JSONObject()
+      .put("id", start.id)
+      .put("failures", start.failures)
+      .put("left", start.left)
+      .put("inFront", start.inFront)
+      .toString()
+
+  private fun lastStart(prefs: SharedPreferences): Start? {
+    val start = JSONObject(prefs.getString(START, null) ?: return null)
+    return Start(start.getString("id"), start.getInt("failures"), start.getInt("left"), start.getBoolean("inFront"))
   }
 
   private fun stopWatching() {
@@ -247,11 +327,12 @@ object ForkUpdates {
     val prefs = prefs(context)
     val edit = prefs.edit().putStringSet(REJECTED, rejected(prefs) + id)
     if (ready(prefs)?.id == id) edit.remove(READY)
-    if (prefs.getString(STARTING, null) == id) edit.remove(STARTING)
+    if (lastStart(prefs)?.id == id) edit.remove(START)
     edit.commit()
     bundle(context, id).delete()
     if (running?.id == id) {
       stopWatching()
+      settling = null
       running = null
     }
   }

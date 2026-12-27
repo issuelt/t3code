@@ -1,10 +1,9 @@
 name: Fork Nitro Android
 
-# Builds upstream's Nitro UI phone app (apps/mobile-nitro, com.t3tools.nitrotrial) on a
-# GitHub-hosted runner, signs it with the fork release key, and tests it on an emulator
+# Builds the fork's Android app: upstream's Nitro UI (apps/mobile-nitro) under the package id of
+# the React Native app it replaces (com.t3tools.t3code.preview), so it installs over that app.
+# Runs on a GitHub-hosted runner, signs with the fork release key, and tests on an emulator
 # against a T3 server from the same commit. The nightly package calls it for every release.
-# A second APK under the fork app's package id (com.t3tools.t3code.preview) tests updating
-# the React Native app to Nitro in place; it stays a CI artifact until Nitro replaces that app.
 # Upstream's mobile-nitro-cd.yml needs Blacksmith runners and their sticky disk, so this
 # repeats its build steps with actions/cache instead.
 on:
@@ -12,12 +11,13 @@ on:
     paths:
       - .github/workflows/fork-nitro-android.yml
       - .github/fork-nitro/**
+      - apps/mobile-nitro/android/**
       # fork-nitro-ota-proof.yml tests the APK of this run.
       - .github/workflows/fork-nitro-ota-proof.yml
       - .github/fork/publish-ota.cjs
       - apps/mobile-nitro/scripts/ota-release.ts
       - apps/mobile-nitro/src/features/appStore/**
-      - apps/mobile-nitro/Modules/T3Platform/android/**/*ForkUpdates.kt
+      - apps/mobile-nitro/Modules/T3Platform/android/**/*ForkUpdate*
       - patches/nitro-ui-runtime@*.patch
   workflow_call:
     inputs:
@@ -65,9 +65,10 @@ jobs:
           set -euo pipefail
           if [ -n "$REVISION" ]; then
             [[ "$REVISION" == "$GITHUB_SHA" ]]
-            # The release counter (last number of the version) only grows, so updates install over older ones.
+            # The release counter (last number of the version) only grows, so updates install over
+            # older ones. The React Native app always had version code 1.
             code="${VERSION##*.}"
-            [[ "$code" =~ ^[1-9][0-9]*$ ]]
+            [[ "$code" =~ ^[1-9][0-9]*$ && "$code" -gt 1 ]]
           else
             VERSION="0.0.0-pr.${{ github.event.pull_request.number }}.$GITHUB_RUN_NUMBER"
             code="$GITHUB_RUN_NUMBER"
@@ -130,9 +131,10 @@ jobs:
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
-          # Android saves the full store. A second filtered copy can evict the native caches.
-          save-pnpm-store: "false"
-          install-args: --filter=@t3tools/mobile-nitro...
+          # A release installs everything and saves the store that the other fork builds restore.
+          # A second, filtered copy from pull requests can evict the native caches.
+          save-pnpm-store: ${{ inputs.revision != '' }}
+          install-args: ${{ inputs.revision == '' && '--filter=@t3tools/mobile-nitro...' || '' }}
 
       - name: Cache T3Markdown vendor
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -170,25 +172,17 @@ jobs:
           ccache --zero-stats
           ./gradlew :app:assembleRelease --no-daemon --build-cache \
             -PnitroVersionCode="$VERSION_CODE" -PnitroVersionName="$VERSION_NAME" \
-            -PnitroUIAbis=arm64-v8a,x86_64 \
-            -Dorg.gradle.workers.max=3 \
-            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8"
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/nitro.apk"
-          # Only the app module reads the package id, so the rest of the build stays up to date.
-          ./gradlew :app:assembleRelease --no-daemon --build-cache \
-            -PnitroVersionCode="$VERSION_CODE" -PnitroVersionName="$VERSION_NAME" \
             -PnitroUIAbis=arm64-v8a,x86_64 -PnitroApplicationId=com.t3tools.t3code.preview \
             -Dorg.gradle.workers.max=3 \
             "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8"
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/nitro-upgrade.apk"
-          ls -la "$RUNNER_TEMP"/nitro*.apk
+          ls -la app/build/outputs/apk/release/app-release.apk
           ccache --show-stats
           ccache --print-stats | awk '$1 == "cache_miss" { print "misses=" $2 }' >> "$GITHUB_OUTPUT"
 
       - name: Require the over-the-air runtime to match the build
         run: |
-          set -euo pipefail
-          for apk in "$RUNNER_TEMP"/nitro*.apk; do node apps/mobile-nitro/scripts/ota-release.ts check "$apk"; done
+          node apps/mobile-nitro/scripts/ota-release.ts check \
+            apps/mobile-nitro/android/app/build/outputs/apk/release/app-release.apk
 
       - name: Recheck tested main before signing
         if: inputs.revision != ''
@@ -209,58 +203,96 @@ jobs:
           trap 'rm -f "$RUNNER_TEMP/release.p12"' EXIT
           (umask 077 && printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.p12")
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
-          mkdir -p release-nitro nitro-upgrade
-          for pair in "nitro.apk:release-nitro/T3-Code-Nitro-$VERSION-android.apk" \
-            "nitro-upgrade.apk:nitro-upgrade/T3-Code-Nitro-upgrade-$VERSION-android.apk"; do
-            "$apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-pass env:KEYSTORE_PASSWORD \
-              --ks-key-alias t3code-fork --v4-signing-enabled false --out "${pair#*:}" \
-              "$RUNNER_TEMP/${pair%%:*}"
-          done
+          mkdir -p release-android
+          "$apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias t3code-fork --v4-signing-enabled false \
+            --out "release-android/T3-Code-$VERSION-android.apk" \
+            apps/mobile-nitro/android/app/build/outputs/apk/release/app-release.apk
 
       - name: Verify the APK
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
         run: |
           set -euo pipefail
-          apk="release-nitro/T3-Code-Nitro-$VERSION-android.apk"
+          apk="release-android/T3-Code-$VERSION-android.apk"
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
           aapt2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -n 1)"
           "$apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt"
           grep -q "SHA-256 digest: 1efbb2ba4b48bd062959684e8bf4b955576e16b907f8853e0490d289a5cf0d22" "$RUNNER_TEMP/certs.txt"
           "$aapt2" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code):" | tee "$RUNNER_TEMP/badging.txt"
-          grep -q "name='com.t3tools.nitrotrial'" "$RUNNER_TEMP/badging.txt"
-          grep -q "versionName='$VERSION'" "$RUNNER_TEMP/badging.txt"
-          grep -q "'arm64-v8a'" "$RUNNER_TEMP/badging.txt"
-          grep -q "'x86_64'" "$RUNNER_TEMP/badging.txt"
-          (cd release-nitro && sha256sum "$(basename "$apk")" > "$(basename "$apk").sha256")
-          upgrade="nitro-upgrade/T3-Code-Nitro-upgrade-$VERSION-android.apk"
-          "$apksigner" verify --print-certs "$upgrade" > "$RUNNER_TEMP/upgrade-certs.txt"
-          grep -q "SHA-256 digest: 1efbb2ba4b48bd062959684e8bf4b955576e16b907f8853e0490d289a5cf0d22" "$RUNNER_TEMP/upgrade-certs.txt"
-          "$aapt2" dump badging "$upgrade" | grep -E "^package:" | tee "$RUNNER_TEMP/upgrade-badging.txt"
-          grep -q "name='com.t3tools.t3code.preview'" "$RUNNER_TEMP/upgrade-badging.txt"
+          grep -q "name='com.t3tools.t3code.preview' versionCode='$VERSION_CODE' versionName='$VERSION'" "$RUNNER_TEMP/badging.txt"
+          python3 -I .github/fork/check-apk.py "$apk"
+          # Only the proof's own APK below may take updates signed with a test key.
+          "$aapt2" dump resources "$apk" > "$RUNNER_TEMP/resources.txt"
+          grep -q "string/app_name" "$RUNNER_TEMP/resources.txt"
+          ! grep -q "t3_ota_test_key" "$RUNNER_TEMP/resources.txt" || exit 1
           {
-            echo "### Nitro APK"
+            echo "### Android APK"
             echo '```'
             cat "$RUNNER_TEMP/badging.txt"
-            cat "release-nitro/$(basename "$apk").sha256"
+            sha256sum "$apk"
             echo "size $(stat -c %s "$apk") bytes"
-            echo "upgrade test APK: $(cat "$RUNNER_TEMP/upgrade-badging.txt")"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nitro-android-apk
-          path: release-nitro/
+          name: android-apk
+          path: release-android/
           if-no-files-found: error
           retention-days: 14
 
+      # fork-nitro-ota-proof.yml signs its updates with a key that only this pull request's proof APK
+      # trusts, on the test channel. The first command shows that a release build refuses such a key.
+      - name: Build the app for the over-the-air proof
+        if: github.event_name == 'pull_request'
+        working-directory: apps/mobile-nitro/android
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/ota-proof"
+          openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$GITHUB_WORKSPACE/ota-proof/test-key.pem"
+          key="$(openssl pkey -in "$GITHUB_WORKSPACE/ota-proof/test-key.pem" -pubout -outform DER | base64 -w 0)"
+          update=app/src/main/assets/t3-update.json
+          cp "$update" "$RUNNER_TEMP/t3-update.json"
+          sed -i 's/"channel":"nitro-ota-test"/"channel":"fork"/' "$update"
+          if ./gradlew :app:help --no-daemon -PnitroOtaTestKey="$key" > "$RUNNER_TEMP/refused.txt" 2>&1; then
+            echo "::error::A release build took the test key"
+            exit 1
+          fi
+          grep "nitroOtaTestKey is only for the channel nitro-ota-test" "$RUNNER_TEMP/refused.txt"
+          cp "$RUNNER_TEMP/t3-update.json" "$update"
+          ./gradlew :app:assembleRelease --no-daemon --build-cache \
+            -PnitroVersionCode="$VERSION_CODE" -PnitroVersionName="$VERSION_NAME" \
+            -PnitroUIAbis=arm64-v8a,x86_64 -PnitroApplicationId=com.t3tools.t3code.preview \
+            -PnitroOtaTestKey="$key" -Dorg.gradle.workers.max=3 \
+            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8"
+          node ../scripts/ota-release.ts check app/build/outputs/apk/release/app-release.apk
+
+      - name: Sign the app for the over-the-air proof
+        if: github.event_name == 'pull_request'
+        env:
+          KEYSTORE: ${{ secrets.FORK_ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.FORK_ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/release.p12"' EXIT
+          (umask 077 && printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.p12")
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          "$apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias t3code-fork --v4-signing-enabled false --out ota-proof/proof.apk \
+            apps/mobile-nitro/android/app/build/outputs/apk/release/app-release.apk
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request'
         with:
-          name: nitro-android-upgrade-apk
-          path: nitro-upgrade/
+          name: nitro-ota-proof
+          path: ota-proof/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
       - name: Save new C++ compiler output
         if: steps.ccache.outputs.cache-hit != 'true' && steps.apk.outputs.misses > 0
@@ -295,16 +327,15 @@ jobs:
           save-pnpm-store: "false"
           install-args: --filter=t3... --filter=@t3tools/scripts...
 
-      # Step 7 installs the normal fork app beside Nitro: the newest fork release's APK.
-      # Steps 8 to 11 pair it, leave a draft, and update it in place to Nitro.
-      - name: Download the normal fork APK
+      # The last release with the React Native app, which the upgrade steps update to Nitro in place.
+      - name: Download the last React Native APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName')"
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'T3-Code-[0-9]*-android.apk' --dir fork-apk
-          ls -la fork-apk
+          apk=T3-Code-0.1.19-nightly.20261226.241-android.apk
+          gh release download v0.1.19-nightly.20261226.241 --repo "$GITHUB_REPOSITORY" --pattern "$apk" --dir old-apk
+          echo "46f534d6cf8d1443328b630b2ad85add9ad89863def73525dbfea1e624c2a42c  old-apk/$apk" | sha256sum --check --strict
 
       - name: Enable KVM
         run: |
@@ -313,7 +344,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run the twenty checks
+      - name: Run the emulator checks
         id: emulator
         background: true
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
@@ -330,7 +361,7 @@ jobs:
             timeout 125m sh -c 'until test -e "$RUNNER_TEMP/nitro-ready"; do sleep 1; done'
             test -s "$RUNNER_TEMP/nitro-pairing"
             mkdir -p nitro-results && adb logcat -c || true
-            python3 -I .github/fork-nitro/emulator_test.py "$(ls nitro-apk/*.apk)" "$(ls fork-apk/*.apk | head -n 1)" nitro-results "$(cat "$RUNNER_TEMP/nitro-pairing")" "$(ls nitro-upgrade-apk/*.apk)" "$RUNNER_TEMP/t3-nitro" || touch nitro-results/failed
+            python3 -I .github/fork-nitro/emulator_test.py "$(ls nitro-apk/*.apk)" "$(ls old-apk/*.apk)" nitro-results "$(cat "$RUNNER_TEMP/nitro-pairing")" "$RUNNER_TEMP/t3-nitro" || touch nitro-results/failed
             adb logcat -d > nitro-results/logcat.txt || true
 
       # The build uploads only after signing and verification. Its cache saves can
@@ -343,7 +374,7 @@ jobs:
           script: |
             const run = { ...context.repo, run_id: context.runId, per_page: 100 };
             const actions = github.rest.actions;
-            const name = context.eventName === 'pull_request' ? 'Build and sign' : 'nitro / Build and sign';
+            const name = context.eventName === 'pull_request' ? 'Build and sign' : 'android / Build and sign';
             for (;;) {
               const { data: { jobs } } = await actions.listJobsForWorkflowRunAttempt({
                 ...run, attempt_number: 1,
@@ -353,9 +384,8 @@ jobs:
                 throw new Error(`Nitro build ended with ${build.conclusion}`);
               }
               if (build?.steps?.some(s => s.name === 'Verify the APK' && s.conclusion === 'success')) {
-                const ready = async name => (await actions.listWorkflowRunArtifacts({ ...run, name }))
-                  .data.artifacts.some(artifact => !artifact.expired);
-                if (await ready('nitro-android-apk') && await ready('nitro-android-upgrade-apk')) return;
+                const { data } = await actions.listWorkflowRunArtifacts({ ...run, name: 'android-apk' });
+                if (data.artifacts.some(artifact => !artifact.expired)) return;
               }
               if (build?.conclusion) throw new Error('Nitro build finished without its APK');
               await new Promise(resolve => setTimeout(resolve, 10_000));
@@ -363,15 +393,9 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: nitro-android-apk
+          name: android-apk
           path: nitro-apk
           # Use the same API as the wait step. The runner's artifact list can lag behind.
-          github-token: ${{ github.token }}
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nitro-android-upgrade-apk
-          path: nitro-upgrade-apk
           github-token: ${{ github.token }}
 
       # Pairing links expire, so create one only after the APK arrives.
@@ -386,7 +410,7 @@ jobs:
         if: always()
         run: touch "$RUNNER_TEMP/nitro-ready"
 
-      - name: Wait for the twenty checks
+      - name: Wait for the emulator checks
         wait: emulator
 
       - name: Stop the T3 server

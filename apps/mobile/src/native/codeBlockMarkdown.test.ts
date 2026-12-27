@@ -13,7 +13,7 @@ describe("fencedCodeMarkdown", () => {
 
 describe("codeFenceRenderer", () => {
   it.each([
-    ["mermaid", true, { kind: "mermaid" }],
+    ["mermaid", true, { kind: "highlight", language: "mermaid" }],
     ["math", true, { kind: "math" }],
     ["math", false, { kind: "native" }],
     ["kotlin", true, { kind: "highlight", language: "kotlin" }],

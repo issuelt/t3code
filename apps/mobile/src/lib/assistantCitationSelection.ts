@@ -18,8 +18,7 @@ function renderedText(node: MarkdownNode, restoreMath: (value: string) => string
     node.type === "definition" ||
     node.type === "image" ||
     node.type === "imageReference" ||
-    node.type === "html" ||
-    (node.type === "code" && node.lang === "mermaid")
+    node.type === "html"
   )
     return "";
   if ("value" in node) return restoreMath(node.value);

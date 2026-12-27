@@ -24,11 +24,6 @@ def valid_map_length(length, total):
     return type(length) is int and 0 < length < 2**32 and length < total - 4
 
 
-def nitro(version):
-    apk = f'T3-Code-Nitro-{version}-android.apk'
-    return {apk, apk + '.sha256'}
-
-
 def inventory(version):
     number = r'(?:0|[1-9][0-9]*)'
     match = re.fullmatch(rf'{number}\.{number}\.{number}-nightly\.([0-9]{{8}})\.[1-9][0-9]*', version)
@@ -41,7 +36,7 @@ def inventory(version):
         'nightly-linux.yml': ['T3-Code-Nightly-x86_64.AppImage', prefix + 'amd64.deb'],
         'nightly.yml': [prefix + 'x64.exe'],
     }
-    names = cli | set(feeds) | {'SHA256SUMS', prefix + 'android.apk'} | nitro(version)
+    names = cli | set(feeds) | {'SHA256SUMS', prefix + 'android.apk'}
     for targets in feeds.values():
         names.update(targets)
         names.update(name + '.blockmap' for name in targets if name.endswith(('.zip', '.dmg', '.exe')))
@@ -101,7 +96,7 @@ def groups_for(version):
         'desktop-linux-x64': ('nightly-linux.yml', 'linux-x64.tar.gz'),
         'desktop-win-x64': ('nightly.yml', 'win32-x64.zip'),
     }
-    expected = {'android-apk': {prefix + 'android.apk'}, 'nitro-android-apk': nitro(version)}
+    expected = {'android-apk': {prefix + 'android.apk'}}
     for group, (feed, archive) in groups.items():
         targets = feeds[feed]
         expected[group] = {feed, f't3-{version}-{archive}', *targets}
