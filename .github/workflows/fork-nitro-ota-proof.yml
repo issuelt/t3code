@@ -163,7 +163,6 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Start the T3 server with fixture data
-        id: server
         run: |
           set -euo pipefail
           url="$(bash .github/fork-nitro/server.sh start "$RUNNER_TEMP/t3-ota" "$SERVER_PORT" | tail -n 1)"
@@ -191,33 +190,33 @@ jobs:
             touch "$RUNNER_TEMP/ota/done"
             adb logcat -d > ota-results/logcat.txt || true
 
+      # A failed upload fails its own scenario in the driver, and the others still run.
       - name: Publish a good update
-        if: &driving ${{ !cancelled() && steps.server.outcome == 'success' }}
+        continue-on-error: true
         env: *publish
         run: bash .github/fork-nitro/ota_publish.sh good good "$RUNTIME" 2
 
       - name: Publish an update without a signature
-        if: *driving
+        continue-on-error: true
         env: *publish
         run: bash .github/fork-nitro/ota_publish.sh unsigned good "$RUNTIME" 3 none
 
       - name: Publish an update with a signature for another build
-        if: *driving
+        continue-on-error: true
         env: *publish
         run: bash .github/fork-nitro/ota_publish.sh forged good "$RUNTIME" 4 forged
 
       - name: Publish an update that throws
-        if: *driving
+        continue-on-error: true
         env: *publish
         run: bash .github/fork-nitro/ota_publish.sh throws throws "$RUNTIME" 5
 
       - name: Publish an update that shows nothing
-        if: *driving
+        continue-on-error: true
         env: *publish
         run: bash .github/fork-nitro/ota_publish.sh hangs hangs "$RUNTIME" 6
 
       - name: Wait for the app
-        if: *driving
         wait: emulator
 
       - name: Delete the test updates
