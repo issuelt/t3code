@@ -33,7 +33,10 @@ import {
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  type RuntimeMode,
+} from "@t3tools/contracts/providerPolicy";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { draftModelPickMatchesThread, modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Option from "effect/Option";
@@ -468,6 +471,25 @@ export function sendMessage(
       );
     }
     return result;
+  });
+}
+
+/**
+ * apps/mobile's onSendCommand: sends a standalone command such as `/goal clear` with the thread's
+ * own model and permissions, and leaves the composer's draft and picks alone.
+ */
+export function sendThreadCommand(ref: ThreadRef, text: string) {
+  const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+  if (thread === null) return Promise.resolve(null);
+  return runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
+    environmentId: ref.environmentId,
+    input: {
+      threadId: ref.threadId,
+      message: { messageId: MessageId.make(randomUUID()), role: "user", text, attachments: [] },
+      runtimeMode: thread.runtimeMode,
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      dispatchMode: "auto",
+    },
   });
 }
 

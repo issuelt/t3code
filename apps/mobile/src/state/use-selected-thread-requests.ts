@@ -2,11 +2,7 @@ import * as Dialog from "../components/ui/Dialog";
 import { useMessages, msg } from "gt-react-native";
 
 import { useEnvironmentServerConfig } from "./entities";
-import {
-  questionAttachmentDraftKey,
-  questionAttachmentDraftPrefix,
-  questionAttachmentPreparationAtom,
-} from "./question-attachments";
+import { questionAttachmentPreparationAtom } from "./question-attachments";
 import {
   appendUnsentQuestionAttachments,
   moveQuestionAttachmentsToThread,
@@ -39,6 +35,8 @@ import {
   onThreadRequestsResolved,
   pruneResolvedUserInputDrafts,
   questionAnswerModel,
+  questionAttachmentDraftKey,
+  questionAttachmentDraftPrefix,
   resolvedQuestionDraftKeys,
   seedUserInputDraftAnswers,
   unsentCustomAnswers,
