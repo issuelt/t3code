@@ -630,9 +630,10 @@ def upgrade_checks():
     time.sleep(5)
     record(12, "12-upgraded-settings", not wrong, f"settings checked={len(NEW_SETTINGS)}; wrong={wrong}")
 
-    # 13. The unsent new chat waits in Nitro's list.
-    to_thread_list()
-    unsent = wait_for(re.escape(NEW_CHAT), 20, package=FORK)
+    # 13. The unsent new chat waits in Nitro's list, also after a restart.
+    adb("shell", "am", "force-stop", FORK)
+    launch()
+    unsent = wait_for(re.escape(NEW_CHAT), 60, package=FORK)
     # Not a check: whether Android lets the old app back over Nitro without a reinstall.
     back = subprocess.run(["adb", "install", "-r", fork_apk], capture_output=True, text=True, timeout=300)
     record(13, "13-upgraded-new-chat", unsent is not None,

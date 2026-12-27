@@ -190,9 +190,13 @@ internal object ForkLegacyImport {
   // newer, and the plain key is from before the database.
   private fun readSettings(context: Context, old: SharedPreferences): JSONObject? {
     val stored = readSettingsDatabase(context)
-    val fallback = readOld(old, OLD_SETTINGS_FALLBACK_KEY)?.takeIf { it.isNotBlank() }?.let {
-      val saved = JSONObject(it)
-      SavedSettings(saved.getString("payload"), saved.getLong("updatedAt"))
+    val fallback = readOld(old, OLD_SETTINGS_FALLBACK_KEY)?.let {
+      try {
+        val saved = JSONObject(it)
+        SavedSettings(saved.getString("payload"), saved.getLong("updatedAt"))
+      } catch (_: JSONException) {
+        null
+      }
     }
     val newest = if (fallback != null && fallback.updatedAt > (stored?.updatedAt ?: 0)) fallback else stored
     val payload = newest?.payload ?: readOld(old, OLD_SETTINGS_KEY) ?: return null
@@ -217,8 +221,9 @@ internal object ForkLegacyImport {
     if (!settings.has("projectGroupingMode") && !settings.optBoolean("projectGroupingEnabled", true)) {
       settings.put("projectGroupingMode", "separate")
     }
-    // The old app keeps the last model and its options beside the drafts.
-    readOldDrafts(context)?.let { drafts ->
+    // The old app keeps the last model and its options beside the drafts. A damaged drafts file
+    // must not cost the settings.
+    runCatching { readOldDrafts(context) }.getOrNull()?.let { drafts ->
       drafts.optJSONObject("stickyModelSelection")?.let { settings.put("lastModelSelection", it) }
       drafts.optJSONObject("modelOptionMemory")?.let { settings.put("modelOptionMemory", it) }
     }
