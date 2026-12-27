@@ -21,6 +21,7 @@
     "./pull-request-file-filters": "./src/pullRequestFileFilters.ts",
     "./usage-widget-preferences": "./src/usageWidgetPreferences.ts",
     "./usage-widget-snapshot": "./src/usageWidgetSnapshot.ts",
+    "./read-aloud-follow": "./src/readAloudFollow.ts",
     "./welcome-motion": "./src/welcomeMotion.ts",
     "./navigation-entries": "./src/navigationEntries.ts",
     "./search-query-history": "./src/searchQueryHistory.ts",

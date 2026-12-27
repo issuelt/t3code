@@ -172,6 +172,7 @@ import pierre_triangle_bang_fill from "./pierre-android/triangle_bang_fill.svg";
 import pierre_type from "./pierre-android/type.svg";
 import pierre_type_word from "./pierre-android/type_word.svg";
 import pierre_unlock from "./pierre-android/unlock.svg";
+import pierre_volume from "./pierre-android/volume.svg";
 import pierre_waveform from "./pierre-android/waveform.svg";
 import pierre_webhook from "./pierre-android/webhook.svg";
 import pierre_wifi from "./pierre-android/wifi.svg";
@@ -376,6 +377,7 @@ export const pierreSymbolIcons: Record<string, ImageLoader> = {
   "slider.horizontal.3": pierre_sliders,
   "smallcircle.filled.circle": pierre_issue,
   sparkles: pierre_sparkles,
+  "speaker.wave.2": pierre_volume,
   square: pierre_squircle,
   "square.3.layers.3d": pierre_layers,
   "square.and.arrow.up": pierre_share,

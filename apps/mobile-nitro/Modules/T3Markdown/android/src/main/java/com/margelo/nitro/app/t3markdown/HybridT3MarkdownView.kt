@@ -179,6 +179,39 @@ private constructor(
     }
   }
 
+  override fun setReadingHighlight(
+    blockStart: Double,
+    blockEnd: Double,
+    wordStart: Double,
+    wordEnd: Double,
+    blockColor: String,
+    wordColor: String,
+  ) {
+    container.setReading(
+      if (blockStart < 0) {
+        null
+      } else {
+        Reading(
+          blockStart.toInt(),
+          blockEnd.toInt(),
+          wordStart.toInt(),
+          wordEnd.toInt(),
+          parseCssColor(blockColor) ?: 0,
+          parseCssColor(wordColor) ?: 0,
+        )
+      },
+    )
+  }
+
+  override fun setOnTextPress(listener: Callback<(offset: Double) -> Unit>?) {
+    container.setOnShownTextPress(listener?.let { callback -> { offset -> callback.callAndForget(offset.toDouble()) } })
+  }
+
+  override fun setOnReadFrom(label: String, listener: Callback<(start: Double) -> Unit>?) {
+    container.callbacks.readFromLabel = label
+    container.callbacks.onReadFrom = listener?.let { callback -> { start -> callback.callAndForget(start.toDouble()) } }
+  }
+
   override fun setOnImagePress(listener: Callback<(url: String) -> Unit>?) {
     onImagePressListener = listener
   }
@@ -2538,6 +2571,14 @@ internal class MarkdownTextView(context: Context) : ViewGroup(context) {
   private var activeTask: TaskCheckboxSpan? = null
   private var pressingText = false
 
+  /** What of this run is read aloud, tinted under its text. */
+  var reading: RunReading? = null
+    set(value) {
+      if (field == value) return
+      field = value
+      invalidate()
+    }
+
   /** A selection drawn over this run draws its text instead. */
   var covered = false
     set(value) {
@@ -2578,6 +2619,7 @@ internal class MarkdownTextView(context: Context) : ViewGroup(context) {
     segment = null
     boundStyle = null
     renderedLayout = null
+    reading = null
     removeAllViewsInLayout()
   }
 
@@ -2626,7 +2668,10 @@ internal class MarkdownTextView(context: Context) : ViewGroup(context) {
   }
 
   override fun onDraw(canvas: Canvas) {
-    if (!covered) renderedLayout?.draw(canvas)
+    val layout = renderedLayout
+    if (covered || layout == null) return
+    reading?.draw(canvas, layout, width.toFloat())
+    layout.draw(canvas)
   }
 
   override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
@@ -2687,6 +2732,7 @@ internal class MarkdownTextView(context: Context) : ViewGroup(context) {
         val link = activeLinkUrl
         val img = activeImageUrl
         val task = activeTask
+        val textPress = if (pressingText) callbacks?.onTextPress else null
         clearTarget()
         if (task != null) {
           callbacks?.onTaskClick?.invoke(task.index, task.checked, task.source)
@@ -2698,6 +2744,12 @@ internal class MarkdownTextView(context: Context) : ViewGroup(context) {
         }
         if (link != null) {
           callbacks?.onLinkClick?.invoke(link)
+          return true
+        }
+        val layout = renderedLayout
+        if (textPress != null && layout != null) {
+          val line = layout.getLineForVertical(event.y.toInt())
+          textPress(this, layout.getOffsetForHorizontal(line, event.x))
           return true
         }
         return false

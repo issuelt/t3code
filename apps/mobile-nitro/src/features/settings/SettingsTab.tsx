@@ -77,6 +77,11 @@ import { ThreadRowsScreen } from "./ThreadRowsScreen.tsx";
 import { TOOLS_TITLE, ToolsScreen } from "./ToolsScreen.tsx";
 import { ToolsServerScreen } from "./ToolsServerScreen.tsx";
 import {
+  ReadAloudChoiceScreen,
+  ReadAloudProviderScreen,
+  ReadAloudScreen,
+} from "./ReadAloudScreens.tsx";
+import {
   CloudVoiceScreen,
   VoiceAdvancedScreen,
   VoiceModelsScreen,
@@ -110,6 +115,9 @@ const StandardChatScreen = standardSettings(ChatScreen);
 const StandardKeyboardScreen = standardSettings(KeyboardScreen);
 const StandardVoiceScreen = standardSettings(VoiceScreen);
 const StandardVoiceAdvancedScreen = standardSettings(VoiceAdvancedScreen);
+const StandardReadAloudScreen = standardSettings(ReadAloudScreen);
+const StandardReadAloudProviderScreen = standardSettings(ReadAloudProviderScreen);
+const StandardReadAloudChoiceScreen = standardSettings(ReadAloudChoiceScreen);
 const StandardVoiceModelsScreen = standardSettings(VoiceModelsScreen);
 const StandardCloudVoiceScreen = standardSettings(CloudVoiceScreen);
 const StandardSourceControlProviderScreen = standardSettings(SourceControlProviderScreen);
@@ -241,6 +249,27 @@ export function SettingsTab() {
         component={StandardVoiceAdvancedScreen}
         getId={() => "VoiceAdvanced"}
         options={{ title: m(msg("Advanced")) }}
+      />
+      <SettingsStack.Screen
+        name="ReadAloud"
+        component={StandardReadAloudScreen}
+        getId={() => "ReadAloud"}
+        options={{ title: m(msg("Read aloud")) }}
+      />
+      <SettingsStack.Screen
+        name="ReadAloudProvider"
+        component={StandardReadAloudProviderScreen}
+        options={{ title: m(msg("Speech provider")) }}
+      />
+      <SettingsStack.Screen
+        name="ReadAloudChoice"
+        component={StandardReadAloudChoiceScreen}
+        options={({ route }) => ({
+          title:
+            route.params.kind === "model"
+              ? m(msg({ context: "text-to-speech model setting" })`Model`)
+              : m(msg({ context: "the speaker voice used to read text aloud" })`Voice`),
+        })}
       />
       <SettingsStack.Screen
         name="VoiceModels"

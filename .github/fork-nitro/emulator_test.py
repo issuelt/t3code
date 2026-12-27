@@ -1,4 +1,4 @@
-"""Drives the release's Nitro APK on an Android emulator: basic use, Home and the other fork features, formulas and the usage widget, then the in-place update from the React Native app it replaces.
+"""Drives the release's Nitro APK on an Android emulator: basic use, Home and the other fork features, formulas, the usage widget and read aloud, then the in-place update from the React Native app it replaces.
 
 Uses only adb, uiautomator dumps and screencap. Every step saves a screenshot, the view
 hierarchy and a line in results.json; a person still has to look at the screenshots.
@@ -436,13 +436,21 @@ BANNER = "fixture-banner.png"
 
 def open_listed_thread(title):
     to_thread_list()
-    for _ in range(5):
-        row = find(re.escape(title))
+    unfolded = False
+    for _ in range(6):
+        root = dump()
+        row = find(re.escape(title), root)
         if row is not None:
             tap(row)
             time.sleep(3)
             return True
-        adb("shell", "input", "swipe", "540", "1700", "540", "900", "300")
+        # Running threads are folded into one row at the end of the list.
+        working = find(r"^Working$", root)
+        if working is not None and not unfolded:
+            tap(working)
+            unfolded = True
+        else:
+            adb("shell", "input", "swipe", "540", "1700", "540", "900", "300")
         time.sleep(1)
     return False
 
@@ -719,7 +727,9 @@ def on_home_screen(pattern, seconds=30):
     time.sleep(3)
     deadline = time.time() + seconds
     while True:
-        node = find(pattern, package=launcher_package())
+        # A widget's own texts carry the app's package, so only the screen around them is the launcher's.
+        root = dump()
+        node = find(pattern, root) if find(r".", root, package=launcher_package()) is not None else None
         if node is not None or time.time() > deadline:
             return node
         adb("shell", "input", "swipe", "900", "1200", "150", "1200", "300")
@@ -838,7 +848,7 @@ def daily_parity_checks():
     launch()
     changed = placed is not None and choose_percentage("Remaining")
     followed = on_home_screen(r"\d+% left$") if changed else None
-    left_over = find(r"\d+% used$", package=launcher_package())
+    left_over = find(r"\d+% used$")
     record("usage-widget-home", "h4-usage-widget-home",
            bool(ids) and placed is not None and followed is not None and left_over is None,
            f"placed widgets={ids}; used percent={'shown' if placed is not None else 'missing'}; Remaining chosen={changed}; "
@@ -880,7 +890,175 @@ def launcher_package():
     return text.strip().splitlines()[-1].split("/")[0]
 
 
-for checks in (goal_checks, follow_up_checks, question_checks, routing_checks, daily_parity_checks):
+# Read aloud, against seed-nitro-read-aloud.ts and made-up-speech.mjs. The emulator has no speaker,
+# so the proof is the phone's media session, whose position only moves while audio data plays.
+READ_ALOUD_TITLE = "Read the harbor notes"
+
+
+def media_session():
+    """Nitro's media session as (is playing, position in ms), or None while it has none."""
+    text = adb("shell", "dumpsys", "media_session", check=False)
+    match = re.search(r"t3-read-aloud.*?PlaybackState \{state=(?:[A-Z_]+\()?(\d+).*?position=(\d+)", text, re.S)
+    return (match.group(1) == "3", int(match.group(2))) if match else None
+
+
+def speech_requests():
+    if server_base == "-":
+        return []
+    with open(os.path.join(server_base, "server.log"), errors="replace") as handle:
+        return [line.strip() for line in handle if line.startswith("made-up-speech:")]
+
+
+def tap_labelled(pattern, seconds=15):
+    node = wait_for(pattern, seconds)
+    if node is not None:
+        tap(node)
+    return node is not None
+
+
+def wait_playing(playing, seconds=15):
+    """Waits for the media session to play or pause. Needs no quiet screen, unlike `wait_for`."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        now = media_session()
+        if now is not None and now[0] == playing:
+            return True
+        time.sleep(1)
+    return False
+
+
+def moving(seconds=4):
+    """Whether audio plays on: the session plays and its position grows."""
+    first = media_session()
+    time.sleep(seconds)
+    second = media_session()
+    grew = first is not None and second is not None and second[0] and second[1] > first[1] + 1000
+    return grew, f"{first} -> {second}"
+
+
+def read_aloud_checks():
+    # Settings, Voice, Read aloud: choose a hosted provider on the paired computer.
+    adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "t3nitro://settings/voice", NITRO)
+    page = False
+    for _ in range(4):
+        row = find(r"^Read aloud$")
+        if row is not None:
+            tap(row)
+            page = wait_for(r"^Speech provider$", 15) is not None
+            break
+        adb("shell", "input", "swipe", "540", "1600", "540", "800", "300")
+        time.sleep(1)
+    shot("r1a-read-aloud-off")
+    chosen = page and tap_labelled(r"^Speech provider$")
+    if chosen:
+        time.sleep(2)
+        shot("r1b-speech-provider")
+        chosen = tap_labelled(r"^Grok TTS$") and tap_labelled(r"^Use Grok TTS$")
+    detail = wait_for(r"^Grok TTS via ", 20) if chosen else None
+    voice = wait_for(r"^Voice$", 20) if detail is not None else None
+    record("read-aloud-settings", "r1-read-aloud-settings", detail is not None and voice is not None,
+           f"page={page}; provider={'chosen' if detail is not None else 'missing'}; voices listed={voice is not None}; texts={all_texts()[:30]}")
+
+    # A finished reply has a speaker button. Its speech is made on the server and streamed here. The
+    # screen has to stay readable while it reads: a bar that keeps sending accessibility events never
+    # lets `uiautomator dump` (or TalkBack) settle, and the dump then finds nothing.
+    opened = open_listed_thread(READ_ALOUD_TITLE) and wait_for(r"The fixture harbor opens", 45) is not None
+    started = opened and tap_labelled(r"^Read aloud$") and wait_playing(True, 30)
+    playing, positions = moving()
+    shot("r2a-reading-aloud")
+    asked_at = time.time()
+    bar = find(r"^Reading aloud$") if started else None
+    read_in = time.time() - asked_at
+    still_playing = media_session()
+    record("reading-aloud", "r2-reading-aloud", playing and bar is not None and still_playing is not None and still_playing[0],
+           f"thread={opened}; plays={started}; session {positions}; screen read in {read_in:.1f} s while playing: "
+           f"bar={'shown' if bar is not None else 'missing'}; session then {still_playing}; server made {speech_requests()[-1:]}")
+
+    # Headphones pause it, which holds the position. The bar's own button then resumes and pauses.
+    adb("shell", "cmd", "media_session", "dispatch", "pause")
+    by_key = wait_playing(False)
+    before = media_session()
+    time.sleep(3)
+    held = by_key and before is not None and media_session() == before
+    paused = wait_for(r"^Paused$", 20)
+    # The reply's speaker button has the same label, but it stops a reading that plays. The bar is below it.
+    labelled = [n for n in dump().iter("node") if n.get("content-desc") == "Resume reading" or n.get("text") == "Resume reading"]
+    button = max(labelled, key=lambda n: int(re.findall(r"\d+", n.get("bounds"))[1]), default=None)
+    reply = find(r"The fixture harbor opens")
+    resumed = by_button = False
+    if button is not None:
+        tap(button)
+        resumed = wait_playing(True) and moving()[0]
+        tap(button)
+        by_button = wait_playing(False)
+    record("read-aloud-paused", "r3-read-aloud-paused", held and paused is not None and resumed and by_button,
+           f"paused by headphones={by_key}, held at {before}={held}; bar says Paused={paused is not None}; "
+           f"resumed by its button={resumed}; paused by its button={by_button}; session {media_session()}")
+
+    # A tap on a later word reads on from there: the server is asked for speech from that sentence, or
+    # the audio already made is opened there. The phone's stream starts at 0 again either way.
+    asked = len(speech_requests())
+    before = media_session()
+    playing = False
+    if button is not None and reply is not None:
+        tap(button)
+        playing = wait_playing(True)
+        left, top, right, bottom = map(int, re.findall(r"\d+", reply.get("bounds")))
+        adb("shell", "input", "tap", str(left + (right - left) // 3), str(top + (bottom - top) * 2 // 5))
+    time.sleep(4)
+    later = speech_requests()[asked:]
+    jumped, positions = moving(3)
+    after = media_session()
+    restarted = before is not None and after is not None and after[1] < before[1]
+    record("read-aloud-jump", "r4-read-aloud-jump",
+           playing and jumped and restarted and not any("fixture harbor opens" in line for line in later),
+           f"resumed={playing}; session before {before}, after {positions}; asked again for {later}")
+
+    # Off screen it reads on, with a media notification.
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    time.sleep(6)
+    background, positions = moving(5)
+    adb("shell", "cmd", "statusbar", "expand-notifications")
+    time.sleep(3)
+    notified = "channel=t3_read_aloud" in adb("shell", "dumpsys", "notification", "--noredact", check=False)
+    shot("r5-read-aloud-background")
+    adb("shell", "cmd", "statusbar", "collapse")
+    launch()
+    time.sleep(3)
+    adb("shell", "cmd", "media_session", "dispatch", "pause")
+    stopped = tap_labelled(r"^Stop reading$", 20)
+    time.sleep(2)
+    record("read-aloud-background", "r5a-read-aloud-stopped", background and notified and stopped and media_session() is None,
+           f"session off screen {positions}; notification={notified}; Stop tapped={stopped}; session after Stop={media_session()}")
+
+    # Swiped away while it reads: JavaScript ends with the screen, so Android itself has to stop.
+    # The recent apps screen shows the current app in the middle, and a swipe up removes it.
+    again = tap_labelled(r"^Read aloud$") and wait_playing(True, 30)
+    reading, positions = moving(3)
+    served = "ReadAloudService" in adb("shell", "dumpsys", "activity", "services", NITRO, check=False)
+    adb("shell", "input", "keyevent", "KEYCODE_APP_SWITCH")
+    time.sleep(3)
+    shot("r6a-recent-apps")
+    # The first touch can go to Android's tip about selecting text. `dumpsys activity recents` keeps
+    # a line for each task that still exists.
+    task_gone = False
+    for _ in range(3):
+        adb("shell", "input", "swipe", "540", "1200", "540", "100", "150")
+        time.sleep(5)
+        task_gone = f"{NITRO}/" not in adb("shell", "dumpsys", "activity", "recents", check=False)
+        if task_gone:
+            break
+    after = media_session()
+    service_after = "ReadAloudService" in adb("shell", "dumpsys", "activity", "services", NITRO, check=False)
+    record("read-aloud-swiped-away", "r6-read-aloud-swiped-away",
+           again and reading and served and task_gone and after is None and not service_after,
+           f"reading={reading} {positions}; service={served}; task gone={task_gone}; then session={after}, service={service_after}")
+    launch()
+    time.sleep(8)
+    to_thread_list()
+
+
+for checks in (goal_checks, follow_up_checks, question_checks, routing_checks, daily_parity_checks, read_aloud_checks):
     try:
         checks()
     except Exception as error:  # A broken check must not hide the steps after it.

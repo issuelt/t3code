@@ -25,8 +25,10 @@ stop() {
 
 start() {
   # VITE_DEV_SERVER_URL makes a source server register the free Replay (dev) provider.
-  # The import answers a made-up usage limit source, so the usage widget has accounts to show.
-  VITE_DEV_SERVER_URL=http://127.0.0.1:5733 node --import "$here/made-up-limits.mjs" apps/server/src/bin.ts serve \
+  # The imports answer a made-up usage limit source, so the usage widget has accounts to show, and the
+  # hosted speech provider with a made-up tone, so read aloud needs no key.
+  VITE_DEV_SERVER_URL=http://127.0.0.1:5733 node --import "$here/made-up-limits.mjs" --import "$here/made-up-speech.mjs" \
+    apps/server/src/bin.ts serve \
     --host 0.0.0.0 --port "$port" --base-dir "$base" --no-browser --log-level info \
     "$workspace" >>"$log" 2>&1 &
   echo $! >"$pid_file"

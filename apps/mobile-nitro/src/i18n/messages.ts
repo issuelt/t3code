@@ -106,6 +106,11 @@ export function useFormattingLocale(): string {
   return useSyncExternalStore(subscribe, currentFormattingLocale);
 }
 
+/** Non-hook snapshot of the catalog locale in use. */
+export function currentLocale(): string {
+  return activeLocale;
+}
+
 /** Non-hook snapshot of the active formatting locale for async helpers and stores. */
 export function currentFormattingLocale(): string {
   return formattingLocale;

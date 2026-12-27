@@ -15,8 +15,10 @@ import {
   getSpeechSynthesisModels,
   getSpeechSynthesisTimings,
   prepareSpeechSynthesis,
+  speakSpeechMath,
   startSpeechSynthesis,
 } from "./voice-input/index.ts";
+import { markdownMathRanges } from "@t3tools/shared/markdownMath";
 import {
   READ_ALOUD_LEVEL_INTERVAL_MS,
   readAloudBlockFrom,
@@ -444,6 +446,29 @@ export function createEnvironmentReadAloud(options: {
       };
     },
   };
+}
+
+/**
+ * Words for a reply's formulas, as screen readers say them, for clients that cannot run Speech Rule
+ * Engine: the read-aloud environment reads them. Undefined when there is nothing to ask, so the
+ * reply's TeX is what is read.
+ */
+export function prepareEnvironmentMath(options: {
+  readonly markdown: string;
+  readonly prepared: PreparedConnection | null;
+  readonly locale: string;
+  readonly run: RunEnvironmentSpeech;
+}): Promise<SpeakMath> | undefined {
+  const formulas = markdownMathRanges(options.markdown);
+  if (!options.prepared || formulas.length === 0) return undefined;
+  return options.run(speakSpeechMath(options.prepared, formulas, options.locale)).then(
+    ({ words }) => {
+      const spoken = new Map(formulas.map((formula, index) => [formula.tex, words[index]]));
+      return (tex: string) => spoken.get(tex) ?? undefined;
+    },
+    // An environment without formula speech reads the TeX, as the reply would without rendering.
+    () => () => undefined,
+  );
 }
 
 /** Where in the speech the word at or after markdown offset `from` starts. */

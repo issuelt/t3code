@@ -10,6 +10,7 @@ import * as NodeURL from "node:url";
 
 import { seedNitroForkFeatures } from "./seed-nitro-fork-features.ts";
 import { seedNitroDailyParity } from "./seed-nitro-daily-parity.ts";
+import { seedNitroReadAloud } from "./seed-nitro-read-aloud.ts";
 import { seedNitroGoalAndQuestions } from "./seed-nitro-goal-and-questions.ts";
 
 const { SHOWCASE_PROJECTS, seedShowcaseEnvironment } = (await import(
@@ -43,6 +44,7 @@ if (command === "workspace") {
     replay,
   };
   seedNitroForkFeatures(fixture);
+  seedNitroReadAloud(fixture);
   seedNitroGoalAndQuestions(fixture);
   seedNitroDailyParity(fixture);
   const threads = database

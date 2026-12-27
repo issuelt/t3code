@@ -155,7 +155,7 @@ const EMPTY_SNAPSHOT: VoiceInputSnapshot = {
   rawAudio: false,
 };
 
-function capturesAudio(phase: VoiceInputPhase): boolean {
+export function capturesAudio(phase: VoiceInputPhase): boolean {
   return phase === "preparing" || phase === "recording";
 }
 

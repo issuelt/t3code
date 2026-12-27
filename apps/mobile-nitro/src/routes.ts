@@ -355,6 +355,9 @@ export type SettingsRoutes = {
   Keyboard: undefined;
   Voice: undefined;
   VoiceAdvanced: undefined;
+  ReadAloud: undefined;
+  ReadAloudProvider: undefined;
+  ReadAloudChoice: { readonly kind: "model" | "voice" };
   VoiceModels: { readonly environmentId: EnvironmentId };
   CloudVoice: { readonly environmentId: EnvironmentId };
   Providers: undefined;

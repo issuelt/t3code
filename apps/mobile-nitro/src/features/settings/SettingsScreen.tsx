@@ -23,6 +23,7 @@ import {
   useSplitRole,
 } from "../../navigation/splitView.ts";
 import type { SettingsRoutes } from "../../routes.ts";
+import { readAloudSupported } from "../readAloud/playback.ts";
 import { cloudAccountAtom, cloudAccountLoadedAtom } from "../../state/cloud.ts";
 import { environmentCatalog } from "../../state/environments.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
@@ -106,6 +107,9 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
     case "Keyboard":
       return "keyboard";
     case "Voice":
+    case "ReadAloud":
+    case "ReadAloudProvider":
+    case "ReadAloudChoice":
     case "VoiceModels":
     case "CloudVoice":
       return "voice";
@@ -415,6 +419,7 @@ function settingsSections(input: {
           terms: [
             msg("Model memory"),
             msg("Unload now"),
+            ...(readAloudSupported ? [msg("Read aloud")] : []),
             msg("Raw audio"),
             msg({ context: "settings search keyword" })`microphone`,
             msg({ context: "settings search keyword" })`dictation`,

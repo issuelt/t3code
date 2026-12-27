@@ -194,6 +194,7 @@ import { BackgroundWorkLines } from "./ThreadBackgroundWorkScreen.tsx";
 import { ThreadGuestShareBar, useThreadGuestShare } from "./ThreadGuestShareBar.tsx";
 import { useCanShareWithGuest } from "./ThreadGuestShareScreen.tsx";
 import { GoalPill } from "./GoalSheet.tsx";
+import { ReadAloudBar, ReadAloudLeaveGuard } from "../readAloud/ReadAloudBar.tsx";
 import { ThreadHandoffCard } from "./ThreadHandoffCard.tsx";
 import {
   showThreadHostPressureNote,
@@ -1390,6 +1391,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         <ThreadInlineWorkflowCards threadRef={threadRef} />
         {approval === null && userInput === null ? <GoalPill target={threadRef} /> : null}
         <ThreadStopPill target={threadRef} hasBackgroundWork={backgroundTasks.length > 0} />
+        <ReadAloudBar threadRef={threadRef} />
         <ThreadStatusPills
           threadRef={threadRef}
           queuedCount={runControls.queuedCount}
@@ -2367,6 +2369,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   return (
     <TimelineContext.Provider value={actions}>
       {timeline}
+      <ReadAloudLeaveGuard threadRef={threadRef} />
       {loadError !== null && pendingEntry === null ? (
         <ThreadPlaceholder
           title={m(msg("Could not load conversation"))}

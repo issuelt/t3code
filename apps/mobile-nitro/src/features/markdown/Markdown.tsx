@@ -3,13 +3,20 @@ import { msg } from "gt-i18n";
 import { T3MarkdownView } from "app-t3markdown";
 import { memo, type ReactNode, useCallback, useLayoutEffect, useState } from "react";
 import { Platform } from "nitro-ui-core";
-import { registerView, type SharedViewProps, View, viewPropsSetters } from "nitro-ui-renderer";
+import {
+  Appearance,
+  registerView,
+  type SharedViewProps,
+  View,
+  viewPropsSetters,
+} from "nitro-ui-renderer";
 
 import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { preferencesAtom, readPreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { appearanceTypographyAtom, useAppearanceTypography } from "../../ui/fonts.ts";
 import { type Theme, useTheme } from "../../ui/theme.ts";
+import { bindReadAloudView, type ReadAloudTarget } from "../readAloud/readAloudView.ts";
 import {
   androidMathJson,
   joinLinksJson,
@@ -170,6 +177,8 @@ export interface MarkdownProps {
   /** Active native block slots (`{ [slotId]: heightPt }`) and layout callback. */
   readonly blockSlotsJson?: string;
   readonly onBlockSlotsLayout?: (layoutJson: string) => void;
+  /** The reply this is, when it can be read aloud. */
+  readonly readAloud?: ReadAloudTarget | undefined;
   /** Draws images alone on a line, as apps/mobile's image renderer does; else the renderer does. */
   readonly renderImage?: (image: MarkdownImage, index: number) => ReactNode;
 }
@@ -210,6 +219,7 @@ export const Markdown = memo(function Markdown(props: MarkdownProps) {
         onLinkPress={props.onLinkPress}
         linkMenusJson={props.linkMenusJson}
         onCite={props.onCite}
+        readAloud={props.readAloud}
         onLinkMenuAction={props.onLinkMenuAction}
         linksJson={props.linksJson}
         variant={props.variant}
@@ -240,6 +250,7 @@ export const Markdown = memo(function Markdown(props: MarkdownProps) {
             linkMenusJson={props.linkMenusJson}
             citationGroup={citationGroup}
             partIndex={index}
+            readAloud={props.readAloud}
             onLinkMenuAction={props.onLinkMenuAction}
             linksJson={props.linksJson}
             variant={props.variant}
@@ -265,6 +276,7 @@ const MarkdownText = memo(function MarkdownText(props: {
   readonly citationGroup?: CitationGroup | undefined;
   readonly partIndex?: number | undefined;
   readonly onCite?: MarkdownProps["onCite"];
+  readonly readAloud?: ReadAloudTarget | undefined;
   readonly onLinkMenuAction?: ((url: string, id: string) => void) | undefined;
   readonly linksJson?: string | undefined;
   readonly variant?: MarkdownStyleVariant | undefined;
@@ -293,6 +305,7 @@ const MarkdownText = memo(function MarkdownText(props: {
     citationGroup,
     partIndex = 0,
     onCite,
+    readAloud,
     onLinkPress,
     onLinkMenuAction,
     onImagePress,
@@ -332,7 +345,16 @@ const MarkdownText = memo(function MarkdownText(props: {
       if (onBlockSlotsLayout !== undefined) {
         view.setOnBlockSlotsLayout(onBlockSlotsLayout);
       }
+      const unbindReadAloud =
+        readAloud === undefined
+          ? undefined
+          : bindReadAloudView(
+              view,
+              readAloud,
+              Appearance.getColorScheme() === "dark" ? "dark" : "light",
+            );
       return () => {
+        unbindReadAloud?.();
         citationGroup?.views.delete(partIndex);
         if (cite) view.setOnCite("", undefined);
         view.setOnLinkPress(undefined);
@@ -347,6 +369,7 @@ const MarkdownText = memo(function MarkdownText(props: {
       partIndex,
       m,
       onCite,
+      readAloud,
       onLinkPress,
       onLinkMenuAction,
       imagePress,
