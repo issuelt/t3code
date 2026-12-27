@@ -455,6 +455,22 @@ export function appendUnsentAnswers(draftText: string, answers: ReadonlyArray<st
   return [...(text ? [text] : []), ...answers].join("\n\n");
 }
 
+export function questionAttachmentDraftPrefix(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): string {
+  return `${environmentId}:question-${encodeURIComponent(JSON.stringify(threadId))}-`;
+}
+
+export function questionAttachmentDraftKey(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  requestId: string,
+  questionId: string,
+): string {
+  return `${questionAttachmentDraftPrefix(environmentId, threadId)}${encodeURIComponent(JSON.stringify([requestId, questionId]))}`;
+}
+
 /**
  * Question attachment drafts are keyed `<thread prefix><encoded [requestId, questionId]>`.
  * Returns the keys under `threadPrefix` whose request is outside `pendingRequestIds`.

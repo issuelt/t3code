@@ -1,4 +1,4 @@
-"""Drives the Nitro APK on an Android emulator through twenty checks: eleven for basic use, five for Home and four for the fork features ported to Nitro.
+"""Drives the Nitro APK on an Android emulator through twenty-seven checks: eleven for basic use, five for Home, four for the fork features ported to Nitro and seven for goals, follow-ups, question files and pull request routing.
 
 Uses only adb, uiautomator dumps and screencap. Every step saves a screenshot, the view
 hierarchy and a line in results.json; a person still has to look at the screenshots.
@@ -11,12 +11,14 @@ Usage: emulator_test.py <nitro.apk> <fork.apk|-> <out-dir> <pairing-url> [<upgra
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 
 NITRO = "com.t3tools.nitrotrial"
 FORK = "com.t3tools.t3code.preview"
@@ -120,6 +122,24 @@ def type_text(value):
     adb("shell", "input", "text", value.replace(" ", "%s"))
 
 
+def send_button():
+    """The send button has no accessibility label: it is the rightmost clickable view in the composer."""
+    root = dump()
+    field = next(iter(editors(root)), None)
+    if field is None:
+        return None
+    top = int(re.findall(r"\d+", field.get("bounds"))[1])
+    row = [n for n in root.iter("node") if n.get("clickable") == "true"
+           and int(re.findall(r"\d+", n.get("bounds"))[1]) >= top - 40]
+    return max(row, key=lambda n: tuple(int(v) for v in re.findall(r"\d+", n.get("bounds"))[2:4]), default=None)
+
+
+def hold(node):
+    left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
+    x, y = str((left + right) // 2), str((top + bottom) // 2)
+    adb("shell", "input", "swipe", x, y, x, y, "1200")
+
+
 def all_texts():
     return [labels(node) for node in dump().iter("node") if labels(node)]
 
@@ -209,13 +229,7 @@ if editor is not None:
     time.sleep(1)
     shot("05a-typed")
     dump("05a-typed")
-    # The send button has no accessibility label: it is the rightmost clickable view in the composer.
-    root = dump()
-    typed = next((n for n in root.iter("node") if "EditText" in n.get("class", "")), editor)
-    top = int(re.findall(r"\d+", typed.get("bounds"))[1])
-    row = [n for n in root.iter("node") if n.get("clickable") == "true"
-           and int(re.findall(r"\d+", n.get("bounds"))[1]) >= top - 40]
-    send = max(row, key=lambda n: tuple(int(v) for v in re.findall(r"\d+", n.get("bounds"))[2:4]), default=None)
+    send = send_button()
     if send is not None:
         tap(send)
     # The prompt and the recorded reply both contain the phrase. Only the visible part of the
@@ -404,6 +418,234 @@ try:
     nitro_fork_feature_checks()
 except Exception as error:  # A broken check must not hide the steps after it.
     results.append({"step": "nitro-fork-features", "passed": False, "detail": repr(error)})
+
+
+# Goals, one-off follow-ups, files in answers and pull request routing, against
+# seed-nitro-goal-and-questions.ts. Each check saves its screen.
+GOAL_TITLE = "Keep the fixture suite green"
+QUESTION_TITLE = "Pick the fixture banner"
+STREAM_TITLE = "Follow the long fixture stream"
+BANNER = "fixture-banner.png"
+
+
+def open_listed_thread(title):
+    to_thread_list()
+    for _ in range(5):
+        row = find(re.escape(title))
+        if row is not None:
+            tap(row)
+            time.sleep(3)
+            return True
+        adb("shell", "input", "swipe", "540", "1700", "540", "900", "300")
+        time.sleep(1)
+    return False
+
+
+def push_banner():
+    """A made-up two-colour PNG in Download, where Android's file picker finds it."""
+    width, height = 480, 240
+    rows = b"".join(b"\0" + (b"\x2f\x6f\xed" if y < height // 2 else b"\xf4\xb4\x2c") * width for y in range(height))
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    local = os.path.join(out, BANNER)
+    with open(local, "wb") as handle:
+        handle.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    adb("push", local, f"/sdcard/Download/{BANNER}")
+    adb("shell", "content", "call", "--uri", "content://media", "--method", "scan_volume", "--arg", "external_primary", check=False)
+
+
+def attach_banner():
+    """Attaches the banner to the question through Choose Files; the card's button is above the composer's."""
+    buttons = [n for n in dump().iter("node") if n.get("content-desc", "").strip() == "Add attachment"]
+    if not buttons:
+        return False
+    tap(min(buttons, key=lambda n: int(re.findall(r"\d+", n.get("bounds"))[1])))
+    files = wait_for("Choose Files", 10, exact=True)
+    if files is None:
+        return False
+    tap(files)
+    picked = wait_for(re.escape(BANNER), 15)
+    if picked is None:
+        # The picker can open on Recent, which lists nothing yet.
+        roots = find(r"^Show roots$")
+        if roots is not None:
+            tap(roots)
+            downloads = wait_for("Downloads", 10, exact=True)
+            if downloads is not None:
+                tap(downloads)
+        picked = wait_for(re.escape(BANNER), 15)
+    shot("g5a-file-picker")
+    if picked is None:
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        return False
+    tap(picked)
+    return wait_for(f"Remove {BANNER}", 20, exact=True) is not None
+
+
+def goal_checks():
+    # The pill above the composer opens the goal sheet: objective, usage, Copy, Resume and Clear.
+    opened = open_listed_thread(GOAL_TITLE)
+    pill = wait_for(r"^Goal paused", 30)
+    heading = None
+    if pill is not None:
+        tap(pill)
+        heading = wait_for("Goal objective", 15, exact=True)
+        time.sleep(1)
+    root = dump()
+    rows = {label: find(label, root, exact=True) is not None for label in ("Copy goal", "Resume goal", "Clear goal")}
+    usage = find(r"184k / 500k tokens", root)
+    state = find("Goal paused", root, exact=True)
+    record("goal-sheet", "g1-goal-sheet", heading is not None and usage is not None and state is not None and all(rows.values()),
+           f"thread={opened}; pill={'shown' if pill is not None else 'missing'}; objective={'shown' if heading is not None else 'missing'}; "
+           f"usage={'shown' if usage is not None else 'missing'}; state={'shown' if state is not None else 'missing'}; rows={rows}; texts={all_texts()[:25]}")
+
+    # Clear goal closes the sheet and sends /goal clear; the composer's draft stays empty.
+    clear = find("Clear goal", exact=True)
+    sent = None
+    if clear is not None:
+        tap(clear)
+        sent = wait_for(r"/goal clear", 30)
+        time.sleep(2)
+    closed = find("Goal objective", exact=True) is None
+    drafts = [n.get("text", "") for n in editors()]
+    record("goal-clear", "g2-goal-clear", sent is not None and closed and not any("/goal" in text for text in drafts),
+           f"/goal clear={'sent' if sent is not None else 'missing'}; sheet closed={closed}; editors={drafts}; texts={all_texts()[:25]}")
+
+
+def follow_up_checks():
+    # While a turn runs, a long press on Send offers the other follow-up mode for this message.
+    opened = open_listed_thread(STREAM_TITLE)
+    field = next(iter(editors()), None)
+    menu = queue = None
+    if field is not None:
+        tap(field)
+        time.sleep(1)
+        type_text("Stream the long fixture")
+        time.sleep(1)
+        # A streaming thread is rarely idle enough for a dump, so the places come from before it.
+        open_send = send_button()
+        if open_send is not None:
+            tap(open_send)
+            time.sleep(6)
+            tap(next(iter(editors()), field))
+            time.sleep(2)
+            type_text("Then sum it up")
+            time.sleep(2)
+            hold(open_send)
+            time.sleep(1)
+            shot("g3a-send-menu")
+            menu = wait_for("Steer now", 60, exact=True)
+            queue = find("Queue", exact=True)
+    record("send-menu", "g3-send-menu", menu is not None and queue is not None,
+           f"thread={opened}; Steer now={'shown' if menu is not None else 'missing'}; Queue={'shown' if queue is not None else 'missing'}; texts={all_texts()[:25]}")
+
+    # Picking Queue there queues this one message, though the setting stays on Steer.
+    queued = None
+    if queue is not None:
+        tap(queue)
+        queued = wait_for(r"^1 queued$", 60)
+    record("send-queued", "g4-send-queued", queued is not None,
+           f"queue pill={'shown' if queued is not None else 'missing'}; texts={all_texts()[:25]}")
+    stop = find("Stop agent", exact=True)
+    if stop is not None:
+        tap(stop)
+        time.sleep(3)
+
+
+def question_checks():
+    push_banner()
+    opened = open_listed_thread(QUESTION_TITLE)
+    asked = wait_for(r"Which banner should the fixture page show", 30)
+    attached = asked is not None and attach_banner()
+    # Choosing an option replaces the written answer, so its file moves to the thread's composer.
+    moved = False
+    if attached:
+        option = find(r"^The blue one, .*\(not selected\)$")
+        if option is not None:
+            tap(option)
+            moved = wait_for(f"Open {BANNER}", 15, exact=True) is not None
+            shot("g5b-file-moved")
+    again = moved and attach_banner()
+    typed = None
+    if again:
+        # The card's field is above the composer's.
+        fields = sorted(editors(), key=lambda n: int(re.findall(r"\d+", n.get("bounds"))[1]))
+        tap(fields[0])
+        time.sleep(1)
+        type_text("Use the attached banner")
+        typed = wait_for(r"^Use the attached banner$", 10)
+    record("question-file", "g5-question-file", again and typed is not None,
+           f"thread={opened}; question={'shown' if asked is not None else 'missing'}; attached={attached}; "
+           f"moved to composer by an option={moved}; attached again={again}; answer typed={typed is not None}; texts={all_texts()[:30]}")
+
+    # The answer reaches the thread with its file, and the card goes.
+    submit = find("Submit answer", exact=True)
+    answered = None
+    if typed is not None and submit is not None:
+        tap(submit)
+        deadline = time.time() + 60
+        while time.time() < deadline and answered is None:
+            root = dump()
+            if find("Submit answer", root, exact=True) is None:
+                answered = find(r"Use the attached banner", root)
+            time.sleep(1)
+        time.sleep(3)
+    stored = subprocess.run(
+        ["sqlite3", "-readonly", os.path.join(server_base, "userdata", "statev2.sqlite"),
+         "SELECT json_extract(payload_json, '$.attachments[0].name') FROM orchestration_v2_projection_messages "
+         "WHERE message_id = 'async-answer:fixture-banner-question'"],
+        capture_output=True, text=True, timeout=20,
+    ).stdout.strip() if server_base != "-" else ""
+    record("question-answered", "g6-question-answered", answered is not None and stored == BANNER,
+           f"answer={'shown' if answered is not None else 'missing'}; file on the server's message={stored or 'missing'}; texts={all_texts()[:30]}")
+
+
+def routing_checks():
+    # The environment page sets which pull request requests this device may route through it.
+    page = f"t3nitro://settings/environments/{environment_id()}"
+
+    def show_routing():
+        adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", page, NITRO)
+        wait_for(r"^Linked from ", 30)
+        for _ in range(5):
+            row = find("Read and act", exact=True)
+            if row is not None and find(r"^Choose environments you trust") is not None:
+                return row
+            adb("shell", "input", "swipe", "540", "1500", "540", "900", "300")
+            time.sleep(1)
+        return find("Read and act", exact=True)
+
+    row = show_routing()
+    if row is not None:
+        tap(row)
+        time.sleep(3)
+    # The choice is saved on the device, so it is still there after a force-stop.
+    adb("shell", "am", "force-stop", NITRO)
+    launch()
+    wait_for(THREAD_TITLE, 60)
+    kept = show_routing()
+    time.sleep(1)
+    saved = selected_choice(kept) if kept is not None else False
+    record("pull-request-routing", "g7-pull-request-routing", row is not None and saved,
+           f"Read and act={'shown' if row is not None else 'missing'}; still selected after a restart={saved}; texts={all_texts()[:30]}")
+    to_thread_list()
+
+
+def selected_choice(title):
+    """A choice's checkmark has no label; it is the only other view in the title's row, at its right."""
+    _, top, _, bottom = map(int, re.findall(r"\d+", title.get("bounds")))
+    for node in dump().iter("node"):
+        left, node_top, right, node_bottom = map(int, re.findall(r"\d+", node.get("bounds")))
+        if left > 800 and right - left < 120 and node_top >= top - 80 and node_bottom <= bottom + 160 and not labels(node):
+            return True
+    return False
+
+
+for checks in (goal_checks, follow_up_checks, question_checks, routing_checks):
+    try:
+        checks()
+    except Exception as error:  # A broken check must not hide the steps after it.
+        results.append({"step": checks.__name__, "passed": False, "detail": repr(error)})
 
 
 # 7. The normal fork app installs beside it and both start.

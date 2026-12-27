@@ -31,7 +31,7 @@ import {
   composerDraftsAtom,
   removeComposerDraftAttachment,
 } from "../../state/use-composer-drafts";
-import { questionAttachmentDraftKey } from "../../state/question-attachments";
+import { questionAttachmentDraftKey } from "@t3tools/client-runtime/state/thread-requests";
 import {
   pickQuestionAttachments,
   startQuestionImagePreparation,

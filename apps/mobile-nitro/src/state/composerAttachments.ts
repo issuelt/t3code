@@ -103,7 +103,7 @@ interface PendingImport {
 }
 // A canceled edit and its replacement can use the same key while native copies are still running.
 const pendingImportsAtom = Atom.make<ReadonlyArray<PendingImport>>([]).pipe(Atom.keepAlive);
-const draftImportsPendingAtom = Atom.family((key: string) =>
+export const draftImportsPendingAtom = Atom.family((key: string) =>
   Atom.map(pendingImportsAtom, (imports) => imports.some((pending) => pending.key === key)),
 );
 
@@ -198,9 +198,9 @@ export function draftPastePending(key: string): boolean {
     .some((pending) => pending.key === key && pending.kind === "paste");
 }
 
-const uploadStatusesAtom = Atom.make<Readonly<Record<string, AttachmentUploadStatus>>>({}).pipe(
-  Atom.keepAlive,
-);
+export const uploadStatusesAtom = Atom.make<Readonly<Record<string, AttachmentUploadStatus>>>(
+  {},
+).pipe(Atom.keepAlive);
 const uploadStatusAtom = Atom.family((key: string) =>
   Atom.map(uploadStatusesAtom, (statuses) => statuses[key]),
 );
@@ -458,6 +458,14 @@ function setDraft(
 
 export function readDraftAttachments(key: string): ReadonlyArray<DraftAttachment> {
   return appAtomRegistry.get(draftsAtom)[key]?.attachments ?? EMPTY;
+}
+
+/** Every draft that holds an attachment or is still importing one. */
+export function draftAttachmentKeys(): ReadonlySet<string> {
+  return new Set([
+    ...appAtomRegistry.get(draftAttachmentKeysAtom),
+    ...appAtomRegistry.get(pendingImportsAtom).map((pending) => pending.key),
+  ]);
 }
 
 export function removeDraftAttachment(key: string, environmentId: EnvironmentId, id: string): void {
