@@ -80,10 +80,6 @@ const FontFilePreview = lazy(() =>
   import("./FontFilePreview").then((module) => ({ default: module.FontFilePreview })),
 );
 
-const MermaidFilePreview = lazy(() =>
-  import("./MermaidFilePreview").then((module) => ({ default: module.MermaidFilePreview })),
-);
-
 const SourcePreview = lazy(() => import("./ReadOnlySourcePreview"));
 
 const STALE_URL_MS = 5 * 60_000;
@@ -106,12 +102,10 @@ export function ReadOnlySourcePreview(props: { name: string; text: string; wordW
 }
 
 function renderedToggleLabel(
-  mode: "markdown" | "mermaid" | "html" | "table",
+  mode: "markdown" | "html" | "table",
   rendered: boolean,
   resolve: MessageResolver,
 ): string {
-  if (mode === "mermaid")
-    return rendered ? resolve(msg("Show Mermaid source")) : resolve(msg("Show rendered diagram"));
   if (mode === "markdown")
     return rendered ? resolve(msg("Show markdown source")) : resolve(msg("Show rendered markdown"));
   if (mode === "table") return rendered ? resolve(msg("Show source")) : resolve(msg("Show table"));
@@ -163,15 +157,13 @@ export function AttachmentFilePreview(props: {
   const delimiter = filePreviewDelimiter(props);
   const renderedMode = props.sourceOnly
     ? null
-    : kind === "mermaid"
-      ? "mermaid"
-      : kind === "markdown"
-        ? "markdown"
-        : kind === "html"
-          ? "html"
-          : delimiter
-            ? "table"
-            : null;
+    : kind === "markdown"
+      ? "markdown"
+      : kind === "html"
+        ? "html"
+        : delimiter
+          ? "table"
+          : null;
   const attachmentId =
     props.asset && "attachmentId" in props.asset ? props.asset.attachmentId : undefined;
   const gt = useGT();
@@ -281,8 +273,7 @@ export function AttachmentFilePreview(props: {
     kind === "text" &&
     (props.sizeBytes > FILE_TEXT_PREVIEW_MAX_BYTES ||
       (props.sizeBytes === 0 && (!resource || resource._tag === "attachment")));
-  const needsText =
-    kind === "text" || kind === "markdown" || kind === "mermaid" || (kind === "html" && !rendered);
+  const needsText = kind === "text" || kind === "markdown" || (kind === "html" && !rendered);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the file's text from its URL or Blob stream and aborts the request on cleanup
   useEffect(() => {
     if (!needsText || streamsText || !url) return;
@@ -427,7 +418,7 @@ export function AttachmentFilePreview(props: {
     needsText &&
     (content !== null || streamsText) &&
     !(delimiter && rendered) &&
-    !((kind === "markdown" || kind === "mermaid") && rendered);
+    !(kind === "markdown" && rendered);
 
   const readFile = async () => {
     if (props.file) return props.file;
@@ -510,10 +501,6 @@ export function AttachmentFilePreview(props: {
         truncated={content.truncated}
         delimiter={delimiter}
       />
-    ) : kind === "mermaid" && rendered ? (
-      <Suspense fallback={<FileSurfaceLoading />}>
-        <MermaidFilePreview text={content.text} />
-      </Suspense>
     ) : kind === "markdown" && rendered ? (
       <RenderedMarkdownFind fileKey={url} content={content.text} rowCount={1}>
         <ScrollArea

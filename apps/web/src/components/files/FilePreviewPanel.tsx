@@ -12,7 +12,6 @@ import {
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { shortcutLabelForCommand } from "~/keybindings";
 import { type MessageResolver } from "~/i18n/messages";
-import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
@@ -59,8 +58,6 @@ import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
 import { FolderTree, Globe2, WrapTextIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
 import {
-  lazy,
-  Suspense,
   useContext,
   useEffect,
   useEffectEvent,
@@ -222,10 +219,6 @@ interface FilePreviewPanelProps {
   selectedFilePending: boolean;
   workspaceMutationId: string | null;
 }
-
-const MermaidFilePreview = lazy(() =>
-  import("./MermaidFilePreview").then((module) => ({ default: module.MermaidFilePreview })),
-);
 
 const FILE_EXPLORER_STORAGE_KEY = "t3code.fileExplorerOpen";
 const RENDER_BROWSER_FILE_STORAGE_KEY = "t3code.renderBrowserFile";
@@ -1557,12 +1550,10 @@ function RenderedMarkdownSurface({
 }
 
 function renderedToggleLabel(
-  mode: "markdown" | "mermaid" | "html" | "table",
+  mode: "markdown" | "html" | "table",
   rendered: boolean,
   resolve: MessageResolver,
 ): string {
-  if (mode === "mermaid")
-    return rendered ? resolve(msg("Show Mermaid source")) : resolve(msg("Show rendered diagram"));
   if (mode === "markdown")
     return rendered ? resolve(msg("Show markdown source")) : resolve(msg("Show rendered markdown"));
   if (mode === "table") return rendered ? resolve(msg("Show source")) : resolve(msg("Show table"));
@@ -1641,7 +1632,6 @@ function FilePreviewPanelContent({
     );
   };
   const gt = useGT();
-  const sizeFormat = new Intl.NumberFormat(useFormattingLocale());
   const m = useMessages();
   const { resolvedTheme } = useTheme();
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
@@ -1742,12 +1732,6 @@ function FilePreviewPanelContent({
   );
   const breadcrumbRef = useRef<HTMLDivElement>(null);
   const isMarkdown = previewPath ? isMarkdownPreviewFile(previewPath) : false;
-  const isMermaid = previewPath !== null && /\.(mmd|mermaid)$/i.test(previewPath);
-  const [renderMermaidPreferred, setRenderMermaidPreferred] = useLocalStorage(
-    "t3code.renderMermaid",
-    true,
-    Schema.Boolean,
-  );
   const tableDelimiter =
     previewPath && attachment === undefined ? filePreviewDelimiter({ name: previewPath }) : null;
   const revealHandled =
@@ -1755,18 +1739,15 @@ function FilePreviewPanelContent({
     (handledReveal?.path === relativePath && handledReveal.requestId === revealRequestId);
   const markdownRenderable = isMarkdown && (file.data?.byteLength ?? 0) <= FULL_TEXT_MAX_BYTES;
   const renderMarkdown = markdownRenderable && renderMarkdownPreferred && revealHandled;
-  const renderMermaid = isMermaid && renderMermaidPreferred && revealHandled;
   const renderBrowserFile = isPdf || (isHtml && renderBrowserFilePreferred && revealHandled);
   const renderTable = tableDelimiter !== null && renderTablePreferred && revealHandled;
-  const renderedMode = isMermaid
-    ? ("mermaid" as const)
-    : isMarkdown
-      ? ("markdown" as const)
-      : tableDelimiter
-        ? ("table" as const)
-        : isHtml
-          ? ("html" as const)
-          : null;
+  const renderedMode = isMarkdown
+    ? ("markdown" as const)
+    : tableDelimiter
+      ? ("table" as const)
+      : isHtml
+        ? ("html" as const)
+        : null;
   // Document and binary file previews render their own actions, including the rendered toggle.
   const rendersDocumentPreview =
     !isMedia && !renderBrowserFile && (isDocument || file.readError?.failure === "binary_file");
@@ -1782,7 +1763,6 @@ function FilePreviewPanelContent({
     !isMedia &&
     file.data !== null &&
     !(isMarkdown && renderMarkdown) &&
-    !renderMermaid &&
     !(tableDelimiter && renderTable) &&
     !renderBrowserFile &&
     !isDocument;
@@ -1796,7 +1776,6 @@ function FilePreviewPanelContent({
     !isMedia &&
     !isDocument &&
     !renderBrowserFile &&
-    !renderMermaid &&
     !(isMarkdown && renderMarkdown) &&
     !(tableDelimiter && renderTable);
   const copyableContents =
@@ -1815,7 +1794,6 @@ function FilePreviewPanelContent({
     !isMedia &&
     !renderBrowserFile &&
     !isDocument &&
-    !renderMermaid &&
     file.data?.truncated === true;
   const copyLargeText = useRef<(() => Promise<string>) | null>(null);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
@@ -1871,20 +1849,12 @@ function FilePreviewPanelContent({
       row?.ownerDocument,
     );
   };
-  const rendered = isMermaid
-    ? renderMermaid
-    : isMarkdown
-      ? renderMarkdown
-      : tableDelimiter
-        ? renderTable
-        : renderBrowserFile;
-  const setRenderedPreferred = isMermaid
-    ? setRenderMermaidPreferred
-    : isMarkdown
-      ? setRenderMarkdownPreferred
-      : tableDelimiter
-        ? setRenderTablePreferred
-        : setRenderBrowserFilePreferred;
+  const rendered = isMarkdown ? renderMarkdown : tableDelimiter ? renderTable : renderBrowserFile;
+  const setRenderedPreferred = isMarkdown
+    ? setRenderMarkdownPreferred
+    : tableDelimiter
+      ? setRenderTablePreferred
+      : setRenderBrowserFilePreferred;
   const canOpenInBrowser =
     canOperatePreview &&
     previewPath !== null &&
@@ -2202,22 +2172,6 @@ function FilePreviewPanelContent({
           </Button>
         </div>
       ) : null}
-      {previewPath &&
-      attachment === undefined &&
-      !isMedia &&
-      !renderBrowserFile &&
-      file.data?.truncated &&
-      renderMermaid ? (
-        <div className="shrink-0 border-b border-warning/20 bg-warning-surface px-3 py-1.5 text-2xs text-warning-foreground">
-          {gt`${plural(
-            { count: file.data.byteLength },
-            {
-              one: part`Preview limited to the first 1 MB of a ${{ formatted: sizeFormat.format(file.data.byteLength) }} byte file.`,
-              other: part`Preview limited to the first 1 MB of a ${{ formatted: sizeFormat.format(file.data.byteLength) }} byte file.`,
-            },
-          )}`}
-        </div>
-      ) : null}
       <div
         className={cn(
           "flex min-h-0 flex-1 overflow-hidden",
@@ -2415,11 +2369,7 @@ function FilePreviewPanelContent({
               <Spinner size="lg" />
             </div>
           ) : relativePath && file.data ? (
-            renderMermaid ? (
-              <Suspense fallback={<FileSurfaceLoading />}>
-                <MermaidFilePreview text={file.data.contents} />
-              </Suspense>
-            ) : isMarkdown && renderMarkdown ? (
+            isMarkdown && renderMarkdown ? (
               <RenderedMarkdownSurface
                 key={relativePath}
                 environmentId={environmentId}
