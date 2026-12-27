@@ -17,7 +17,7 @@ import {
   markReadAloudUserScroll,
   readAloudFeedScrolled,
   registerReadAloudFeed,
-} from "../read-aloud/readAloudFollow";
+} from "@t3tools/client-runtime/read-aloud-follow";
 import { resolveWorktreeSetupAnchorIndex } from "./worktree-setup-state";
 import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
 import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";

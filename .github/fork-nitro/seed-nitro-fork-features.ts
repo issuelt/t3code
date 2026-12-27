@@ -12,7 +12,7 @@ export const LINKED_ENVIRONMENT_LABEL = "Fixture lab bench";
 /** The queued agent message's sender, whose title labels the folded agent row. */
 const SENDER_THREAD_TITLE = "Make remote coding feel local";
 
-interface SeedInput {
+export interface SeedInput {
   readonly database: NodeSqlite.DatabaseSync;
   readonly baseDir: string;
   readonly projectId: string;
@@ -143,7 +143,7 @@ export function seedNitroForkFeatures(input: SeedInput) {
     .run(LINKED_ENVIRONMENT_LABEL, at(60 * 24), new Date(now + 20 * 24 * 3_600_000).toISOString());
 }
 
-function insertThread(
+export function insertThread(
   input: SeedInput,
   threadId: string,
   title: string,
@@ -195,14 +195,14 @@ function insertThread(
     .run(threadId, input.projectId, title, createdAt, updatedAt, JSON.stringify(thread));
 }
 
-function insertRun(
+export function insertRun(
   input: SeedInput,
   run: {
     readonly id: string;
     readonly threadId: string;
     readonly ordinal: number;
     readonly userMessageId: string;
-    readonly status: "queued" | "failed";
+    readonly status: "queued" | "failed" | "completed";
     readonly queuePosition: number | null;
     readonly queueHeld: boolean;
     readonly rootNodeId: string | null;
@@ -239,7 +239,7 @@ function insertRun(
     );
 }
 
-function insertUserMessage(
+export function insertUserMessage(
   input: SeedInput,
   message: {
     readonly id: string;

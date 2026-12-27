@@ -9,6 +9,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
 import { seedNitroForkFeatures } from "./seed-nitro-fork-features.ts";
+import { seedNitroReadAloud } from "./seed-nitro-read-aloud.ts";
 
 const { SHOWCASE_PROJECTS, seedShowcaseEnvironment } = (await import(
   NodeURL.pathToFileURL(NodePath.resolve("scripts/mobile-showcase-environment.ts")).href
@@ -34,6 +35,13 @@ if (command === "workspace") {
   database.exec("DELETE FROM projection_thread_sessions");
   seedForkFeatures(database, baseDir, replay);
   seedNitroForkFeatures({
+    database,
+    baseDir,
+    projectId: project.id,
+    workspace: NodePath.join(baseDir, "workspace", project.directory),
+    replay,
+  });
+  seedNitroReadAloud({
     database,
     baseDir,
     projectId: project.id,

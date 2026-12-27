@@ -1,4 +1,4 @@
-"""Drives the Nitro APK on an Android emulator through twenty checks: eleven for basic use, five for Home and four for the fork features ported to Nitro.
+"""Drives the Nitro APK on an Android emulator through twenty checks: eleven for basic use, five for Home, four for the fork features ported to Nitro and five for read aloud.
 
 Uses only adb, uiautomator dumps and screencap. Every step saves a screenshot, the view
 hierarchy and a line in results.json; a person still has to look at the screenshots.
@@ -404,6 +404,130 @@ try:
     nitro_fork_feature_checks()
 except Exception as error:  # A broken check must not hide the steps after it.
     results.append({"step": "nitro-fork-features", "passed": False, "detail": repr(error)})
+
+
+# Read aloud, against seed-nitro-read-aloud.ts and made-up-speech.mjs. The emulator has no speaker,
+# so the proof is the phone's media session, whose position only moves while audio data plays.
+READ_ALOUD_TITLE = "Read the harbor notes"
+
+
+def media_session():
+    """Nitro's media session as (is playing, position in ms), or None while it has none."""
+    text = adb("shell", "dumpsys", "media_session", check=False)
+    match = re.search(r"t3-read-aloud.*?PlaybackState \{state=(?:PLAYING\(|PAUSED\()?(\d).*?position=(\d+)", text, re.S)
+    return (match.group(1) == "3", int(match.group(2))) if match else None
+
+
+def speech_requests():
+    if server_base == "-":
+        return []
+    with open(os.path.join(server_base, "server.log"), errors="replace") as handle:
+        return [line.strip() for line in handle if line.startswith("made-up-speech:")]
+
+
+def tap_labelled(pattern, seconds=15):
+    node = wait_for(pattern, seconds)
+    if node is not None:
+        tap(node)
+    return node is not None
+
+
+def moving(seconds=4):
+    """Whether audio plays on: the session plays and its position grows."""
+    first = media_session()
+    time.sleep(seconds)
+    second = media_session()
+    grew = first is not None and second is not None and second[0] and second[1] > first[1] + 1000
+    return grew, f"{first} -> {second}"
+
+
+def read_aloud_checks():
+    # Settings, Voice, Read aloud: choose a hosted provider on the paired computer.
+    adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "t3nitro://settings/voice", NITRO)
+    page = False
+    for _ in range(4):
+        row = find(r"^Read aloud$")
+        if row is not None:
+            tap(row)
+            page = wait_for(r"^Speech provider$", 15) is not None
+            break
+        adb("shell", "input", "swipe", "540", "1600", "540", "800", "300")
+        time.sleep(1)
+    shot("r1a-read-aloud-off")
+    chosen = page and tap_labelled(r"^Speech provider$")
+    if chosen:
+        time.sleep(2)
+        shot("r1b-speech-provider")
+        chosen = tap_labelled(r"^Grok TTS$") and tap_labelled(r"^Use Grok TTS$")
+    detail = wait_for(r"^Grok TTS via ", 20) if chosen else None
+    voice = wait_for(r"^Voice$", 20) if detail is not None else None
+    record("read-aloud-settings", "r1-read-aloud-settings", detail is not None and voice is not None,
+           f"page={page}; provider={'chosen' if detail is not None else 'missing'}; voices listed={voice is not None}; texts={all_texts()[:30]}")
+
+    # A finished reply has a speaker button. Its speech is made on the server and streamed here.
+    to_thread_list()
+    opened = False
+    for _ in range(5):
+        row = find(re.escape(READ_ALOUD_TITLE))
+        if row is not None:
+            tap(row)
+            opened = wait_for(r"The fixture harbor opens", 45) is not None
+            break
+        adb("shell", "input", "swipe", "540", "1700", "540", "900", "300")
+        time.sleep(1)
+    time.sleep(2)
+    started = opened and tap_labelled(r"^Read aloud$")
+    bar = wait_for(r"^Reading aloud$", 30) if started else None
+    time.sleep(3)
+    playing, positions = moving()
+    record("reading-aloud", "r2-reading-aloud", bar is not None and playing,
+           f"thread={opened}; button={started}; bar={'shown' if bar is not None else 'missing'}; session {positions}; "
+           f"server made {speech_requests()[-1:]}; texts={all_texts()[:30]}")
+
+    # Pause holds the position; Resume goes on from it.
+    paused = tap_labelled(r"^Pause reading$") and wait_for(r"^Paused$", 15) is not None
+    time.sleep(1)
+    before = media_session()
+    time.sleep(3)
+    held = paused and before is not None and not before[0] and media_session() == before
+    record("read-aloud-paused", "r3-read-aloud-paused", held, f"paused={paused}; session {before} -> {media_session()}; texts={all_texts()[:30]}")
+    resumed = tap_labelled(r"^Resume reading$") and wait_for(r"^Reading aloud$", 15) is not None
+
+    # A tap on a later word reads on from there, so the server is asked for speech from that sentence.
+    asked = len(speech_requests())
+    reply = find(r"The fixture harbor opens")
+    if reply is not None:
+        left, _, right, bottom = map(int, re.findall(r"\d+", reply.get("bounds")))
+        adb("shell", "input", "tap", str(left + (right - left) // 3), str(bottom - 40))
+    time.sleep(6)
+    later = speech_requests()[asked:]
+    jumped, positions = moving(3)
+    record("read-aloud-jump", "r4-read-aloud-jump", resumed and jumped and bool(later) and "fixture harbor opens" not in later[-1],
+           f"resumed={resumed}; asked again for {later}; session {positions}; texts={all_texts()[:30]}")
+
+    # Off screen it reads on, with a media notification that can stop it.
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    time.sleep(6)
+    background, positions = moving(5)
+    adb("shell", "cmd", "statusbar", "expand-notifications")
+    time.sleep(3)
+    notified = "t3_read_aloud" in adb("shell", "dumpsys", "notification", "--noredact", check=False)
+    record("read-aloud-background", "r5-read-aloud-background", background and notified,
+           f"session {positions}; notification={notified}; texts={all_texts()[:20]}")
+    adb("shell", "cmd", "statusbar", "collapse")
+    launch()
+    time.sleep(3)
+    tap_labelled(r"^Stop reading$", 10)
+    time.sleep(2)
+    results[-1]["detail"] += f"; session after Stop={media_session()}"
+    results[-1]["passed"] = results[-1]["passed"] and media_session() is None
+    to_thread_list()
+
+
+try:
+    read_aloud_checks()
+except Exception as error:  # A broken check must not hide the steps after it.
+    results.append({"step": "read-aloud", "passed": False, "detail": repr(error)})
 
 
 # 7. The normal fork app installs beside it and both start.

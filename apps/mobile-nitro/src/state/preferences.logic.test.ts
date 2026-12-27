@@ -158,6 +158,16 @@ describe("decodePreferences", () => {
       resizeImageAttachments: false,
       openThreadsAtLastUserMessage: true,
       usageLimitsShowUsed: true,
+      readAloud: {
+        provider: "xai",
+        environmentId: EnvironmentId.make("env"),
+        model: "grok-tts",
+        voice: "eve",
+        speed: 1.25,
+        language: "auto",
+        skipCodeBlocks: false,
+        backgroundPlayback: false,
+      },
     } as const;
     expect(decodePreferences(encodePreferences(preferences))).toEqual(preferences);
   });

@@ -9,6 +9,7 @@ import { useAppForeground } from "../../lib/screenState.ts";
 import { refreshAssetUrl } from "../../state/assets.ts";
 import { type AudioPlayerStatus, createAudioPlayer } from "../../ui/AudioPlayer.ts";
 import { fileIconName, Icon } from "../../ui/Icon.tsx";
+import { readAloudController } from "../readAloud/playback.ts";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 
@@ -138,6 +139,7 @@ export function MessageAudio(props: {
       if (next.error) playRequested.current = false;
       if (next.isLoaded && playRequested.current) {
         playRequested.current = false;
+        readAloudController.pause();
         player.play();
       }
       if (next.isLoaded || next.error) setLoading(false);
@@ -162,6 +164,7 @@ export function MessageAudio(props: {
     if (status.didJustFinish || (status.duration > 0 && status.currentTime >= status.duration)) {
       player.seek(0);
     }
+    readAloudController.pause();
     player.play();
   };
 

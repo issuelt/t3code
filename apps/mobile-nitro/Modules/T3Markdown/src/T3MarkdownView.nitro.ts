@@ -43,6 +43,22 @@ export declare class T3MarkdownView extends View {
   setOnLinkMenuAction(listener?: (url: string, id: string) => void): void;
   citationText(): string;
   setOnCite(label: string, listener?: (text: string, start: number, end: number) => void): void;
+  /**
+   * Tints the block and the word being read aloud, as offsets in `citationText()` with `#RRGGBBAA`
+   * colors; a negative start tints nothing. Android only.
+   */
+  setReadingHighlight(
+    blockStart: number,
+    blockEnd: number,
+    wordStart: number,
+    wordEnd: number,
+    blockColor: string,
+    wordColor: string,
+  ): void;
+  /** Plain text was tapped, at an offset in `citationText()`. Android only. */
+  setOnTextPress(listener?: (offset: number) => void): void;
+  /** Adds an item to the selection menu that hands over where the selection starts. Android only. */
+  setOnReadFrom(label: string, listener?: (start: number) => void): void;
   /** An image the renderer draws itself was tapped. */
   setOnImagePress(listener?: (url: string) => void): void;
   /** A GFM task-list checkbox was toggled. */
