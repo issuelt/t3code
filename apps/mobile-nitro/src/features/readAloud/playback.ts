@@ -245,9 +245,11 @@ export const readAloudController = createReadAloudController(
       ? systemPlayback(text, settings)
       : environmentPlayback(text, settings, signal, from),
   async () => m,
-  // Replies always draw their formulas here, so they are read as formulas when they can be.
+  // Formulas are read as formulas while replies draw them. With Render math off, the TeX is read.
   (markdown) => {
-    const { environmentId } = readPreferences().readAloud;
+    const preferences = readPreferences();
+    if (!preferences.mathRenderingEnabled) return undefined;
+    const { environmentId } = preferences.readAloud;
     return prepareEnvironmentMath({
       markdown,
       prepared: environmentId ? connection(environmentId) : null,

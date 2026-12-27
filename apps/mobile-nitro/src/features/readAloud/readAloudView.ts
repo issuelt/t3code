@@ -27,8 +27,8 @@ const TINT = {
   dark: { block: "#3b82f638", word: "#3b82f68c" },
 };
 
-// The view shows a formula as drawn math, not as words of its own.
-const SHOWN = { math: true };
+/** With Render math on, the view shows a formula as drawn math, not as words of its own. */
+const shownAs = () => ({ math: readPreferences().mathRenderingEnabled });
 
 /** Shows why reading message `id` failed, if it did. */
 export function alertReadAloudError(id: string) {
@@ -98,7 +98,7 @@ export function bindReadAloudView(
     watchFeed();
     const shown = view.citationText();
     if (located?.shown !== shown) {
-      located = { shown, locate: readAloudShownText(markdown, shown, SHOWN) };
+      located = { shown, locate: readAloudShownText(markdown, shown, shownAs()) };
     }
     const { block, word } = located.locate(highlight);
     tinted = true;
@@ -113,7 +113,7 @@ export function bindReadAloudView(
   };
 
   const onTap = (offset: number) => {
-    const place = readAloudTapAtShown(markdown, view.citationText(), offset, SHOWN);
+    const place = readAloudTapAtShown(markdown, view.citationText(), offset, shownAs());
     if (place === null) return;
     const moved = place.word
       ? readAloudController.seek(id, place.from)
@@ -131,7 +131,7 @@ export function bindReadAloudView(
   const { readAloud: settings } = readPreferences();
   if (settings.provider !== "off") {
     view.setOnReadFrom(m(msg("Read from here")), (start) => {
-      const place = readAloudTapAtShown(markdown, view.citationText(), start, SHOWN);
+      const place = readAloudTapAtShown(markdown, view.citationText(), start, shownAs());
       void readAloudController
         .start(id, markdown, settings, place?.from, place !== null, undefined, {
           windowsDrivePaths: target.windowsDrivePaths,

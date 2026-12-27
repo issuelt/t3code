@@ -1018,6 +1018,11 @@ def read_aloud_checks():
     adb("shell", "input", "keyevent", "KEYCODE_HOME")
     time.sleep(6)
     background, positions = moving(5)
+    # Pause and Play off screen, where Android lets only a foreground service go on playing.
+    adb("shell", "cmd", "media_session", "dispatch", "pause")
+    held = wait_playing(False)
+    adb("shell", "cmd", "media_session", "dispatch", "play")
+    resumed, resumed_positions = (wait_playing(True) and moving(5)) or (False, "never played again")
     adb("shell", "cmd", "statusbar", "expand-notifications")
     time.sleep(3)
     notified = "channel=t3_read_aloud" in adb("shell", "dumpsys", "notification", "--noredact", check=False)
@@ -1028,8 +1033,9 @@ def read_aloud_checks():
     adb("shell", "cmd", "media_session", "dispatch", "pause")
     stopped = tap_labelled(r"^Stop reading$", 20)
     time.sleep(2)
-    record("read-aloud-background", "r5a-read-aloud-stopped", background and notified and stopped and media_session() is None,
-           f"session off screen {positions}; notification={notified}; Stop tapped={stopped}; session after Stop={media_session()}")
+    record("read-aloud-background", "r5a-read-aloud-stopped",
+           background and held and resumed and notified and stopped and media_session() is None,
+           f"session off screen {positions}; paused there={held}, played on {resumed_positions}; notification={notified}; Stop tapped={stopped}; session after Stop={media_session()}")
 
     # Swiped away while it reads: JavaScript ends with the screen, so Android itself has to stop.
     # The recent apps screen shows the current app in the middle, and a swipe up removes it.
