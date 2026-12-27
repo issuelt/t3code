@@ -64,7 +64,7 @@ async function runGoalCommand(target: ScopedThreadRef, command: "/goal resume" |
   }
 }
 
-/** apps/mobile's ThreadGoalSheet: the goal in full, its usage, and Copy, Resume and Clear. */
+/** apps/mobile's ThreadGoalSheet: the goal's state and usage, its objective, Copy, Resume and Clear. */
 function ThreadGoal(props: { readonly target: ScopedThreadRef }) {
   const theme = useTheme();
   const m = useMessages();
@@ -84,6 +84,13 @@ function ThreadGoal(props: { readonly target: ScopedThreadRef }) {
   return (
     <ScrollPage paddingHorizontal={20} paddingTop={8} paddingBottom={24} background={theme.sheet}>
       <View key="goal" layout={{ gap: 20 }}>
+        <GroupedSection>
+          <GroupedRow
+            icon="target"
+            title={presentation.title}
+            {...(presentation.usage === null ? {} : { subtitle: presentation.usage })}
+          />
+        </GroupedSection>
         <GroupedSection title={m(msg("Goal objective"))}>
           <Text
             fontSize={16}
@@ -95,11 +102,6 @@ function ThreadGoal(props: { readonly target: ScopedThreadRef }) {
             {presentation.objective}
           </Text>
         </GroupedSection>
-        {presentation.usage === null ? null : (
-          <GroupedSection title={m(msg("Usage"))}>
-            <GroupedRow icon="chart.bar.xaxis" title={presentation.usage} />
-          </GroupedSection>
-        )}
         <GroupedSection>
           <GroupedRow
             icon="doc.on.doc"
@@ -139,7 +141,7 @@ const uikit = () => (native ??= new T3UIKit());
 let sheet: ViewController | undefined;
 
 /** Opens the native goal sheet for a thread. Its React root is created once and reused. */
-function openGoalSheet(target: ScopedThreadRef, title: string): void {
+function openGoalSheet(target: ScopedThreadRef): void {
   dismissKeyboard();
   appAtomRegistry.set(targetAtom, target);
   if (sheet === undefined) {
@@ -153,7 +155,8 @@ function openGoalSheet(target: ScopedThreadRef, title: string): void {
   }
   uikit().presentSheet(
     sheet,
-    title,
+    // A native sheet keeps the title it opened with, so the goal's changing state is a row inside.
+    mNow(msg({ context: "title of a thread's goal sheet" })`Goal`),
     "",
     () => {},
     () => appAtomRegistry.set(targetAtom, null),
@@ -170,7 +173,7 @@ export function GoalPill(props: { readonly target: ScopedThreadRef }) {
   return (
     <View layout={{ alignItems: "center" }}>
       <Pressable
-        onPress={() => openGoalSheet(props.target, title)}
+        onPress={() => openGoalSheet(props.target)}
         accessibilityTitle={
           usage === null ? `${title}: ${objective}` : `${title}, ${usage}: ${objective}`
         }

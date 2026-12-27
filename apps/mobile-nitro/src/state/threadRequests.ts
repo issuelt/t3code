@@ -147,17 +147,13 @@ export const userInputAnswersAtom = (ref: ThreadRef, request: ThreadPendingUserI
   });
 
 /** The files on the request's other questions, which share one message's attachment limit. */
-export function otherQuestionAttachmentCount(
+export function otherQuestionAttachments(
   ref: ThreadRef,
   request: ThreadPendingUserInput,
   question: ThreadUserInputQuestion,
-): number {
-  return request.questions.reduce(
-    (count, other) =>
-      other.id === question.id
-        ? count
-        : count + readDraftAttachments(questionDraftKey(ref, request, other)).length,
-    0,
+) {
+  return request.questions.flatMap((other) =>
+    other.id === question.id ? [] : readDraftAttachments(questionDraftKey(ref, request, other)),
   );
 }
 
@@ -311,6 +307,11 @@ export function submitUserInput(ref: ThreadRef, request: ThreadPendingUserInput)
     );
     if (uploaded._tag === "Failed") {
       void showAlert(m(msg("Attachments are not ready")), uploaded.message);
+      return undefined;
+    }
+    // The question can close during the upload; its files have then left for the composer.
+    const pending = appAtomRegistry.get(environmentThreadDetails.pendingRequestsAtom(ref));
+    if (pending?.userInputs.some(({ requestId }) => requestId === request.requestId) === false) {
       return undefined;
     }
     const attachmentsByQuestionId: Record<string, UserInputAttachments[string]> = {};

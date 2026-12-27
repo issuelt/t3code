@@ -494,9 +494,10 @@ def goal_checks():
     root = dump()
     rows = {label: find(label, root, exact=True) is not None for label in ("Copy goal", "Resume goal", "Clear goal")}
     usage = find(r"184k / 500k tokens", root)
-    record("goal-sheet", "g1-goal-sheet", heading is not None and usage is not None and all(rows.values()),
+    state = find("Goal paused", root, exact=True)
+    record("goal-sheet", "g1-goal-sheet", heading is not None and usage is not None and state is not None and all(rows.values()),
            f"thread={opened}; pill={'shown' if pill is not None else 'missing'}; objective={'shown' if heading is not None else 'missing'}; "
-           f"usage={'shown' if usage is not None else 'missing'}; rows={rows}; texts={all_texts()[:25]}")
+           f"usage={'shown' if usage is not None else 'missing'}; state={'shown' if state is not None else 'missing'}; rows={rows}; texts={all_texts()[:25]}")
 
     # Clear goal closes the sheet and sends /goal clear; the composer's draft stays empty.
     clear = find("Clear goal", exact=True)
