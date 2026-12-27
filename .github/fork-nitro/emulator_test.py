@@ -683,7 +683,7 @@ def read_root(path):
     return subprocess.run(["adb", "exec-out", f"su 0 cat {path} 2>/dev/null"], capture_output=True, timeout=180).stdout
 
 
-def root(command):
+def as_root(command):
     adb("shell", "su 0 sh -c " + shlex.quote(command))
 
 
@@ -694,7 +694,7 @@ def write_root(path, data):
         handle.flush()
         adb("push", handle.name, "/data/local/tmp/seed")
     folder = os.path.dirname(path)
-    root(f"mkdir -p {folder} && cat /data/local/tmp/seed > {path} && "
+    as_root(f"mkdir -p {folder} && cat /data/local/tmp/seed > {path} && "
          f"chown $(stat -c %u:%g {OLD_FILES}) {folder} {path} && chcon $(stat -c %C {OLD_FILES}) {folder} {path}")
 
 
@@ -742,7 +742,7 @@ def seed_old_app():
         with open(local + "-wal", "rb") as handle:
             write_root(OLD_DATABASE + "-wal", handle.read())
         # Android rebuilds this index of the log.
-        root(f"rm -f {OLD_DATABASE}-shm")
+        as_root(f"rm -f {OLD_DATABASE}-shm")
         database.close()
     document = json.loads(read_root(OLD_DRAFTS))
     document["stickyModelSelection"] = MODEL
@@ -753,7 +753,7 @@ def seed_old_app():
     }
     write_root(OLD_DRAFTS, json.dumps(document).encode())
     write_root(OLD_REVIEWS, json.dumps({"version": 1, "drafts": REVIEWS}).encode())
-    root(f"chmod 000 {OLD_REVIEWS}")
+    as_root(f"chmod 000 {OLD_REVIEWS}")
     return scheme
 
 
@@ -925,7 +925,7 @@ def upgrade_checks():
     # 13. The unsent new chat waits in Nitro's list, also after a restart. The restart fetches the
     # reviews, which can be read now, and says nothing more.
     unread = nitro_file("pull-request-drafts.json")
-    root(f"chmod 600 {OLD_REVIEWS}")
+    as_root(f"chmod 600 {OLD_REVIEWS}")
     adb("shell", "am", "force-stop", FORK)
     launch()
     unsent = wait_for(re.escape(NEW_CHAT), 60, package=FORK)
@@ -946,7 +946,7 @@ def damaged_database_check():
     adb("shell", "monkey", "-p", FORK, "-c", "android.intent.category.LAUNCHER", "1")
     time.sleep(12)
     adb("shell", "am", "force-stop", FORK)
-    root(f"rm -f {OLD_DATABASE}-wal {OLD_DATABASE}-shm")
+    as_root(f"rm -f {OLD_DATABASE}-wal {OLD_DATABASE}-shm")
     write_root(OLD_DATABASE, b"not a database " * 1024)
     adb("shell", "monkey", "-p", FORK, "-c", "android.intent.category.LAUNCHER", "1")
     time.sleep(8)
