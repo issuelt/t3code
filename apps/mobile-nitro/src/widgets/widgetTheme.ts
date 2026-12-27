@@ -4,7 +4,8 @@ import {
   type MobileThemeVariables,
 } from "@t3tools/shared/mobileTheme";
 
-import type { ThemePreference } from "../state/preferences.logic.ts";
+import type { ThemeId, ThemePreference } from "../state/preferences.logic.ts";
+import { themeFor } from "../ui/theme.ts";
 
 export interface WidgetPalette {
   readonly background: string;
@@ -12,6 +13,7 @@ export interface WidgetPalette {
   readonly secondary: string;
   readonly track: string;
   readonly danger: string;
+  readonly accent: string;
 }
 
 export interface WidgetTheme {
@@ -20,10 +22,12 @@ export interface WidgetTheme {
   readonly dark: WidgetPalette;
 }
 
-export function createWidgetTheme(
-  mode: ThemePreference,
-  palettes: Readonly<Record<"light" | "dark", MobileThemeVariables>>,
-): WidgetTheme {
+/** The app's light and dark theme as the widgets draw them. */
+export function createWidgetTheme(preferences: {
+  readonly theme: ThemePreference;
+  readonly lightThemeId: ThemeId;
+  readonly darkThemeId: ThemeId;
+}): WidgetTheme {
   const palette = (variables: MobileThemeVariables): WidgetPalette => ({
     background: variables["--color-card"],
     foreground: variables["--color-foreground"],
@@ -33,6 +37,11 @@ export function createWidgetTheme(
       variables["--color-card"],
     ),
     danger: variables["--color-danger-foreground"],
+    accent: variables["--color-primary"],
   });
-  return { mode, light: palette(palettes.light), dark: palette(palettes.dark) };
+  return {
+    mode: preferences.theme,
+    light: palette(themeFor(preferences.lightThemeId, "light").variables),
+    dark: palette(themeFor(preferences.darkThemeId, "dark").variables),
+  };
 }

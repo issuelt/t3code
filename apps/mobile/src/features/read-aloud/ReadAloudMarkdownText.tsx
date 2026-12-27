@@ -12,7 +12,7 @@ import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import type { SelectableMarkdownTextProps } from "../../native/SelectableMarkdownText.types";
 import { alertReadAloudError, useReadAloudHighlight } from "./ReadAloudButton";
 import { useReadAloudSettings } from "./useReadAloudSettings";
-import { followReadAloud } from "./readAloudFollow";
+import { followReadAloud } from "@t3tools/client-runtime/read-aloud-follow";
 import { readAloudSelectionSource, readAloudTapSource } from "./readAloudTap";
 import { readAloudController } from "./playback";
 

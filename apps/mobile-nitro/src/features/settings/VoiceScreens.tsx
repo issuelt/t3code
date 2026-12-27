@@ -91,6 +91,7 @@ import {
   microphoneEntryKey,
   rememberMicrophones,
 } from "../voice/microphonePriority.ts";
+import { readAloudSupported } from "../readAloud/playback.ts";
 import { deviceMicrophoneOrder, useLocalSpeechAvailable } from "../voice/voiceSession.ts";
 import {
   ActionRow,
@@ -872,6 +873,18 @@ export function VoiceScreen() {
           onChange={(value) => void saveToggle("rawAudioEnabled", value)}
         />
       </GroupedSection>
+
+      {readAloudSupported ? (
+        <GroupedSection>
+          <GroupedRow
+            icon="speaker.wave.2"
+            title={m(msg("Read aloud"))}
+            subtitle={m(msg("Hear replies in a voice you choose"))}
+            chevron
+            onPress={() => navigation.push("ReadAloud")}
+          />
+        </GroupedSection>
+      ) : null}
 
       <GroupedSection>
         <GroupedRow

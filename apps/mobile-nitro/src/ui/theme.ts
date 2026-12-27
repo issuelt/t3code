@@ -302,9 +302,12 @@ function getAppearance() {
 }
 
 /** The chosen color theme for the current appearance, like apps/mobile's per-appearance themes. */
+export function useAppearance(): MobileThemeAppearance {
+  return useSyncExternalStore(subscribeAppearance, getAppearance) === "dark" ? "dark" : "light";
+}
+
 export function useTheme(): Theme {
-  const appearance =
-    useSyncExternalStore(subscribeAppearance, getAppearance) === "dark" ? "dark" : "light";
+  const appearance = useAppearance();
   const themeId = useAtomValue(preferencesAtom, (preferences) =>
     appearance === "dark" ? preferences.darkThemeId : preferences.lightThemeId,
   );

@@ -130,6 +130,15 @@ final class HybridT3MarkdownView: HybridT3MarkdownViewSpec {
     }
   }
 
+  // Read aloud plays on Android only, so nothing asks iOS to tint or report its text.
+  func setReadingHighlight(
+    blockStart: Double, blockEnd: Double, wordStart: Double, wordEnd: Double, blockColor: String, wordColor: String
+  ) throws {}
+
+  func setOnTextPress(listener: (any Callback<(Double), Void>)?) throws {}
+
+  func setOnReadFrom(label: String, listener: (any Callback<(Double), Void>)?) throws {}
+
   func setOnImagePress(listener: (any Callback<(String), Void>)?) throws {
     view.onImagePress = listener.map { listener in { url in listener.callAndForget(url) } }
   }

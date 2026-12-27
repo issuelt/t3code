@@ -1,8 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  filterPullRequestTestFiles,
+  filterPullRequestViewedFiles,
+  viewedFilePaths,
+} from "@t3tools/client-runtime/pull-request-file-filters";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { PullRequestDetail } from "@t3tools/contracts/pullRequest";
-import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { msg } from "gt-i18n";
 import { useCallback, useMemo, useState } from "react";
 
 import { useLocale, useMessages } from "../../i18n/messages.ts";
@@ -14,6 +19,7 @@ import {
   formatQueryError,
   pullRequests,
 } from "../../state/forge.ts";
+import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import {
   getCachedPullRequestDiffPages,
@@ -161,21 +167,80 @@ export function usePullRequestFilesViewed(params: PullRequestParams, pr: PullReq
     },
     [allowed, isViewed, key, server, supported, target],
   );
+  const toggledHere = useCallback((path: string) => presses?.has(path) === true, [presses]);
   return useMemo(
-    () => ({ supported: supported && allowed, isViewed, toggle, error }),
-    [allowed, error, isViewed, supported, toggle],
+    () => ({ supported: supported && allowed, isViewed, toggledHere, toggle, error }),
+    [allowed, error, isViewed, supported, toggle, toggledHere],
   );
 }
 
-export function withoutTestFiles(parsed: ReviewParsedDiff, hide: boolean): ReviewParsedDiff {
-  if (!hide || parsed.kind !== "files") return parsed;
-  const files = parsed.files.filter((file) => !isTestChangedFile(file.path));
-  if (files.length === parsed.files.length) return parsed;
+const PATH_SEPARATOR = "\0";
+
+/** The saved Hide test files and Hide viewed files choices, applied to `parsed`, with their menu. */
+export function usePullRequestFileFilter(
+  parsed: ReviewParsedDiff,
+  viewed: ReturnType<typeof usePullRequestFilesViewed>,
+  /** The file that was opened, which always shows. */
+  includePath?: string,
+) {
+  const m = useMessages();
+  const hideTests = useAtomValue(preferencesAtom, (p) => p.pullRequestHideTestFiles);
+  const wantsViewedHidden = useAtomValue(preferencesAtom, (p) => p.pullRequestHideViewedFiles);
+  const hideViewed = viewed.supported && wantsViewedHidden;
+  const withoutTests = useMemo(
+    () => filterPullRequestTestFiles(parsed, hideTests, includePath),
+    [parsed, hideTests, includePath],
+  );
+  const { hidden } = viewedFilePaths(
+    withoutTests,
+    (path) => hideViewed && viewed.isViewed(path),
+    // A file marked here stays until the screen closes, so marking it never pulls it away.
+    (path) => path === includePath || viewed.toggledHere(path),
+  );
+  // A string key keeps the same diff while the hidden files hold, so native rows are not rebuilt.
+  const hiddenKey = hidden.join(PATH_SEPARATOR);
+  const shown = useMemo(
+    () =>
+      hiddenKey
+        ? filterPullRequestViewedFiles(withoutTests, new Set(hiddenKey.split(PATH_SEPARATOR)))
+        : withoutTests,
+    [withoutTests, hiddenKey],
+  );
+  const group = m(msg("Files"));
+  const testsHidden = withoutTests !== parsed;
+  /** What the list says instead of files when the filters hide every loaded one. */
+  const emptyList = (hasMore: boolean) => {
+    if (shown.kind !== "files" || shown.files.length > 0) return null;
+    if (hidden.length > 0) {
+      return {
+        title: hasMore ? m(msg("No unviewed files loaded yet")) : m(msg("All files are hidden")),
+        detail: m(msg("Viewed files are hidden from this review.")),
+        actionLabel: m(msg("Show viewed files")),
+        filter: "hide-viewed",
+      };
+    }
+    if (!testsHidden) return null;
+    return {
+      title: hasMore ? m(msg("No non-test files loaded yet")) : m(msg("Only test files changed")),
+      detail: m(msg("Test files are hidden from this review.")),
+      actionLabel: m(msg("Show test files")),
+      filter: "hide-tests",
+    };
+  };
   return {
-    ...parsed,
-    files,
-    fileCount: files.length,
-    additions: files.reduce((total, file) => total + file.additions, 0),
-    deletions: files.reduce((total, file) => total + file.deletions, 0),
+    emptyList,
+    hiddenViewedCount: hidden.length,
+    parsed: shown,
+    hideTests,
+    items: [
+      { id: "hide-tests", title: m(msg("Hide test files")), group, on: hideTests },
+      ...(viewed.supported
+        ? [{ id: "hide-viewed", title: m(msg("Hide viewed files")), group, on: hideViewed }]
+        : []),
+    ],
+    select: (id: string) => {
+      if (id === "hide-tests") void savePreferences({ pullRequestHideTestFiles: !hideTests });
+      if (id === "hide-viewed") void savePreferences({ pullRequestHideViewedFiles: !hideViewed });
+    },
   };
 }

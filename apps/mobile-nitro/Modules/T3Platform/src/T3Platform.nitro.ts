@@ -327,4 +327,8 @@ export declare class T3Platform extends HybridObject {
    * the platform or launcher can't, as on iOS, where the user adds widgets themselves.
    */
   requestPinHomeWidget(key: string): boolean;
+  /** Asks the launcher to place a usage widget. False when it can't, as on iOS. */
+  requestPinUsageWidget(): boolean;
+  /** The placed usage widgets' ids, which key their own settings. Android only; empty on iOS. */
+  usageWidgetIds(): number[];
 }

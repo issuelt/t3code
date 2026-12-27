@@ -32,7 +32,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import {
   filterPullRequestTestFiles,
   shownPatchIndices,
-} from "../pull-requests/pullRequestFileFilters";
+} from "@t3tools/client-runtime/pull-request-file-filters";
 import { useHideTestFilesPreference } from "../pull-requests/usePullRequestFileFilter";
 
 const EMPTY_INLINE_REVIEW_COMMENTS = Object.freeze([]);

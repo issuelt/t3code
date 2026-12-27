@@ -18,13 +18,13 @@ import {
   collectSubscriptionWidgetQuotas,
   subscriptionWidgetAccountId,
   subscriptionWidgetAccountName,
-} from "../../widgets/androidSubscriptionUsageSnapshot";
+} from "@t3tools/client-runtime/usage-widget-snapshot";
 import {
   DEFAULT_WIDGET_CONFIGURATION,
   resolveWidgetPreferences,
   toggleWidgetSelection,
   type SubscriptionWidgetConfiguration,
-} from "../../widgets/subscriptionWidgetPreferences";
+} from "@t3tools/client-runtime/usage-widget-preferences";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { msg, T, useGT, useMessages } from "gt-react-native";

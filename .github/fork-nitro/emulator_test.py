@@ -1,4 +1,4 @@
-"""Drives the release's Nitro APK on an Android emulator: basic use, Home and the other fork features, then the in-place update from the React Native app it replaces.
+"""Drives the release's Nitro APK on an Android emulator: basic use, Home and the other fork features, formulas, the usage widget and read aloud, then the in-place update from the React Native app it replaces.
 
 Uses only adb, uiautomator dumps and screencap. Every step saves a screenshot, the view
 hierarchy and a line in results.json; a person still has to look at the screenshots.
@@ -10,6 +10,8 @@ the next launch. Step 14 repeats the update with a damaged settings database.
 Usage: emulator_test.py <nitro.apk> <old-app.apk> <out-dir> <pairing-url> <server-base-dir>
 """
 
+import collections
+import datetime
 import json
 import os
 import re
@@ -434,13 +436,21 @@ BANNER = "fixture-banner.png"
 
 def open_listed_thread(title):
     to_thread_list()
-    for _ in range(5):
-        row = find(re.escape(title))
+    unfolded = False
+    for _ in range(6):
+        root = dump()
+        row = find(re.escape(title), root)
         if row is not None:
             tap(row)
             time.sleep(3)
             return True
-        adb("shell", "input", "swipe", "540", "1700", "540", "900", "300")
+        # Running threads are folded into one row at the end of the list.
+        working = find(r"^Working$", root)
+        if working is not None and not unfolded:
+            tap(working)
+            unfolded = True
+        else:
+            adb("shell", "input", "swipe", "540", "1700", "540", "900", "300")
         time.sleep(1)
     return False
 
@@ -645,7 +655,419 @@ def selected_choice(title):
     return False
 
 
-for checks in (goal_checks, follow_up_checks, question_checks, routing_checks):
+def open_link(path):
+    adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", f"t3nitro://{path}", NITRO)
+    time.sleep(3)
+
+
+def scroll_to(pattern, tries=8):
+    for _ in range(tries):
+        node = find(pattern)
+        if node is not None:
+            return node
+        adb("shell", "input", "swipe", "540", "1600", "540", "900", "300")
+        time.sleep(1)
+    return find(pattern)
+
+
+def usage_widget_ids():
+    """Ids of placed usage widgets, from the system's widget service."""
+    text = adb("shell", "dumpsys", "appwidget", check=False)
+    placed = text.split("Widgets:", 1)[-1]
+    return [int(block.group(1)) for block in re.finditer(r"id=(\d+)(?:(?!\bid=).)*?SubscriptionUsageWidgetProvider", placed, re.S)]
+
+
+def bounds(node):
+    return tuple(map(int, re.findall(r"\d+", node.get("bounds"))))
+
+
+def screen_pixels():
+    return subprocess.run(["adb", "exec-out", "screencap"], capture_output=True, timeout=60).stdout
+
+
+def ink(raw, box):
+    """Pixels inside `box` that stand out from its background, as (x, y) in the box. `raw` is screen_pixels()."""
+    width, height = struct.unpack("<II", raw[:8])
+    pixels = memoryview(raw)[len(raw) - width * height * 4:]
+    left, top, right, bottom = box
+    # The rounded corners of a formula's card are no ink.
+    edge = 24
+    rows = [bytes(pixels[(y * width + left + edge) * 4:(y * width + right - edge) * 4]) for y in range(top, bottom)]
+    paper = collections.Counter(row[x:x + 3] for row in rows for x in range(0, len(row), 4)).most_common(1)[0][0]
+    return {(x // 4, y) for y, row in enumerate(rows) for x in range(0, len(row), 4)
+            if sum(abs(row[x + part] - paper[part]) for part in range(3)) > 150}
+
+
+def ink_height(marks):
+    return max(y for _, y in marks) - min(y for _, y in marks) + 1 if marks else 0
+
+
+def choose_percentage(option):
+    """Sets Percentage on the usage widget's page."""
+    open_link("settings/usage-widget")
+    row = scroll_to(r"^Percentage$", 12)
+    if row is None:
+        return False
+    tap(row)
+    return tap_option(option)
+
+
+def tap_option(title):
+    option = wait_for(title, 10, exact=True)
+    if option is None:
+        return False
+    tap(option)
+    time.sleep(1)
+    return True
+
+
+def on_home_screen(pattern, seconds=30):
+    """Goes to the launcher and looks for `pattern` on its pages. A widget may take a moment to follow."""
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    time.sleep(3)
+    deadline = time.time() + seconds
+    while True:
+        # A widget's own texts carry the app's package, so only the screen around them is the launcher's.
+        root = dump()
+        node = find(pattern, root) if find(r".", root, package=launcher_package()) is not None else None
+        if node is not None or time.time() > deadline:
+            return node
+        adb("shell", "input", "swipe", "900", "1200", "150", "1200", "300")
+        time.sleep(3)
+
+
+def fixture_database():
+    return sqlite3.connect(os.path.join(server_base, "userdata", "statev2.sqlite"), timeout=20)
+
+
+def latest_run(thread):
+    database = fixture_database()
+    row = database.execute("SELECT run_id, status FROM orchestration_v2_projection_runs WHERE thread_id = ? "
+                           "ORDER BY ordinal DESC LIMIT 1", (thread,)).fetchone()
+    database.close()
+    return row or (None, None)
+
+
+def leave_stop_unanswered(thread):
+    """Runs a real Replay turn on the server, then sets it going again with a Stop its agent has not
+    answered. Replay always answers, and a seeded run would end when the server starts."""
+    subprocess.run(["node", "apps/server/src/bin.ts", "thread", "send", thread, "Lift the twelve crates.",
+                    "--base-dir", server_base], capture_output=True, text=True, timeout=60, check=True)
+    deadline = time.time() + 40
+    run = None
+    while time.time() < deadline:
+        run, status = latest_run(thread)
+        if status == "completed" and run != "run:fixture-stop":
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError(f"the Replay turn did not finish: {latest_run(thread)}")
+    going = "status = 'running', completed_at = NULL, payload_json = json_set(payload_json, '$.status', 'running', '$.completedAt', json('null'))"
+    database = fixture_database()
+    with database:
+        database.execute(f"UPDATE orchestration_v2_projection_runs SET {going} WHERE run_id = ?", (run,))
+        database.execute(f"UPDATE orchestration_v2_projection_nodes SET {going} WHERE run_id = ? AND kind = 'root_turn'", (run,))
+        database.execute(f"UPDATE orchestration_v2_projection_provider_turns SET {going} WHERE thread_id = ?", (thread,))
+        database.execute(f"UPDATE orchestration_v2_projection_run_attempts SET {going.replace('completed_at = NULL, ', '')} WHERE run_id = ?", (run,))
+        ordinal = 1 + database.execute("SELECT MAX(ordinal) FROM orchestration_v2_turn_item_positions WHERE thread_id = ?", (thread,)).fetchone()[0]
+        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        item = f"fixture:turn-item:{thread}-stop"
+        payload = {"id": item, "threadId": thread, "runId": run, "nodeId": None, "providerThreadId": None, "providerTurnId": None,
+                   "nativeItemRef": None, "parentItemId": None, "ordinal": ordinal, "status": "completed", "title": None,
+                   "startedAt": now, "completedAt": now, "updatedAt": now, "type": "run_interrupt_request",
+                   "message": "Stop requested", "unresponsiveAt": now}
+        database.execute("INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json) "
+                         "VALUES (?, ?, ?, ?, 'run_interrupt_request', 'completed', ?, ?)", (item, thread, run, ordinal, now, json.dumps(payload)))
+        database.execute("INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal) VALUES (?, ?, ?)", (thread, item, ordinal))
+    database.close()
+
+
+def daily_parity_checks():
+    # Formulas are drawn; with Render math off, a reply shows them as typed.
+    opened = open_listed_thread("Work out the fixture ramp") and wait_for(r"The ramp loses height", 30) is not None
+    time.sleep(3)
+    # The formula's label is its source either way, so only the picture tells: an integral with a
+    # fraction stands more than twice as high as a line of text, which its plain source would be.
+    formula = find(r"^\$\$.*int_0") if opened else None
+    closing = find(r"^That third is the share")
+    picture = screen_pixels()
+    marks = ink(picture, bounds(formula)) if formula is not None else set()
+    line = ink_height(ink(picture, bounds(closing))) if closing is not None else 0
+    drawn = len(marks) > 1000 and line > 0 and ink_height(marks) > 2 * line
+    record("math-drawn", "h1-math-drawn", drawn,
+           f"thread={opened}; formula ink={len(marks)} pixels, {ink_height(marks)} high; a text line is {line} high")
+    math_drawn = results[-1]
+    open_link("settings/appearance")
+    row = scroll_to(r"^Render math$")
+    if row is not None:
+        tap(row)
+        time.sleep(2)
+        shot("h2a-math-setting")
+    open_listed_thread("Work out the fixture ramp")
+    source = wait_for(r"\$\$", 20)
+    # The same place without the setting must look different, so h1 saw the formula and nothing else.
+    same_place = ink(screen_pixels(), bounds(formula)) if formula is not None else marks
+    math_drawn["passed"] = math_drawn["passed"] and len(marks - same_place) > 1000
+    math_drawn["detail"] += f"; {len(marks - same_place)} of its pixels are gone with Render math off"
+    record("math-off", "h2-math-off", row is not None and source is not None,
+           f"setting={'shown' if row is not None else 'missing'}; source={'shown' if source is not None else 'missing'}; texts={all_texts()[:25]}")
+    open_link("settings/appearance")
+    row = scroll_to(r"^Render math$")
+    if row is not None:
+        tap(row)
+
+    # The page for the usage widget lists the accounts; Percentage: Used shows in its preview.
+    open_link("settings/usage-widget")
+    account = wait_for(r"^Codex · ", 40)
+    chosen = None
+    choose_percentage("Used")
+    open_link("settings/usage-widget")
+    for _ in range(8):
+        chosen = find(r"\d+% used$")
+        if chosen is not None:
+            break
+        adb("shell", "input", "swipe", "540", "700", "540", "1700", "300")
+        time.sleep(1)
+    record("usage-widget-page", "h3-usage-widget-page", account is not None and chosen is not None,
+           f"account={'shown' if account is not None else 'missing'}; preview in used percent={'shown' if chosen is not None else 'missing'}; texts={all_texts()[:30]}")
+
+    # Placed on the home screen it shows the same accounts, and its launcher settings open its page.
+    add = scroll_to(r"^Add to home screen$")
+    if add is not None:
+        tap(add)
+        time.sleep(4)
+        shot("h4a-pin-dialog")
+        confirm = find(r"^Add to home screen$|^Add automatically$|^Add$", package=launcher_package())
+        if confirm is not None:
+            tap(confirm)
+            time.sleep(3)
+    ids = usage_widget_ids()
+    placed = on_home_screen(r"\d+% used$")
+    shot("h4b-widget-placed")
+    # A new widget draws itself once. Only a refresh from the app makes it follow a later change.
+    launch()
+    changed = placed is not None and choose_percentage("Remaining")
+    followed = on_home_screen(r"\d+% left$") if changed else None
+    left_over = find(r"\d+% used$")
+    record("usage-widget-home", "h4-usage-widget-home",
+           bool(ids) and placed is not None and followed is not None and left_over is None,
+           f"placed widgets={ids}; used percent={'shown' if placed is not None else 'missing'}; Remaining chosen={changed}; "
+           f"widget followed={followed is not None and left_over is None}; texts={all_texts()[:30]}")
+    page = None
+    if ids:
+        adb("shell", "am", "start", "-n", f"{NITRO}/com.t3tools.nitrotrial.UsageWidgetConfigureActivity",
+            "--ei", "appWidgetId", str(ids[0]))
+        page = wait_for(r"^Home screen widget 1$", 20) or scroll_to(r"^Home screen widget 1$", 4)
+        shot("h4c-widget-settings")
+    results[-1]["passed"] = results[-1]["passed"] and page is not None
+    results[-1]["detail"] += f"; launcher settings open its page={page is not None}"
+    launch()
+
+    # An agent that has not answered Stop: the thread says so, and Force stop asks before it acts.
+    leave_stop_unanswered("fixture-stop")
+    opened = open_listed_thread("Stop the fixture crane")
+    silent = wait_for(r"^Not responding to Stop$", 30) if opened else None
+    button = find(r"^Force stop the agent$")
+    record("force-stop", "h5-force-stop", silent is not None and button is not None,
+           f"thread={opened}; status={'shown' if silent is not None else 'missing'}; "
+           f"Force stop={'shown' if button is not None else 'missing'}; texts={all_texts()[:25]}")
+    if button is not None:
+        tap(button)
+        asked = wait_for(r"^Force stop the agent\?$", 10) is not None
+        shot("h5a-force-stop-question")
+        confirmed = asked and tap_option("Force stop")
+        time.sleep(4)
+        shot("h5b-force-stopped")
+        after = latest_run("fixture-stop")[1]
+        gone = find(r"^Not responding to Stop$") is None
+        results[-1]["passed"] = results[-1]["passed"] and confirmed and after != "running" and gone
+        results[-1]["detail"] += f"; asked first={asked}; confirmed={confirmed}; run is then {after}; status gone={gone}"
+    launch()
+
+
+def launcher_package():
+    text = adb("shell", "cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.HOME", "-a", "android.intent.action.MAIN")
+    return text.strip().splitlines()[-1].split("/")[0]
+
+
+# Read aloud, against seed-nitro-read-aloud.ts and made-up-speech.mjs. The emulator has no speaker,
+# so the proof is the phone's media session, whose position only moves while audio data plays.
+READ_ALOUD_TITLE = "Read the harbor notes"
+
+
+def media_session():
+    """Nitro's media session as (is playing, position in ms), or None while it has none."""
+    text = adb("shell", "dumpsys", "media_session", check=False)
+    match = re.search(r"t3-read-aloud.*?PlaybackState \{state=(?:[A-Z_]+\()?(\d+).*?position=(\d+)", text, re.S)
+    return (match.group(1) == "3", int(match.group(2))) if match else None
+
+
+def speech_requests():
+    if server_base == "-":
+        return []
+    with open(os.path.join(server_base, "server.log"), errors="replace") as handle:
+        return [line.strip() for line in handle if line.startswith("made-up-speech:")]
+
+
+def tap_labelled(pattern, seconds=15):
+    node = wait_for(pattern, seconds)
+    if node is not None:
+        tap(node)
+    return node is not None
+
+
+def wait_playing(playing, seconds=15):
+    """Waits for the media session to play or pause. Needs no quiet screen, unlike `wait_for`."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        now = media_session()
+        if now is not None and now[0] == playing:
+            return True
+        time.sleep(1)
+    return False
+
+
+def moving(seconds=4):
+    """Whether audio plays on: the session plays and its position grows."""
+    first = media_session()
+    time.sleep(seconds)
+    second = media_session()
+    grew = first is not None and second is not None and second[0] and second[1] > first[1] + 1000
+    return grew, f"{first} -> {second}"
+
+
+def read_aloud_checks():
+    # Settings, Voice, Read aloud: choose a hosted provider on the paired computer.
+    adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "t3nitro://settings/voice", NITRO)
+    page = False
+    for _ in range(4):
+        row = find(r"^Read aloud$")
+        if row is not None:
+            tap(row)
+            page = wait_for(r"^Speech provider$", 15) is not None
+            break
+        adb("shell", "input", "swipe", "540", "1600", "540", "800", "300")
+        time.sleep(1)
+    shot("r1a-read-aloud-off")
+    chosen = page and tap_labelled(r"^Speech provider$")
+    if chosen:
+        time.sleep(2)
+        shot("r1b-speech-provider")
+        chosen = tap_labelled(r"^Grok TTS$") and tap_labelled(r"^Use Grok TTS$")
+    detail = wait_for(r"^Grok TTS via ", 20) if chosen else None
+    voice = wait_for(r"^Voice$", 20) if detail is not None else None
+    record("read-aloud-settings", "r1-read-aloud-settings", detail is not None and voice is not None,
+           f"page={page}; provider={'chosen' if detail is not None else 'missing'}; voices listed={voice is not None}; texts={all_texts()[:30]}")
+
+    # A finished reply has a speaker button. Its speech is made on the server and streamed here. The
+    # screen has to stay readable while it reads: a bar that keeps sending accessibility events never
+    # lets `uiautomator dump` (or TalkBack) settle, and the dump then finds nothing.
+    opened = open_listed_thread(READ_ALOUD_TITLE) and wait_for(r"The fixture harbor opens", 45) is not None
+    started = opened and tap_labelled(r"^Read aloud$") and wait_playing(True, 30)
+    playing, positions = moving()
+    shot("r2a-reading-aloud")
+    asked_at = time.time()
+    bar = find(r"^Reading aloud$") if started else None
+    read_in = time.time() - asked_at
+    still_playing = media_session()
+    record("reading-aloud", "r2-reading-aloud", playing and bar is not None and still_playing is not None and still_playing[0],
+           f"thread={opened}; plays={started}; session {positions}; screen read in {read_in:.1f} s while playing: "
+           f"bar={'shown' if bar is not None else 'missing'}; session then {still_playing}; server made {speech_requests()[-1:]}")
+
+    # Headphones pause it, which holds the position. The bar's own button then resumes and pauses.
+    adb("shell", "cmd", "media_session", "dispatch", "pause")
+    by_key = wait_playing(False)
+    before = media_session()
+    time.sleep(3)
+    held = by_key and before is not None and media_session() == before
+    paused = wait_for(r"^Paused$", 20)
+    # The reply's speaker button has the same label, but it stops a reading that plays. The bar is below it.
+    labelled = [n for n in dump().iter("node") if n.get("content-desc") == "Resume reading" or n.get("text") == "Resume reading"]
+    button = max(labelled, key=lambda n: int(re.findall(r"\d+", n.get("bounds"))[1]), default=None)
+    reply = find(r"The fixture harbor opens")
+    resumed = by_button = False
+    if button is not None:
+        tap(button)
+        resumed = wait_playing(True) and moving()[0]
+        tap(button)
+        by_button = wait_playing(False)
+    record("read-aloud-paused", "r3-read-aloud-paused", held and paused is not None and resumed and by_button,
+           f"paused by headphones={by_key}, held at {before}={held}; bar says Paused={paused is not None}; "
+           f"resumed by its button={resumed}; paused by its button={by_button}; session {media_session()}")
+
+    # A tap on a later word reads on from there: the server is asked for speech from that sentence, or
+    # the audio already made is opened there. The phone's stream starts at 0 again either way.
+    asked = len(speech_requests())
+    before = media_session()
+    playing = False
+    if button is not None and reply is not None:
+        tap(button)
+        playing = wait_playing(True)
+        left, top, right, bottom = map(int, re.findall(r"\d+", reply.get("bounds")))
+        adb("shell", "input", "tap", str(left + (right - left) // 3), str(top + (bottom - top) * 2 // 5))
+    time.sleep(4)
+    later = speech_requests()[asked:]
+    jumped, positions = moving(3)
+    after = media_session()
+    restarted = before is not None and after is not None and after[1] < before[1]
+    record("read-aloud-jump", "r4-read-aloud-jump",
+           playing and jumped and restarted and not any("fixture harbor opens" in line for line in later),
+           f"resumed={playing}; session before {before}, after {positions}; asked again for {later}")
+
+    # Off screen it reads on, with a media notification.
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    time.sleep(6)
+    background, positions = moving(5)
+    # Pause and Play off screen, where Android lets only a foreground service go on playing.
+    adb("shell", "cmd", "media_session", "dispatch", "pause")
+    held = wait_playing(False)
+    adb("shell", "cmd", "media_session", "dispatch", "play")
+    resumed, resumed_positions = (wait_playing(True) and moving(5)) or (False, "never played again")
+    adb("shell", "cmd", "statusbar", "expand-notifications")
+    time.sleep(3)
+    notified = "channel=t3_read_aloud" in adb("shell", "dumpsys", "notification", "--noredact", check=False)
+    shot("r5-read-aloud-background")
+    adb("shell", "cmd", "statusbar", "collapse")
+    launch()
+    time.sleep(3)
+    adb("shell", "cmd", "media_session", "dispatch", "pause")
+    stopped = tap_labelled(r"^Stop reading$", 20)
+    time.sleep(2)
+    record("read-aloud-background", "r5a-read-aloud-stopped",
+           background and held and resumed and notified and stopped and media_session() is None,
+           f"session off screen {positions}; paused there={held}, played on {resumed_positions}; notification={notified}; Stop tapped={stopped}; session after Stop={media_session()}")
+
+    # Swiped away while it reads: JavaScript ends with the screen, so Android itself has to stop.
+    again = tap_labelled(r"^Read aloud$") and wait_playing(True, 30)
+    reading, positions = moving(3)
+    served = "ReadAloudService" in adb("shell", "dumpsys", "activity", "services", NITRO, check=False)
+    adb("shell", "input", "keyevent", "KEYCODE_APP_SWITCH")
+    time.sleep(3)
+    shot("r6a-recent-apps")
+    # Injected swipes up do not remove the app there, so its Clear all button does, which ends the
+    # task the same way. It is left of the last app. `dumpsys activity recents` lists the tasks left.
+    task_gone = False
+    for _ in range(5):
+        clear = find(r"^Clear all$")
+        if clear is not None:
+            tap(clear)
+        else:
+            adb("shell", "input", "swipe", "250", "1200", "900", "1200", "400")
+        time.sleep(4)
+        task_gone = f"{NITRO}/" not in adb("shell", "dumpsys", "activity", "recents", check=False)
+        if task_gone:
+            break
+    after = media_session()
+    service_after = "ReadAloudService" in adb("shell", "dumpsys", "activity", "services", NITRO, check=False)
+    record("read-aloud-swiped-away", "r6-read-aloud-swiped-away",
+           again and reading and served and task_gone and after is None and not service_after,
+           f"reading={reading} {positions}; service={served}; task gone={task_gone}; then session={after}, service={service_after}")
+    launch()
+    time.sleep(8)
+    to_thread_list()
+
+
+for checks in (goal_checks, follow_up_checks, question_checks, routing_checks, daily_parity_checks, read_aloud_checks):
     try:
         checks()
     except Exception as error:  # A broken check must not hide the steps after it.

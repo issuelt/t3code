@@ -1,13 +1,22 @@
+import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-i18n";
 import { T3MarkdownView } from "app-t3markdown";
 import { memo, type ReactNode, useCallback, useLayoutEffect, useState } from "react";
 import { Platform } from "nitro-ui-core";
-import { registerView, type SharedViewProps, View, viewPropsSetters } from "nitro-ui-renderer";
+import {
+  Appearance,
+  registerView,
+  type SharedViewProps,
+  View,
+  viewPropsSetters,
+} from "nitro-ui-renderer";
 
 import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { preferencesAtom, readPreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { appearanceTypographyAtom, useAppearanceTypography } from "../../ui/fonts.ts";
 import { type Theme, useTheme } from "../../ui/theme.ts";
+import { bindReadAloudView, type ReadAloudTarget } from "../readAloud/readAloudView.ts";
 import {
   androidMathJson,
   joinLinksJson,
@@ -84,10 +93,11 @@ function preparedForRenderer(
   theme: Theme,
   variant: MarkdownStyleVariant | undefined,
   windowsDrivePaths: boolean | undefined,
+  drawsMath: boolean,
 ) {
   // A user bubble shows its math as written.
-  const text =
-    Platform.OS === "ios" && variant !== "userBubble" ? markdownWithWholeMath(source) : source;
+  const math = drawsMath && variant !== "userBubble";
+  const text = Platform.OS === "ios" && math ? markdownWithWholeMath(source) : source;
   const preparedText =
     variant === "forge"
       ? markdownWithoutFileLinks(text, Platform.OS === "ios")
@@ -95,8 +105,7 @@ function preparedForRenderer(
   return {
     preparedText,
     fileLinks: variant === "forge" ? "" : markdownLinksJson(preparedText, fileLinkColor(theme)),
-    mathJson:
-      Platform.OS === "android" && variant !== "userBubble" ? androidMathJson(preparedText) : "",
+    mathJson: Platform.OS === "android" && math ? androidMathJson(preparedText) : "",
   };
 }
 
@@ -125,6 +134,7 @@ export function prewarmMarkdown(
       theme,
       variant,
       windowsDrivePaths,
+      readPreferences().mathRenderingEnabled,
     );
     host.prewarm(preparedText, styleJson, fileLinks, width, mathJson);
   };
@@ -167,6 +177,8 @@ export interface MarkdownProps {
   /** Active native block slots (`{ [slotId]: heightPt }`) and layout callback. */
   readonly blockSlotsJson?: string;
   readonly onBlockSlotsLayout?: (layoutJson: string) => void;
+  /** The reply this is, when it can be read aloud. */
+  readonly readAloud?: ReadAloudTarget | undefined;
   /** Draws images alone on a line, as apps/mobile's image renderer does; else the renderer does. */
   readonly renderImage?: (image: MarkdownImage, index: number) => ReactNode;
 }
@@ -207,6 +219,7 @@ export const Markdown = memo(function Markdown(props: MarkdownProps) {
         onLinkPress={props.onLinkPress}
         linkMenusJson={props.linkMenusJson}
         onCite={props.onCite}
+        readAloud={props.readAloud}
         onLinkMenuAction={props.onLinkMenuAction}
         linksJson={props.linksJson}
         variant={props.variant}
@@ -237,6 +250,7 @@ export const Markdown = memo(function Markdown(props: MarkdownProps) {
             linkMenusJson={props.linkMenusJson}
             citationGroup={citationGroup}
             partIndex={index}
+            readAloud={props.readAloud}
             onLinkMenuAction={props.onLinkMenuAction}
             linksJson={props.linksJson}
             variant={props.variant}
@@ -262,6 +276,7 @@ const MarkdownText = memo(function MarkdownText(props: {
   readonly citationGroup?: CitationGroup | undefined;
   readonly partIndex?: number | undefined;
   readonly onCite?: MarkdownProps["onCite"];
+  readonly readAloud?: ReadAloudTarget | undefined;
   readonly onLinkMenuAction?: ((url: string, id: string) => void) | undefined;
   readonly linksJson?: string | undefined;
   readonly variant?: MarkdownStyleVariant | undefined;
@@ -277,17 +292,20 @@ const MarkdownText = memo(function MarkdownText(props: {
   const typography = useAppearanceTypography();
   const m = useMessages();
   const styleJson = markdownStyleJson(theme, m, typography, props.variant, props.windowsDrivePaths);
+  const drawsMath = useAtomValue(preferencesAtom, (p) => p.mathRenderingEnabled);
   const { preparedText, fileLinks, mathJson } = preparedForRenderer(
     props.text,
     theme,
     props.variant,
     props.windowsDrivePaths,
+    drawsMath,
   );
   const linksJson = joinLinksJson(props.linksJson ?? "", fileLinks);
   const {
     citationGroup,
     partIndex = 0,
     onCite,
+    readAloud,
     onLinkPress,
     onLinkMenuAction,
     onImagePress,
@@ -327,7 +345,16 @@ const MarkdownText = memo(function MarkdownText(props: {
       if (onBlockSlotsLayout !== undefined) {
         view.setOnBlockSlotsLayout(onBlockSlotsLayout);
       }
+      const unbindReadAloud =
+        readAloud === undefined
+          ? undefined
+          : bindReadAloudView(
+              view,
+              readAloud,
+              Appearance.getColorScheme() === "dark" ? "dark" : "light",
+            );
       return () => {
+        unbindReadAloud?.();
         citationGroup?.views.delete(partIndex);
         if (cite) view.setOnCite("", undefined);
         view.setOnLinkPress(undefined);
@@ -342,6 +369,7 @@ const MarkdownText = memo(function MarkdownText(props: {
       partIndex,
       m,
       onCite,
+      readAloud,
       onLinkPress,
       onLinkMenuAction,
       imagePress,
@@ -359,7 +387,7 @@ const MarkdownText = memo(function MarkdownText(props: {
       preserveSoftBreaks={props.variant === "userBubble"}
       mathJson={mathJson}
       mathScrollKey={mathJson && props.mathScrollKey ? `${props.mathScrollKey}:${partIndex}` : ""}
-      literalMath={props.variant === "userBubble"}
+      literalMath={!drawsMath || props.variant === "userBubble"}
       blockSlotsJson={props.blockSlotsJson ?? ""}
       markdown={preparedText}
       streaming={props.streaming ?? false}

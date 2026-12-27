@@ -4,7 +4,6 @@ import {
   reviewDraftReplacement,
 } from "@t3tools/client-runtime/pull-request-review-drafts";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -33,8 +32,8 @@ import { type ReviewDiffHandle, ReviewDiffView } from "../review/ReviewDiffView.
 import {
   pullRequestTarget,
   usePullRequestDiff,
+  usePullRequestFileFilter,
   usePullRequestFilesViewed,
-  withoutTestFiles,
 } from "./pullRequestDiff.ts";
 import { PullRequestFilesScreen } from "./PullRequestFilesScreen.tsx";
 import { guideFocusedRows } from "@t3tools/client-runtime/review-guide-tour";
@@ -61,7 +60,6 @@ export function PullRequestDiffScreen() {
   const reviewDraft = usePullRequestReviewDraft(params);
   const diff = usePullRequestDiff(params);
   const viewed = usePullRequestFilesViewed(params, detail);
-  const [hideTests, setHideTests] = useState(false);
   const defaultWordWrap = useAtomValue(preferencesAtom, (p) => p.codeWordBreak);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
@@ -74,7 +72,8 @@ export function PullRequestDiffScreen() {
   if (diffHead.scopeKey !== scopeKey || (diffHead.sha === null && detail?.headSha))
     setDiffHead({ scopeKey, sha: detail?.headSha ?? null });
   const staleDiff = Boolean(diffHead.sha && detail?.headSha && diffHead.sha !== detail.headSha);
-  const parsed = withoutTestFiles(diff.parsed, hideTests);
+  const fileFilter = usePullRequestFileFilter(diff.parsed, viewed, params.path || undefined);
+  const { parsed, hideTests } = fileFilter;
   const baseData = useMemo(
     () => getCachedNativeReviewDiffData({ parsedDiff: parsed, locale, resolve: m }),
     [parsed, locale, m],
@@ -165,8 +164,7 @@ export function PullRequestDiffScreen() {
 
   const targetPath = params.path || null;
   const target = targetPath ? data.files.find((file) => file.path === targetPath) : undefined;
-  const needsTargetPage =
-    targetPath !== null && target === undefined && !(hideTests && isTestChangedFile(targetPath));
+  const needsTargetPage = targetPath !== null && target === undefined;
   const { loadMore } = diff;
   // The opened file may sit on a later page. With no file shown (every loaded file is a hidden
   // test), the empty state has no scroll to load more from.
@@ -254,8 +252,7 @@ export function PullRequestDiffScreen() {
                     const file = data.files.find((entry) => entry.path === path);
                     if (file) scrollToChangedFile(file.id);
                   },
-                  hideTests,
-                  onToggleHideTests: () => setHideTests((hide) => !hide),
+                  viewed,
                 }}
               />
             ),
@@ -263,6 +260,7 @@ export function PullRequestDiffScreen() {
         ],
       };
 
+  const hiddenList = fileFilter.emptyList(diff.nextCursor !== null);
   const empty =
     data.rows.length === 0
       ? diff.error
@@ -273,7 +271,15 @@ export function PullRequestDiffScreen() {
           }
         : diff.pending
           ? { icon: "ellipsis", title: m(msg("Loading changes")), detail: "" }
-          : { icon: "doc", title: m(msg("No text changes")), detail: "" }
+          : hiddenList !== null
+            ? {
+                icon: "doc",
+                title: hiddenList.title,
+                detail: hiddenList.detail,
+                actionLabel: hiddenList.actionLabel,
+                onAction: () => fileFilter.select(hiddenList.filter),
+              }
+            : { icon: "doc", title: m(msg("No text changes")), detail: "" }
       : null;
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.codeBackground }}>
@@ -300,12 +306,7 @@ export function PullRequestDiffScreen() {
         }}
         filters={{
           items: [
-            {
-              id: "hide-tests",
-              title: m(msg("Hide test files")),
-              group: m(msg("Files")),
-              on: hideTests,
-            },
+            ...fileFilter.items,
             {
               id: "word-wrap",
               title: m(msg("Word wrap")),
@@ -314,8 +315,8 @@ export function PullRequestDiffScreen() {
             },
           ],
           onSelect: (id) => {
-            if (id === "hide-tests") setHideTests((hide) => !hide);
-            else setWordWrap((wrap) => !wrap);
+            if (id === "word-wrap") setWordWrap((wrap) => !wrap);
+            else fileFilter.select(id);
           },
         }}
       />

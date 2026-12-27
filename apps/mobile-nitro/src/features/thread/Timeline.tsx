@@ -108,6 +108,7 @@ import {
   citeSelection,
   openQuoteAssistantMessageSheet,
 } from "./AssistantCitationSheet.tsx";
+import { ReadAloudButton, useReadAloudTarget } from "../readAloud/ReadAloudButton.tsx";
 import { ForkButton } from "./ForkButton.tsx";
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle.tsx";
 import { MessageMarkdown, useThreadLinkPress } from "./MessageMarkdown.tsx";
@@ -1233,6 +1234,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
   const onCite = useCiteSelection(message.id);
   const text = liveText ?? message.text;
   const shownText = useMemo(() => blankCodexQuestionFences(text), [text]);
+  const readAloud = useReadAloudTarget(threadRef, message.id, shownText, props.showMeta);
   const attachments = message.attachments ?? [];
   const hasText = text.trim().length > 0;
   if (!hasText && attachments.length === 0) return null;
@@ -1246,6 +1248,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
           streaming={message.streaming}
           mediaSizes={message.mediaSizes}
           onCite={onCite}
+          readAloud={readAloud}
           reply={message.projectedItem}
         />
       ) : null}
@@ -1293,6 +1296,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
           {message.projectedItem ? (
             <ForkButton threadRef={threadRef} projectedItem={message.projectedItem} />
           ) : null}
+          {readAloud === undefined ? null : <ReadAloudButton target={readAloud} />}
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
             {formatMessageTime(message.updatedAt)}
           </Text>

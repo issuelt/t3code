@@ -6,7 +6,7 @@ import {
   filterPullRequestViewedFiles,
   shownPatchIndices,
   viewedFilePaths,
-} from "./pullRequestFileFilters";
+} from "@t3tools/client-runtime/pull-request-file-filters";
 
 function patch(path: string) {
   return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`;

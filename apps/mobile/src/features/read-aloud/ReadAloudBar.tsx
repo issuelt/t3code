@@ -25,7 +25,11 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { alertReadAloudError } from "./ReadAloudButton";
 import { useReadAloudSettings } from "./useReadAloudSettings";
 import { readAloudController } from "./playback";
-import { getReadAloudAway, scrollToReadAloud, subscribeReadAloudAway } from "./readAloudFollow";
+import {
+  getReadAloudAway,
+  scrollToReadAloud,
+  subscribeReadAloudAway,
+} from "@t3tools/client-runtime/read-aloud-follow";
 
 // The same meter as web's player: newest level on the right, bars resting at a fifth.
 const WAVEFORM_BAR_COUNT = 24;

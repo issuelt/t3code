@@ -19,6 +19,7 @@ export {
   type NavigationFilter,
   type NavigationMenuItem,
 } from "./NavigationBarItems.nitro";
+export { LevelMeterView } from "./LevelMeterView.nitro";
 export { MenuButton } from "./MenuButton.nitro";
 export { ModalScreen } from "./ModalScreen.nitro";
 export { QrScannerView } from "./QrScannerView.nitro";
