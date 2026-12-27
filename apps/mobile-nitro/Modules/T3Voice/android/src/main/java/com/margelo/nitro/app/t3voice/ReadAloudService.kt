@@ -83,7 +83,7 @@ internal class ReadAloudSession(
     if (media == null) {
       media = MediaSession(context, "t3-read-aloud").apply {
         setCallback(object : MediaSession.Callback() {
-          override fun onPlay() = onAction("play")
+          override fun onPlay() = play()
           override fun onPause() = onAction("pause")
           override fun onStop() = onAction("stop")
           override fun onCustomAction(action: String, extras: Bundle?) = onAction(action)
@@ -109,7 +109,21 @@ internal class ReadAloudSession(
     ReadAloudService.onAction = onAction
     ReadAloudService.onHostGone = onHostGone
     ReadAloudService.notification = notification(context, text)
+    ReadAloudService.isPaused = isPaused
     runCatching { context.startService(Intent(context, ReadAloudService::class.java)) }
+  }
+
+  /** Android 15 refuses the audio to an app off screen, so the service comes to the foreground first. */
+  private fun play() {
+    val context = context ?: return
+    val service = Intent(context, ReadAloudService::class.java).setAction("play")
+    val asked = ReadAloudService.notification != null && runCatching { context.startService(service) }.getOrNull() != null
+    if (!asked) onAction("play")
+  }
+
+  /** The audio was refused, so a reading that stays paused gives the foreground back. */
+  fun refused() {
+    if (isPaused) ReadAloudService.running?.leaveForeground()
   }
 
   fun setPaused(paused: Boolean) {
@@ -117,6 +131,7 @@ internal class ReadAloudSession(
     val text = text ?: return
     if (paused == isPaused) return
     isPaused = paused
+    ReadAloudService.isPaused = paused
     showState()
     main.removeCallbacks(stopAfterPause)
     if (!paused) {
@@ -129,7 +144,7 @@ internal class ReadAloudSession(
     val next = notification(context, text)
     ReadAloudService.notification = next
     // Android lets the user swipe a media notification away only once no service holds it.
-    ReadAloudService.running?.let { ServiceCompat.stopForeground(it, ServiceCompat.STOP_FOREGROUND_DETACH) }
+    ReadAloudService.running?.leaveForeground()
     context.getSystemService(NotificationManager::class.java)?.notify(ReadAloudService.NOTIFICATION_ID, next)
   }
 
@@ -248,20 +263,21 @@ class ReadAloudService : Service() {
       return START_NOT_STICKY
     }
     val action = intent?.action
-    if (action != null) {
-      onAction?.invoke(action)
-      return START_NOT_STICKY
+    if (action == "play" || (action == null && !isPaused)) {
+      runCatching {
+        ServiceCompat.startForeground(
+          this,
+          NOTIFICATION_ID,
+          shown,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+        )
+      }
     }
-    runCatching {
-      ServiceCompat.startForeground(
-        this,
-        NOTIFICATION_ID,
-        shown,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-      )
-    }
+    if (action != null) onAction?.invoke(action)
     return START_NOT_STICKY
   }
+
+  fun leaveForeground() = ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
 
   override fun onTaskRemoved(rootIntent: Intent?) {
     onHostGone?.invoke()
@@ -278,6 +294,7 @@ class ReadAloudService : Service() {
     const val NOTIFICATION_ID = 0x7EAD
     var running: ReadAloudService? = null
     var notification: Notification? = null
+    var isPaused = false
     var onAction: ((String) -> Unit)? = null
     var onHostGone: (() -> Unit)? = null
   }

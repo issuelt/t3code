@@ -320,7 +320,10 @@ class HybridSpeechPlayer : HybridSpeechPlayerSpec() {
   override fun startSession(text: SpeechSessionText, background: Boolean): Boolean {
     if (!hasFocus) {
       hasFocus = audioManager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-      if (!hasFocus) return false
+      if (!hasFocus) {
+        onMain { session.refused() }
+        return false
+      }
     }
     onMain { session.start(context, text, background) }
     return true
