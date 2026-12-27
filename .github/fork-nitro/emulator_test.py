@@ -4,7 +4,8 @@ Uses only adb, uiautomator dumps and screencap. Every step saves a screenshot, t
 hierarchy and a line in results.json; a person still has to look at the screenshots.
 Steps 7 to 13 put the last React Native release on a clean slate, pair it, change its settings,
 leave drafts, install Nitro over it and check that Nitro keeps the computer, its login, the
-settings and the drafts.
+settings and the drafts. One file cannot be read at first, so Nitro has to say so and fetch it on
+the next launch. Step 14 repeats the update with a damaged settings database.
 
 Usage: emulator_test.py <nitro.apk> <old-app.apk> <out-dir> <pairing-url> <server-base-dir>
 """
@@ -440,19 +441,28 @@ def read_root(path):
     return subprocess.run(["adb", "exec-out", f"su 0 cat {path} 2>/dev/null"], capture_output=True, timeout=180).stdout
 
 
+def root(command):
+    adb("shell", "su 0 sh -c " + shlex.quote(command))
+
+
 def write_root(path, data):
-    """Replaces a private file's content, so it keeps its owner and label."""
+    """Writes an app's private file with the owner and label of the app's own files."""
     with tempfile.NamedTemporaryFile() as handle:
         handle.write(data)
         handle.flush()
         adb("push", handle.name, "/data/local/tmp/seed")
-    adb("shell", "su 0 sh -c " + shlex.quote(f"cat /data/local/tmp/seed > {path}"))
+    folder = os.path.dirname(path)
+    root(f"mkdir -p {folder} && cat /data/local/tmp/seed > {path} && "
+         f"chown $(stat -c %u:%g {OLD_FILES}) {folder} {path} && chcon $(stat -c %C {OLD_FILES}) {folder} {path}")
 
 
 OLD_FILES = f"/data/data/{FORK}/files"
 OLD_DATABASE = f"{OLD_FILES}/SQLite/t3code-client.db"
 OLD_DRAFTS = f"{OLD_FILES}/composer-drafts/drafts.json"
+OLD_REVIEWS = f"{OLD_FILES}/pull-request-drafts/drafts.json"
+NITRO_FILES = f"/data/data/{FORK}/cache/t3code"
 NEW_CHAT = "Unsent new chat 5823 kept"
+REVIEWS = {"[\"fixture\",\"t3code\",\"\",\"example/repo\",7]": {"summary": "Fixture review 6391", "comment": "", "comments": []}}
 MODEL = {"instanceId": "devReplay", "model": "multi-turn"}
 # Old settings beside the color scheme, which step 8 picks in the app itself. The first four have
 # another name in Nitro. Every value differs from Nitro's default.
@@ -478,6 +488,8 @@ def seed_old_app():
             with open(local + suffix, "wb") as handle:
                 handle.write(read_root(OLD_DATABASE + suffix))
         database = sqlite3.connect(local)
+        # The new settings stay in the write-ahead log, as after a stop on a real phone.
+        database.execute("PRAGMA wal_autocheckpoint = 0")
         payload = json.loads(database.execute("SELECT payload FROM client_preferences").fetchone()[0])
         scheme = payload.get("themeMode")
         payload.update(OLD_SETTINGS)
@@ -485,10 +497,11 @@ def seed_old_app():
             payload.pop(key, None)
         database.execute("UPDATE client_preferences SET payload = ?", (json.dumps(payload),))
         database.commit()
+        with open(local + "-wal", "rb") as handle:
+            write_root(OLD_DATABASE + "-wal", handle.read())
+        # Android rebuilds this index of the log.
+        root(f"rm -f {OLD_DATABASE}-shm")
         database.close()
-        with open(local, "rb") as handle:
-            write_root(OLD_DATABASE, handle.read())
-        adb("shell", f"su 0 rm -f {OLD_DATABASE}-wal {OLD_DATABASE}-shm")
     document = json.loads(read_root(OLD_DRAFTS))
     document["stickyModelSelection"] = MODEL
     document["drafts"]["new-task:fixture"] = {
@@ -497,7 +510,31 @@ def seed_old_app():
         "workspaceSelection": {"mode": "worktree", "branch": "main", "worktreePath": None},
     }
     write_root(OLD_DRAFTS, json.dumps(document).encode())
+    write_root(OLD_REVIEWS, json.dumps({"version": 1, "drafts": REVIEWS}).encode())
+    root(f"chmod 000 {OLD_REVIEWS}")
     return scheme
+
+
+def nitro_file(name):
+    raw = read_root(f"{NITRO_FILES}/{name}")
+    return json.loads(raw) if raw else {}
+
+
+def launcher():
+    """The home screen icon's activity, which has to stay for the icon to stay in place."""
+    return adb("shell", "cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN",
+               "-c", "android.intent.category.LAUNCHER", FORK, check=False).split()[-1:]
+
+
+def wait_for_notice(seconds):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        notice = find(r"^Some old data is missing$", package=FORK)
+        if notice is not None:
+            return notice
+        dismiss_permission_prompts()
+        time.sleep(2)
+    return None
 
 
 def upgrade_checks():
@@ -594,20 +631,33 @@ def upgrade_checks():
     # 9. Nitro installs over it with the same package id and signature and lists the computer
     # without pairing again.
     before = adb("shell", "dumpsys", "package", FORK, check=False)
+    icon = launcher()
     proc = subprocess.run(["adb", "install", "-r", nitro_apk], capture_output=True, text=True, timeout=300)
     after = adb("shell", "dumpsys", "package", FORK, check=False)
     version = lambda text: re.findall(r"versionCode=\d+|versionName=\S+", text)[:2]
     launch(FORK)
     clear_system_dialogs()
+    # The unreadable reviews are named once; everything else came along behind the dialog.
+    notice = wait_for_notice(60)
+    named = find(r"Unsent pull request reviews", package=FORK) is not None
+    only = find(r"Paired computers|Unsent messages|\u2022 Settings", package=FORK) is None
+    shot("09a-notice")
+    dump("09a-notice")
+    close = find("OK", exact=True, package=FORK) if notice is not None else None
+    if close is not None:
+        tap(close)
+        time.sleep(2)
     listed = wait_for(THREAD_TITLE, 90, package=FORK)
     dismiss_permission_prompts()
     listed = listed or wait_for(THREAD_TITLE, 15, package=FORK)
     pair_form = next((n for n in (find("Connect locally instead", exact=True, package=FORK), find("Pairing code", exact=True, package=FORK),
                                   find("Add environment", exact=True, package=FORK)) if n is not None), None)
-    record(9, "09-upgraded", proc.returncode == 0 and listed is not None and pair_form is None,
+    record(9, "09-upgraded", proc.returncode == 0 and listed is not None and pair_form is None
+           and close is not None and named and only and launcher() == icon,
            f"install={proc.returncode} {(proc.stdout + proc.stderr).strip()[-200:]}; before={version(before)}; "
            f"after={version(after)}; thread row={'found' if listed is not None else 'missing'}; "
-           f"pairing form={'shown' if pair_form is not None else 'absent'}; import log={import_log()}; "
+           f"pairing form={'shown' if pair_form is not None else 'absent'}; notice={'shown' if notice is not None else 'missing'}, "
+           f"names the reviews={named}, only them={only}; launcher={icon} -> {launcher()}; import log={import_log()}; "
            f"texts={all_texts()[:20]}")
 
     # 10. The thread opens with its messages, so the imported login reaches the server.
@@ -624,27 +674,65 @@ def upgrade_checks():
            f"draft={'kept' if kept is not None else 'missing'}; editors={[labels(n) for n in editors(package=FORK)]}")
 
     # 12. Nitro uses the old app's settings. Its own file is the proof; the screenshot shows the look.
-    saved = json.loads(read_root(f"/data/data/{FORK}/cache/t3code/preferences.json"))
+    saved = nitro_file("preferences.json")
     wrong = {key: saved.get(key) for key, value in NEW_SETTINGS.items() if saved.get(key) != value}
     adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "t3nitro://settings/appearance", FORK)
     time.sleep(5)
     record(12, "12-upgraded-settings", not wrong, f"settings checked={len(NEW_SETTINGS)}; wrong={wrong}")
 
-    # 13. The unsent new chat waits in Nitro's list, also after a restart.
+    # 13. The unsent new chat waits in Nitro's list, also after a restart. The restart fetches the
+    # reviews, which can be read now, and says nothing more.
+    unread = nitro_file("pull-request-drafts.json")
+    root(f"chmod 600 {OLD_REVIEWS}")
     adb("shell", "am", "force-stop", FORK)
     launch()
     unsent = wait_for(re.escape(NEW_CHAT), 60, package=FORK)
+    again = wait_for_notice(6)
+    reviews = nitro_file("pull-request-drafts.json").get("drafts")
     # Not a check: whether Android lets the old app back over Nitro without a reinstall.
     back = subprocess.run(["adb", "install", "-r", fork_apk], capture_output=True, text=True, timeout=300)
-    record(13, "13-upgraded-new-chat", unsent is not None,
-           f"new chat={'listed' if unsent is not None else 'missing'}; texts={all_texts()[:20]}; "
+    record(13, "13-upgraded-new-chat", unsent is not None and unread == {} and reviews == REVIEWS and again is None,
+           f"new chat={'listed' if unsent is not None else 'missing'}; reviews before the restart={unread}, after={reviews}; "
+           f"notice={'shown again' if again is not None else 'not repeated'}; import log={import_log()}; texts={all_texts()[:20]}; "
            f"old app over Nitro={(back.stdout + back.stderr).strip()[-200:]}")
 
 
-try:
-    upgrade_checks()
-except Exception as error:  # noqa: BLE001 - every failure must still reach results.json.
-    results.append({"step": "upgrade", "passed": False, "detail": f"upgrade checks stopped: {error!r}"})
+def damaged_database_check():
+    # 14. With a damaged database the old app saves its settings beside it. Nitro takes those.
+    adb("uninstall", FORK)
+    adb("install", fork_apk)
+    adb("shell", "monkey", "-p", FORK, "-c", "android.intent.category.LAUNCHER", "1")
+    time.sleep(12)
+    adb("shell", "am", "force-stop", FORK)
+    root(f"rm -f {OLD_DATABASE}-wal {OLD_DATABASE}-shm")
+    write_root(OLD_DATABASE, b"not a database " * 1024)
+    adb("shell", "monkey", "-p", FORK, "-c", "android.intent.category.LAUNCHER", "1")
+    time.sleep(8)
+    dismiss_permission_prompts()
+    adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "t3code-preview://settings/appearance", FORK)
+    dark = wait_for(r"^Dark appearance$", 45, package=FORK)
+    if dark is not None:
+        tap(dark)
+        time.sleep(4)
+    shot("14a-old-app-dark")
+    dump("14a-old-app-dark")
+    adb("shell", "am", "force-stop", FORK)
+    still_damaged = read_root(OLD_DATABASE).startswith(b"not a database")
+    adb("install", "-r", nitro_apk)
+    # The old app's link opens Nitro too.
+    adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "t3code-preview://settings/appearance", FORK)
+    notice = wait_for_notice(12)
+    theme = nitro_file("preferences.json").get("theme")
+    record(14, "14-damaged-database", still_damaged and theme == "dark" and notice is None,
+           f"dark picked in the old app={dark is not None}; database still damaged={still_damaged}; theme={theme}; "
+           f"notice={'shown' if notice is not None else 'absent'}; import log={import_log()}; texts={all_texts()[:20]}")
+
+
+for step, checks in (("upgrade", upgrade_checks), ("damaged database", damaged_database_check)):
+    try:
+        checks()
+    except Exception as error:  # noqa: BLE001 - every failure must still reach results.json.
+        results.append({"step": step, "passed": False, "detail": f"{step} checks stopped: {error!r}"})
 
 with open(os.path.join(out, "results.json"), "w") as handle:
     json.dump(results, handle, indent=2)

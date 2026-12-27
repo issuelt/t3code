@@ -30,6 +30,7 @@ class MainActivity : NitroActivity() {
     }
     WindowCompat.setDecorFitsSystemWindows(window, false)
     AndroidNavigationChrome.applyWindowChrome(this)
+    ForkLegacyImport.showNotice(this)
     if (savedInstanceState == null && !launchedFromHistory) {
       forwardIntent(intent)
     }
