@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_WIDGET_CONFIGURATION } from "@t3tools/client-runtime/usage-widget-preferences";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import {
@@ -152,6 +153,14 @@ describe("decodePreferences", () => {
       microphones: [{ kind: "bluetooth", uid: "bt-1", name: "AirPods Pro" }, { kind: "builtIn" }],
       dictationEnabled: false,
       rawAudioEnabled: true,
+      pullRequestHideTestFiles: true,
+      pullRequestHideViewedFiles: true,
+      pullRequestActivityVisibility: { bots: true, resolved: true },
+      mathRenderingEnabled: false,
+      subscriptionWidgets: {
+        defaults: { ...DEFAULT_WIDGET_CONFIGURATION, percentage: "used" },
+        widgets: { "7": { ...DEFAULT_WIDGET_CONFIGURATION, density: "compact" } },
+      },
       liveActivitiesEnabled: false,
       notificationsOnlyWhenNeeded: true,
       streamingHapticsEnabled: true,

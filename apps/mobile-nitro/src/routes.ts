@@ -419,6 +419,8 @@ export type SettingsRoutes = {
   McpServer: undefined;
   McpServerVariable: { readonly variableId: number };
   HomeWidgets: undefined;
+  /** `widgetId` opens one placed widget; without it, the defaults. */
+  UsageWidget: { readonly widgetId?: string } | undefined;
   ScheduledTask: {
     readonly environmentId: EnvironmentId;
     readonly taskId: string | null;

@@ -1,5 +1,5 @@
 import type * as Atom from "effect/reactivity/Atom";
-import type { WidgetPresentations } from "./androidSubscriptionUsageSnapshot";
+import type { WidgetPresentations } from "@t3tools/client-runtime/usage-widget-snapshot";
 import type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
 
 /** Only Android widgets read saved preferences; see androidWidgetSnapshot.android.ts. */

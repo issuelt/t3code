@@ -11,14 +11,14 @@ import {
   collectSubscriptionWidgetQuotas,
   androidWidgetRefreshDeadlines,
   withAndroidWidgetSnapshots,
-} from "./androidSubscriptionUsageSnapshot";
+} from "@t3tools/client-runtime/usage-widget-snapshot";
 import { buildSubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
 import {
   DEFAULT_WIDGET_CONFIGURATION,
   resolveWidgetPreferences,
   toggleWidgetSelection,
   type SubscriptionWidgetConfiguration,
-} from "./subscriptionWidgetPreferences";
+} from "@t3tools/client-runtime/usage-widget-preferences";
 
 const checkedAt = "2026-10-10T12:00:00.000Z";
 const now = Date.parse(checkedAt);

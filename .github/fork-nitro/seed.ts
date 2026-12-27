@@ -9,6 +9,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
 import { seedNitroForkFeatures } from "./seed-nitro-fork-features.ts";
+import { seedNitroDailyParity } from "./seed-nitro-daily-parity.ts";
 import { seedNitroGoalAndQuestions } from "./seed-nitro-goal-and-questions.ts";
 
 const { SHOWCASE_PROJECTS, seedShowcaseEnvironment } = (await import(
@@ -43,6 +44,7 @@ if (command === "workspace") {
   };
   seedNitroForkFeatures(fixture);
   seedNitroGoalAndQuestions(fixture);
+  seedNitroDailyParity(fixture);
   const threads = database
     .prepare("SELECT thread_id, title FROM projection_threads ORDER BY updated_at DESC")
     .all();

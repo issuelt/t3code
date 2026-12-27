@@ -5,7 +5,8 @@
 # Run it from the root of the checkout under test.
 set -euo pipefail
 
-seed="$(cd "$(dirname "$0")" && pwd)/seed.ts"
+here="$(cd "$(dirname "$0")" && pwd)"
+seed="$here/seed.ts"
 
 command="$1"
 base="$2"
@@ -24,7 +25,8 @@ stop() {
 
 start() {
   # VITE_DEV_SERVER_URL makes a source server register the free Replay (dev) provider.
-  VITE_DEV_SERVER_URL=http://127.0.0.1:5733 node apps/server/src/bin.ts serve \
+  # The import answers a made-up usage limit source, so the usage widget has accounts to show.
+  VITE_DEV_SERVER_URL=http://127.0.0.1:5733 node --import "$here/made-up-limits.mjs" apps/server/src/bin.ts serve \
     --host 0.0.0.0 --port "$port" --base-dir "$base" --no-browser --log-level info \
     "$workspace" >>"$log" 2>&1 &
   echo $! >"$pid_file"

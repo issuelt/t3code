@@ -24,8 +24,8 @@ import type { ReviewRenderableFile } from "../review/reviewModel.ts";
 import {
   pullRequestTarget,
   usePullRequestDiff,
+  usePullRequestFileFilter,
   usePullRequestFilesViewed,
-  withoutTestFiles,
 } from "./pullRequestDiff.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 
@@ -173,8 +173,8 @@ export interface PullRequestFilesInspector {
   readonly diff?: ReturnType<typeof usePullRequestDiff>;
   readonly selectedPath?: string | null;
   readonly onSelectPath?: (path: string) => void;
-  readonly hideTests?: boolean;
-  readonly onToggleHideTests?: () => void;
+  /** The diff's viewed marks, so a file marked there stays listed here. */
+  readonly viewed?: ReturnType<typeof usePullRequestFilesViewed>;
 }
 
 /** apps/mobile's PullRequestFiles: the changed files by directory, each opening the diff there. */
@@ -192,14 +192,13 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
   );
   const ownDiff = usePullRequestDiff(params);
   const diff = inspector?.diff ?? ownDiff;
-  const viewed = usePullRequestFilesViewed(params, detail);
-  const [ownHideTests, setOwnHideTests] = useState(false);
-  const hideTests = inspector?.hideTests ?? ownHideTests;
-  const toggleHideTests = inspector?.onToggleHideTests ?? (() => setOwnHideTests((hide) => !hide));
+  const ownViewed = usePullRequestFilesViewed(params, detail);
+  const viewed = inspector?.viewed ?? ownViewed;
   const selectedPath = inspector?.selectedPath ?? null;
   const onSelectPath = inspector?.onSelectPath;
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const parsed = withoutTestFiles(diff.parsed, hideTests);
+  const fileFilter = usePullRequestFileFilter(diff.parsed, viewed);
+  const { parsed, hideTests } = fileFilter;
   const [rows] = useState(
     () =>
       new ListDataSource<Rows>({
@@ -315,15 +314,8 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
         <NavigationBar
           {...(inspector === undefined ? {} : { title: { text: m(msg("Files changed")) } })}
           filters={{
-            items: [
-              {
-                id: "hide-tests",
-                title: m(msg("Hide test files")),
-                group: m(msg("Files")),
-                on: hideTests,
-              },
-            ],
-            onSelect: toggleHideTests,
+            items: fileFilter.items,
+            onSelect: fileFilter.select,
           }}
         />
         <List

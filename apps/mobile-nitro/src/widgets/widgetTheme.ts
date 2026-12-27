@@ -12,6 +12,7 @@ export interface WidgetPalette {
   readonly secondary: string;
   readonly track: string;
   readonly danger: string;
+  readonly accent: string;
 }
 
 export interface WidgetTheme {
@@ -33,6 +34,7 @@ export function createWidgetTheme(
       variables["--color-card"],
     ),
     danger: variables["--color-danger-foreground"],
+    accent: variables["--color-primary"],
   });
   return { mode, light: palette(palettes.light), dark: palette(palettes.dark) };
 }

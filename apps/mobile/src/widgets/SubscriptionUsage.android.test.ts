@@ -31,7 +31,7 @@ vi.mock("expo-widgets", () => ({
 
 import { SubscriptionUsage } from "./SubscriptionUsage.android";
 import type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
-import { DEFAULT_WIDGET_CONFIGURATION } from "./subscriptionWidgetPreferences";
+import { DEFAULT_WIDGET_CONFIGURATION } from "@t3tools/client-runtime/usage-widget-preferences";
 
 const now = Date.parse("2026-09-05T12:00:00.000Z");
 const provider = {

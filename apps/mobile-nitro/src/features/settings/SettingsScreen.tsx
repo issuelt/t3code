@@ -144,6 +144,7 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
     case "McpServerVariable":
       return "tools";
     case "HomeWidgets":
+    case "UsageWidget":
       return "home-widgets";
     case "Projects":
     case "Project":
@@ -512,7 +513,7 @@ function settingsSections(input: {
           id: "home-widgets",
           icon: "square.grid.2x2",
           title: m(msg("Home Screen widgets")),
-          terms: [msg({ context: "settings search keyword" })`widget`],
+          terms: [msg({ context: "settings search keyword" })`widget`, msg("Usage widget")],
           open: openPage("HomeWidgets"),
         },
       ],

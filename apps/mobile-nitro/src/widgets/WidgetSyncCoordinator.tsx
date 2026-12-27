@@ -1,8 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  androidWidgetRefreshDeadlines,
+  withAndroidWidgetSnapshots,
+} from "@t3tools/client-runtime/usage-widget-snapshot";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
+import { msg } from "gt-i18n";
 import { useEffect, useRef } from "react";
 import { Platform } from "nitro-ui-core";
 
@@ -48,14 +53,27 @@ const settledPresentationsAtom = environmentPresentations.presentationsWithProvi
 const snapshotAtoms = new Map<string, ReturnType<typeof makeSnapshotAtom>>();
 
 function makeSnapshotAtom(resolve: MessageResolver) {
-  return Atom.make((get) =>
-    buildSubscriptionUsageSnapshot(
-      get(settledPresentationsAtom),
+  return Atom.make((get) => {
+    const presentations = get(settledPresentationsAtom);
+    const snapshot = buildSubscriptionUsageSnapshot(
+      presentations,
       "t3nitro://settings/usage?tab=limits",
       Platform.OS === "android" ? Infinity : 6,
       resolve,
-    ),
-  ).pipe(Atom.withEquality((a, b) => JSON.stringify(a) === JSON.stringify(b)));
+    );
+    if (Platform.OS !== "android") return snapshot;
+    const { subscriptionWidgets } = get(preferencesAtom);
+    return {
+      ...withAndroidWidgetSnapshots(snapshot, presentations, subscriptionWidgets, resolve),
+      // The widget fills these in itself: its percentages and countdowns move on without the app.
+      androidText: {
+        left: resolve(msg`${{ percent: "{percent}" }}% left`),
+        used: resolve(msg`${{ percent: "{percent}" }}% used`),
+        timeLeft: resolve(msg`${{ time: "{time}" }} left`),
+        resetIn: resolve(msg`Reset in ${{ time: "{time}" }}`),
+      },
+    };
+  }).pipe(Atom.withEquality((a, b) => JSON.stringify(a) === JSON.stringify(b)));
 }
 
 function snapshotAtom(locale: string, resolve: MessageResolver) {
@@ -152,7 +170,10 @@ export function WidgetSyncCoordinator() {
       hasPublishedOnceRef.current = true;
       try {
         const theme = widgetTheme(preferences);
-        const deadlines = subscriptionUsageDeadlines(snapshot, Date.now());
+        const deadlines =
+          "android" in snapshot
+            ? androidWidgetRefreshDeadlines(snapshot, Date.now())
+            : subscriptionUsageDeadlines(snapshot, Date.now());
         t3Platform().setWidgetSnapshot(
           "SubscriptionUsage",
           JSON.stringify({ ...snapshot, theme }),

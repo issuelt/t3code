@@ -1,4 +1,4 @@
-"""Drives the Nitro APK on an Android emulator through twenty-seven checks: eleven for basic use, five for Home, four for the fork features ported to Nitro and seven for goals, follow-ups, question files and pull request routing.
+"""Drives the Nitro APK on an Android emulator through thirty-one checks: eleven for basic use, five for Home, four for the fork features ported to Nitro, seven for goals, follow-ups, question files and pull request routing, and four for formulas and the usage widget.
 
 Uses only adb, uiautomator dumps and screencap. Every step saves a screenshot, the view
 hierarchy and a line in results.json; a person still has to look at the screenshots.
@@ -641,7 +641,109 @@ def selected_choice(title):
     return False
 
 
-for checks in (goal_checks, follow_up_checks, question_checks, routing_checks):
+def open_link(path):
+    adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", f"t3nitro://{path}", NITRO)
+    time.sleep(3)
+
+
+def scroll_to(pattern, tries=8):
+    for _ in range(tries):
+        node = find(pattern)
+        if node is not None:
+            return node
+        adb("shell", "input", "swipe", "540", "1600", "540", "900", "300")
+        time.sleep(1)
+    return find(pattern)
+
+
+def usage_widget_ids():
+    """Ids of placed usage widgets, from the system's widget service."""
+    text = adb("shell", "dumpsys", "appwidget", check=False)
+    placed = text.split("Widgets:", 1)[-1]
+    return [int(block.group(1)) for block in re.finditer(r"id=(\d+)(?:(?!\bid=).)*?SubscriptionUsageWidgetProvider", placed, re.S)]
+
+
+def daily_parity_checks():
+    # Formulas are drawn; with Render math off, a reply shows them as typed.
+    opened = open_listed_thread("Work out the fixture ramp") and wait_for(r"The ramp loses height", 30) is not None
+    time.sleep(3)
+    drawn = opened and find(r"\$\$") is None
+    record("math-drawn", "h1-math-drawn", drawn, f"thread={opened}; source hidden={drawn}; texts={all_texts()[:25]}")
+    open_link("settings/appearance")
+    row = scroll_to(r"^Render math$")
+    if row is not None:
+        tap(row)
+        time.sleep(2)
+        shot("h2a-math-setting")
+    open_listed_thread("Work out the fixture ramp")
+    source = wait_for(r"\$\$", 20)
+    record("math-off", "h2-math-off", row is not None and source is not None,
+           f"setting={'shown' if row is not None else 'missing'}; source={'shown' if source is not None else 'missing'}; texts={all_texts()[:25]}")
+    open_link("settings/appearance")
+    row = scroll_to(r"^Render math$")
+    if row is not None:
+        tap(row)
+
+    # The page for the usage widget lists the accounts; Percentage: Used shows in its preview.
+    open_link("settings/usage-widget")
+    account = wait_for(r"^Codex · ", 40)
+    percentage = scroll_to(r"^Percentage$")
+    chosen = None
+    if percentage is not None:
+        tap(percentage)
+        option = wait_for("Used", 10, exact=True)
+        if option is not None:
+            tap(option)
+            time.sleep(1)
+    open_link("settings/usage-widget")
+    for _ in range(8):
+        chosen = find(r"\d+% used$")
+        if chosen is not None:
+            break
+        adb("shell", "input", "swipe", "540", "700", "540", "1700", "300")
+        time.sleep(1)
+    record("usage-widget-page", "h3-usage-widget-page", account is not None and chosen is not None,
+           f"account={'shown' if account is not None else 'missing'}; preview in used percent={'shown' if chosen is not None else 'missing'}; texts={all_texts()[:30]}")
+
+    # Placed on the home screen it shows the same accounts, and its launcher settings open its page.
+    add = scroll_to(r"^Add to home screen$")
+    if add is not None:
+        tap(add)
+        time.sleep(4)
+        shot("h4a-pin-dialog")
+        confirm = find(r"^Add to home screen$|^Add automatically$|^Add$", package=launcher_package())
+        if confirm is not None:
+            tap(confirm)
+            time.sleep(3)
+    ids = usage_widget_ids()
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    time.sleep(5)
+    shown = None
+    for _ in range(3):
+        shown = find(r"\d+% used$")
+        if shown is not None:
+            break
+        adb("shell", "input", "swipe", "900", "1200", "150", "1200", "300")
+        time.sleep(3)
+    record("usage-widget-home", "h4-usage-widget-home", bool(ids) and shown is not None,
+           f"placed widgets={ids}; quota={'shown' if shown is not None else 'missing'}; texts={all_texts()[:30]}")
+    page = None
+    if ids:
+        adb("shell", "am", "start", "-n", f"{NITRO}/com.t3tools.nitrotrial.UsageWidgetConfigureActivity",
+            "--ei", "appWidgetId", str(ids[0]))
+        page = wait_for(r"^Home screen widget 1$", 20) or scroll_to(r"^Home screen widget 1$", 4)
+        shot("h4b-widget-settings")
+    results[-1]["passed"] = results[-1]["passed"] and page is not None
+    results[-1]["detail"] += f"; launcher settings open its page={page is not None}"
+    launch()
+
+
+def launcher_package():
+    text = adb("shell", "cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.HOME", "-a", "android.intent.action.MAIN")
+    return text.strip().splitlines()[-1].split("/")[0]
+
+
+for checks in (goal_checks, follow_up_checks, question_checks, routing_checks, daily_parity_checks):
     try:
         checks()
     except Exception as error:  # A broken check must not hide the steps after it.

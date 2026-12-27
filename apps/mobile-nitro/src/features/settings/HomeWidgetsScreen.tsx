@@ -10,13 +10,16 @@ import type { HomeWidget } from "@t3tools/contracts/homeWidget";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
+import { Platform } from "nitro-ui-core";
+import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
+import type { SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
-import { GroupedSection } from "../../ui/Grouped.tsx";
+import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
@@ -29,8 +32,20 @@ import { type SettingsTarget, settingsTargetsAtom } from "./EnvironmentPicker.ts
 export function HomeWidgetsScreen() {
   const m = useMessages();
   const targets = useAtomValue(settingsTargetsAtom);
+  const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   return (
     <SettingsPage>
+      {Platform.OS === "android" ? (
+        <GroupedSection>
+          <GroupedRow
+            icon="chart.bar.xaxis"
+            title={m(msg("Usage widget"))}
+            subtitle={m(msg("Accounts, quotas and appearance"))}
+            chevron
+            onPress={() => navigation.push("UsageWidget")}
+          />
+        </GroupedSection>
+      ) : null}
       <Note>
         {m(
           msg(

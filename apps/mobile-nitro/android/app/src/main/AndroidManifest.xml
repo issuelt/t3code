@@ -124,6 +124,21 @@
       android:name=".HomeWidgetPinnedReceiver"
       android:exported="false" />
 
+    <service
+      android:name=".SubscriptionUsageRowsService"
+      android:exported="false"
+      android:permission="android.permission.BIND_REMOTEVIEWS" />
+
+    <activity
+      android:name=".UsageWidgetConfigureActivity"
+      android:exported="true"
+      android:excludeFromRecents="true"
+      android:theme="@android:style/Theme.NoDisplay">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+      </intent-filter>
+    </activity>
+
     <activity
       android:name=".HomeWidgetConfigureActivity"
       android:exported="true"

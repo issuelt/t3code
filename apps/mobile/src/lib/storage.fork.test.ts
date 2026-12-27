@@ -107,7 +107,7 @@ import * as Layer from "effect/Layer";
 import * as MobileDatabase from "../persistence/mobile-database";
 import * as MobilePreferences from "../persistence/mobile-preferences";
 import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
-import { DEFAULT_WIDGET_CONFIGURATION } from "../widgets/subscriptionWidgetPreferences";
+import { DEFAULT_WIDGET_CONFIGURATION } from "@t3tools/client-runtime/usage-widget-preferences";
 
 // Provided per test: the store caches its last clean read, as upstream's storage.test.ts notes.
 const PreferencesLayer = MobilePreferences.layer.pipe(

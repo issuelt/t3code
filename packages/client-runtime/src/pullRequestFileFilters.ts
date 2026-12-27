@@ -1,7 +1,21 @@
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
-import type { ReviewParsedDiff } from "../review/reviewModel";
 
-function keepFiles(parsed: ReviewParsedDiff, keep: (path: string) => boolean): ReviewParsedDiff {
+/** The parts of an app's parsed diff these filters read; `files` is there when `kind` is "files". */
+type ParsedDiff =
+  | {
+      readonly kind: "files";
+      readonly files: ReadonlyArray<{
+        readonly path: string;
+        readonly additions: number;
+        readonly deletions: number;
+      }>;
+      readonly fileCount: number;
+      readonly additions: number;
+      readonly deletions: number;
+    }
+  | { readonly kind: "empty" | "raw" };
+
+function keepFiles<Diff extends ParsedDiff>(parsed: Diff, keep: (path: string) => boolean): Diff {
   if (parsed.kind !== "files") return parsed;
   const files = parsed.files.filter((file) => keep(file.path));
   if (files.length === parsed.files.length) return parsed;
@@ -14,18 +28,18 @@ function keepFiles(parsed: ReviewParsedDiff, keep: (path: string) => boolean): R
   };
 }
 
-export function filterPullRequestTestFiles(
-  parsed: ReviewParsedDiff,
+export function filterPullRequestTestFiles<Diff extends ParsedDiff>(
+  parsed: Diff,
   hideTestFiles: boolean,
   includePath?: string,
-): ReviewParsedDiff {
+): Diff {
   if (!hideTestFiles) return parsed;
   return keepFiles(parsed, (path) => path === includePath || !isTestChangedFile(path));
 }
 
 /** Viewed files among `parsed`, and those the filter hides: every one not kept on screen. */
 export function viewedFilePaths(
-  parsed: ReviewParsedDiff,
+  parsed: ParsedDiff,
   isViewed: (path: string) => boolean,
   isKept: (path: string) => boolean,
 ) {
@@ -34,10 +48,10 @@ export function viewedFilePaths(
   return { viewed, hidden: viewed.filter((path) => !isKept(path)) };
 }
 
-export function filterPullRequestViewedFiles(
-  parsed: ReviewParsedDiff,
+export function filterPullRequestViewedFiles<Diff extends ParsedDiff>(
+  parsed: Diff,
   hiddenPaths: ReadonlySet<string>,
-): ReviewParsedDiff {
+): Diff {
   return keepFiles(parsed, (path) => !hiddenPaths.has(path));
 }
 

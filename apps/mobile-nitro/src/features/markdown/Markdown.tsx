@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-i18n";
 import { T3MarkdownView } from "app-t3markdown";
 import { memo, type ReactNode, useCallback, useLayoutEffect, useState } from "react";
@@ -5,6 +6,7 @@ import { Platform } from "nitro-ui-core";
 import { registerView, type SharedViewProps, View, viewPropsSetters } from "nitro-ui-renderer";
 
 import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { preferencesAtom, readPreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { appearanceTypographyAtom, useAppearanceTypography } from "../../ui/fonts.ts";
 import { type Theme, useTheme } from "../../ui/theme.ts";
@@ -84,10 +86,11 @@ function preparedForRenderer(
   theme: Theme,
   variant: MarkdownStyleVariant | undefined,
   windowsDrivePaths: boolean | undefined,
+  drawsMath: boolean,
 ) {
   // A user bubble shows its math as written.
-  const text =
-    Platform.OS === "ios" && variant !== "userBubble" ? markdownWithWholeMath(source) : source;
+  const math = drawsMath && variant !== "userBubble";
+  const text = Platform.OS === "ios" && math ? markdownWithWholeMath(source) : source;
   const preparedText =
     variant === "forge"
       ? markdownWithoutFileLinks(text, Platform.OS === "ios")
@@ -95,8 +98,7 @@ function preparedForRenderer(
   return {
     preparedText,
     fileLinks: variant === "forge" ? "" : markdownLinksJson(preparedText, fileLinkColor(theme)),
-    mathJson:
-      Platform.OS === "android" && variant !== "userBubble" ? androidMathJson(preparedText) : "",
+    mathJson: Platform.OS === "android" && math ? androidMathJson(preparedText) : "",
   };
 }
 
@@ -125,6 +127,7 @@ export function prewarmMarkdown(
       theme,
       variant,
       windowsDrivePaths,
+      readPreferences().mathRenderingEnabled,
     );
     host.prewarm(preparedText, styleJson, fileLinks, width, mathJson);
   };
@@ -277,11 +280,13 @@ const MarkdownText = memo(function MarkdownText(props: {
   const typography = useAppearanceTypography();
   const m = useMessages();
   const styleJson = markdownStyleJson(theme, m, typography, props.variant, props.windowsDrivePaths);
+  const drawsMath = useAtomValue(preferencesAtom, (p) => p.mathRenderingEnabled);
   const { preparedText, fileLinks, mathJson } = preparedForRenderer(
     props.text,
     theme,
     props.variant,
     props.windowsDrivePaths,
+    drawsMath,
   );
   const linksJson = joinLinksJson(props.linksJson ?? "", fileLinks);
   const {
@@ -359,7 +364,7 @@ const MarkdownText = memo(function MarkdownText(props: {
       preserveSoftBreaks={props.variant === "userBubble"}
       mathJson={mathJson}
       mathScrollKey={mathJson && props.mathScrollKey ? `${props.mathScrollKey}:${partIndex}` : ""}
-      literalMath={props.variant === "userBubble"}
+      literalMath={!drawsMath || props.variant === "userBubble"}
       blockSlotsJson={props.blockSlotsJson ?? ""}
       markdown={preparedText}
       streaming={props.streaming ?? false}

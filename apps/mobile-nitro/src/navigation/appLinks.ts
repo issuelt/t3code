@@ -362,6 +362,12 @@ export function parseAppLink(href: string): AppLink | null {
         if (segments[1] !== "new" || segments.length > 2) return null;
       } else if (segments[1] === "usage" && segments.length === 2) {
         return { kind: "usage" };
+      } else if (segments[1] === "usage-widget" && segments.length === 2) {
+        const widgetId = query.get("widgetId");
+        return {
+          kind: "settings",
+          screen: { name: "UsageWidget", ...(widgetId ? { widgetId } : {}) },
+        };
       } else if (segments[1] === "environments" && segments.length === 3) {
         const environmentId = decode(segments[2]);
         return environmentId

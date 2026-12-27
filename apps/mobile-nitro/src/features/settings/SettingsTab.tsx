@@ -69,6 +69,7 @@ import { ProvidersScreen } from "./ProvidersScreen.tsx";
 import { ScheduledTaskBranchScreen, ScheduledTaskThreadScreen } from "./ScheduledTaskPickers.tsx";
 import { ScheduledTaskScreen, ScheduledTasksScreen } from "./ScheduledTasksScreen.tsx";
 import { HomeWidgetsScreen } from "./HomeWidgetsScreen.tsx";
+import { UsageWidgetScreen } from "./UsageWidgetScreen.tsx";
 import { SERVER_SETTINGS_TITLES, ServerSettingsScreen } from "./ServerSettingsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import { IssueTrackerScreen, SourceControlProviderScreen } from "./SourceControlScreens.tsx";
@@ -115,6 +116,7 @@ const StandardSourceControlProviderScreen = standardSettings(SourceControlProvid
 const StandardIssueTrackerScreen = standardSettings(IssueTrackerScreen);
 const StandardScheduledTasksScreen = standardSettings(ScheduledTasksScreen);
 const StandardHomeWidgetsScreen = standardSettings(HomeWidgetsScreen);
+const StandardUsageWidgetScreen = standardSettings(UsageWidgetScreen);
 const StandardScheduledTaskScreen = standardSettings(ScheduledTaskScreen);
 const StandardProjectsScreen = standardSettings(ProjectsScreen);
 const StandardProjectScreen = standardSettings(ProjectScreen);
@@ -420,6 +422,12 @@ export function SettingsTab() {
         name="McpServerVariable"
         component={McpServerVariableScreen}
         options={{ title: m(msg("Environment variable")) }}
+      />
+      <SettingsStack.Screen
+        name="UsageWidget"
+        component={StandardUsageWidgetScreen}
+        getId={() => "UsageWidget"}
+        options={{ title: m(msg("Usage widget")) }}
       />
       <SettingsStack.Screen
         name="HomeWidgets"
