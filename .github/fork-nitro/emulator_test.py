@@ -1038,19 +1038,22 @@ def read_aloud_checks():
            f"session off screen {positions}; paused there={held}, played on {resumed_positions}; notification={notified}; Stop tapped={stopped}; session after Stop={media_session()}")
 
     # Swiped away while it reads: JavaScript ends with the screen, so Android itself has to stop.
-    # The recent apps screen shows the current app in the middle, and a swipe up removes it.
     again = tap_labelled(r"^Read aloud$") and wait_playing(True, 30)
     reading, positions = moving(3)
     served = "ReadAloudService" in adb("shell", "dumpsys", "activity", "services", NITRO, check=False)
     adb("shell", "input", "keyevent", "KEYCODE_APP_SWITCH")
     time.sleep(3)
     shot("r6a-recent-apps")
-    # The first touch can go to Android's tip about selecting text. `dumpsys activity recents` keeps
-    # a line for each task that still exists.
+    # Injected swipes up do not remove the app there, so its Clear all button does, which ends the
+    # task the same way. It is left of the last app. `dumpsys activity recents` lists the tasks left.
     task_gone = False
-    for _ in range(3):
-        adb("shell", "input", "swipe", "540", "1200", "540", "100", "150")
-        time.sleep(5)
+    for _ in range(5):
+        clear = find(r"^Clear all$")
+        if clear is not None:
+            tap(clear)
+        else:
+            adb("shell", "input", "swipe", "250", "1200", "900", "1200", "400")
+        time.sleep(4)
         task_gone = f"{NITRO}/" not in adb("shell", "dumpsys", "activity", "recents", check=False)
         if task_gone:
             break
