@@ -15,7 +15,6 @@ import {
 } from "react-native-enriched-markdown";
 import { codeFenceRenderer } from "./codeBlockMarkdown";
 import { HighlightedCodeBlock } from "./HighlightedCodeBlock";
-import { MermaidCodeBlock } from "./MermaidCodeBlock";
 import type { SelectableMarkdownTextProps } from "./SelectableMarkdownText.types";
 
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
@@ -187,11 +186,6 @@ function codeBlockElement(
   selectionMenuConfig: TextSelectionMenuConfig,
 ): ReactElement | undefined {
   const renderer = codeFenceRenderer(block.language, mathRenderingEnabled);
-  if (renderer.kind === "mermaid") {
-    return block.isComplete ? (
-      <MermaidCodeBlock code={block.code} textStyle={textStyle} />
-    ) : undefined;
-  }
   if (renderer.kind === "math") {
     return block.isComplete ? (
       <EnrichedMarkdownText

@@ -48,7 +48,6 @@ export type FilePreviewKind =
   | "pdf"
   | "html"
   | "markdown"
-  | "mermaid"
   | "font"
   | "archive"
   | "sqlite"
@@ -87,7 +86,6 @@ export function filePreviewKind(
   if (mime === "text/markdown" || mime === "text/x-markdown") return "markdown";
   // Linux's MIME database assigns .mdx to Sega 32X ROMs; text decoding still rejects binary bytes.
   if (extension === ".mdx" && mime === "application/x-genesis-32x-rom") return "markdown";
-  if (richDocuments && mime === "text/vnd.mermaid") return "mermaid";
   // Chromium labels picked and dropped .woff files with the older application/font-woff type.
   if (mime.startsWith("font/") || mime === "application/font-woff")
     return richDocuments ? "font" : "unsupported";
@@ -106,7 +104,6 @@ export function filePreviewKind(
     if (extension === ".pdf") return "pdf";
     if (/^\.html?$/.test(extension)) return "html";
     if (/^\.(md|markdown|mdown|mkd|mdx)$/.test(extension)) return "markdown";
-    if (richDocuments && /^\.(mmd|mermaid)$/.test(extension)) return "mermaid";
     if (isWorkspaceFontPreviewPath(name)) return richDocuments ? "font" : "unsupported";
     const media = mediaMimeTypeFromExtension(extension);
     if (media?.startsWith("image/")) return "image";

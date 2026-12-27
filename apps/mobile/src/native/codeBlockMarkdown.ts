@@ -38,14 +38,11 @@ export function fencedCodeMarkdown(code: string, language: string): string {
 }
 
 type CodeFenceRenderer =
-  | { readonly kind: "mermaid" }
   | { readonly kind: "math" }
   | { readonly kind: "highlight"; readonly language: string }
   | { readonly kind: "native" };
 
-/** Mermaid and math fences first: highlights knows `mermaid` too, and would claim it as code. */
 export function codeFenceRenderer(fence: string, mathRenderingEnabled: boolean): CodeFenceRenderer {
-  if (fence === "mermaid") return { kind: "mermaid" };
   if (fence === "math" && mathRenderingEnabled) return { kind: "math" };
   const name = fence.toLowerCase();
   if (NATIVE_HIGHLIGHT_FENCES.has(name)) return { kind: "native" };

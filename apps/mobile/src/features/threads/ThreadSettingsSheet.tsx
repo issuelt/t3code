@@ -74,7 +74,6 @@ import {
   rememberModelOptions,
   withRememberedModelOptions,
 } from "../../state/use-model-option-memory";
-import { ChatGptSharingStatus } from "./ChatGptSharingStatus";
 import { environmentCatalog } from "../../connection/catalog";
 import { useEnvironmentQuery } from "../../state/query";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -819,16 +818,9 @@ function ThreadSettingsOptionsItem(props: {
   const gt = useGT();
   const m = useMessages();
   const session = useThreadSettingsSession();
-  const configs = useAtomValue(environmentServerConfigsAtom);
-  const selectedProvider = session.environmentId
-    ? (configs
-        .get(session.environmentId)
-        ?.providers.find((provider) => provider.instanceId === session.providerInstanceId) ?? null)
-    : null;
 
   return (
     <View className="px-[10px] pt-[10px] pb-[12px]">
-      <ChatGptSharingStatus provider={selectedProvider} />
       <View className="mb-1.5 flex-row items-center gap-1.5 pl-1.5">
         <Text className="text-xs font-t3-semibold text-foreground-muted">
           <T>Options</T>

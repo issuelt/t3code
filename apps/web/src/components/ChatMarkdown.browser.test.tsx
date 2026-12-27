@@ -164,20 +164,6 @@ vi.mock(import("../remoteOpen"), async (original) => ({
   ...(await original()),
   useRemoteOpenResolution: () => ({ state: { mode: "local-exec" }, isResolved: true }) as never,
 }));
-const { renderDiagram } = vi.hoisted(() => ({
-  renderDiagram: vi.fn<(source: string) => Promise<string> | undefined>(),
-}));
-// Control rendering latency without running Mermaid layout.
-vi.mock(import("./chat/MermaidDiagram"), async (original) => {
-  const { use } = await import("react");
-  return {
-    ...(await original()),
-    MermaidDiagram: ({ source }: { source: string }) => {
-      const pending = renderDiagram(source);
-      return <svg role="img" aria-label={pending ? use(pending) : "Diagram"} />;
-    },
-  };
-});
 
 const appearance = vi.hoisted(() => ({
   value: "light" as "light" | "dark",
@@ -583,7 +569,6 @@ function setup() {
   resolvedFaviconUrls.clear();
   settingsOverrides.mathRenderingEnabled = false;
   nativeFileDrag.enabled = false;
-  renderDiagram.mockReset();
   threadWorktrees.clear();
   contextMenuChoice.value = null;
   workspaceSearch.mockReset().mockResolvedValue(AsyncResult.success({ entries: [] }));
