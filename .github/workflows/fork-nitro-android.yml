@@ -12,6 +12,13 @@ on:
     paths:
       - .github/workflows/fork-nitro-android.yml
       - .github/fork-nitro/**
+      # fork-nitro-ota-proof.yml tests the APK of this run.
+      - .github/workflows/fork-nitro-ota-proof.yml
+      - .github/fork/publish-ota.cjs
+      - apps/mobile-nitro/scripts/ota-release.ts
+      - apps/mobile-nitro/src/features/appStore/**
+      - apps/mobile-nitro/Modules/T3Platform/android/**/*ForkUpdates.kt
+      - patches/nitro-ui-runtime@*.patch
   workflow_call:
     inputs:
       revision:
@@ -145,6 +152,12 @@ jobs:
             printf 'set(NITRO_UI_RENDERER "%s")\n' "$renderer" >> "$config"
           fi
 
+      # The channel and the hash of everything native, for over-the-air updates.
+      - name: Name the over-the-air runtime
+        env:
+          CHANNEL: ${{ inputs.revision != '' && 'fork' || 'nitro-ota-test' }}
+        run: node apps/mobile-nitro/scripts/ota-release.ts write "$CHANNEL"
+
       # Built unsigned-for-release (debug key); the next step re-signs with the fork key.
       - name: Build release APK
         id: apk
@@ -171,6 +184,11 @@ jobs:
           ls -la "$RUNNER_TEMP"/nitro*.apk
           ccache --show-stats
           ccache --print-stats | awk '$1 == "cache_miss" { print "misses=" $2 }' >> "$GITHUB_OUTPUT"
+
+      - name: Require the over-the-air runtime to match the build
+        run: |
+          set -euo pipefail
+          for apk in "$RUNNER_TEMP"/nitro*.apk; do node apps/mobile-nitro/scripts/ota-release.ts check "$apk"; done
 
       - name: Recheck tested main before signing
         if: inputs.revision != ''
