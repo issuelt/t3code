@@ -2,7 +2,9 @@
 // test reads a reply aloud without a paid key. The server's own part (splitting, MP3, word timing,
 // loudness and the stream the phone plays) runs as it does for a real provider.
 const RATE = 24_000;
-const SECONDS_PER_WORD = 0.45;
+// Slow, so the 157 words of the fixture reply outlast every check that hears them (126 s), while the
+// word read still changes more than once a second, as with real speech.
+const SECONDS_PER_WORD = 0.8;
 const realFetch = globalThis.fetch;
 
 function tone(words) {

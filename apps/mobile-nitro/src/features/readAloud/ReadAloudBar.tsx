@@ -5,9 +5,16 @@ import {
 } from "@t3tools/client-runtime/read-aloud-follow";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { READ_ALOUD_SPEEDS } from "@t3tools/contracts/readAloud";
+import { LevelMeterView } from "app-t3uikit";
 import { msg } from "gt-i18n";
-import { Text, View } from "nitro-ui-renderer";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  registerView,
+  type SharedViewProps,
+  Text,
+  View,
+  viewPropsSetters,
+} from "nitro-ui-renderer";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { useIsFocused } from "../../lib/screenState.ts";
@@ -23,12 +30,26 @@ import { useReadAloudSettings } from "./ReadAloudButton.tsx";
 import { alertReadAloudError } from "./readAloudView.ts";
 
 const HEIGHT = 44;
-const BARS = 24;
-const BAR_WIDTH = 2;
-const BAR_HEIGHT = 16;
-const REST_HEIGHT = 3;
-const SILENT: ReadonlyArray<number> = Array<number>(BARS).fill(0);
+/** Room for the 24 bars HybridLevelMeterView draws, 2 dp wide and 2 dp apart. */
+const METER = { width: 94, height: 16 } as const;
 const CENTERED = { alignItems: "center", justifyContent: "center" } as const;
+
+interface LevelMeterProps extends SharedViewProps {
+  color?: string;
+}
+
+declare module "nitro-ui-renderer" {
+  interface ViewDefinitionMap {
+    LevelMeterView: { view: LevelMeterView; props: LevelMeterProps };
+  }
+}
+
+const NativeLevelMeter = registerView("LevelMeterView", () => new LevelMeterView(), {
+  ...viewPropsSetters,
+  color: (view, value) => {
+    view.color = value ?? "";
+  },
+});
 
 /** Stops the thread's reading when it closes or another thread shows; screens over it keep it. */
 export function ReadAloudLeaveGuard(props: { readonly threadRef: ScopedThreadRef }) {
@@ -177,34 +198,18 @@ function BarButton(props: {
 }
 
 function Waveform(props: { readonly playing: boolean }) {
+  const { playing } = props;
   const theme = useTheme();
-  const [levels, setLevels] = useState(SILENT);
-  useEffect(
-    () =>
-      readAloudController.subscribeLevel((level) =>
-        setLevels((current) => [...current.slice(1), level]),
-      ),
-    [],
-  );
-  const shown = props.playing ? levels : SILENT;
-  return (
-    <View
-      isUserInteractionEnabled={false}
-      layout={{ height: HEIGHT, flexDirection: "row", alignItems: "center", gap: 2 }}
-    >
-      {shown.map((level, index) => (
-        <View
-          // Bars are positional: index is the slot, its height the level shifting through it.
-          // oxlint-disable-next-line react/no-array-index-key
-          key={index}
-          layout={{ width: BAR_WIDTH, height: Math.max(REST_HEIGHT, level * BAR_HEIGHT) }}
-          style={{
-            background: theme.foreground,
-            cornerRadius: BAR_WIDTH / 2,
-            opacity: 0.3 + level * 0.55,
-          }}
-        />
-      ))}
-    </View>
-  );
+  const meter = useRef<LevelMeterView>(null);
+  // Outside React, so a level, which comes 20 times a second, renders and lays out nothing.
+  useEffect(() => {
+    if (!playing) return;
+    const view = meter.current;
+    const stop = readAloudController.subscribeLevel((level) => view?.push(level));
+    return () => {
+      stop();
+      view?.clear();
+    };
+  }, [playing]);
+  return <NativeLevelMeter ref={meter} color={theme.foreground} layout={METER} />;
 }

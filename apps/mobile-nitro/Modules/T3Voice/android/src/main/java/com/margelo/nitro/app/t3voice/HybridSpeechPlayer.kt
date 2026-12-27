@@ -256,6 +256,7 @@ class HybridSpeechPlayer : HybridSpeechPlayerSpec() {
     player?.release()
     player = null
     clock = Clock(0.0, 0L, false, 1f)
+    session.playing(false, 0L, 1f)
   }
 
   override fun position(): Double {

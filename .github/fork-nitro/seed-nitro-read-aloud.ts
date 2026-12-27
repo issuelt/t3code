@@ -17,6 +17,8 @@ const REPLY = [
   "The fixture harbor opens at seven. Boats with green flags leave first, and every captain signs the blue ledger before the ropes come off.",
   "At noon the crane moves twelve crates to the north pier. Two of them hold lanterns, one holds rope, and the rest are empty on purpose.",
   "The evening shift counts the crates again and writes the total on the board. If the numbers differ, the bell rings twice and everybody checks the north pier together.",
+  "On stormy days the ferry stays inside the wall and the cook lights the small stove in the boathouse. Sailors dry their gloves there, trade stories about the outer reef, and wait until the wind turns west.",
+  "Before midnight the keeper climbs the tower, winds the clock, and turns the lamp toward the open water. The last page of the ledger stays blank, so that the next morning always starts with a clean line and a fresh pen.",
 ].join("\n\n");
 
 export function seedNitroReadAloud(input: SeedInput) {

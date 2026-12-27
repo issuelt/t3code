@@ -667,6 +667,17 @@ def tap_labelled(pattern, seconds=15):
     return node is not None
 
 
+def wait_playing(playing, seconds=15):
+    """Waits for the media session to play or pause. Needs no quiet screen, unlike `wait_for`."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        now = media_session()
+        if now is not None and now[0] == playing:
+            return True
+        time.sleep(1)
+    return False
+
+
 def moving(seconds=4):
     """Whether audio plays on: the session plays and its position grows."""
     first = media_session()
@@ -699,58 +710,79 @@ def read_aloud_checks():
     record("read-aloud-settings", "r1-read-aloud-settings", detail is not None and voice is not None,
            f"page={page}; provider={'chosen' if detail is not None else 'missing'}; voices listed={voice is not None}; texts={all_texts()[:30]}")
 
-    # A finished reply has a speaker button. Its speech is made on the server and streamed here.
+    # A finished reply has a speaker button. Its speech is made on the server and streamed here. The
+    # screen has to stay readable while it reads: a bar that keeps sending accessibility events never
+    # lets `uiautomator dump` (or TalkBack) settle, and the dump then finds nothing.
     opened = open_listed_thread(READ_ALOUD_TITLE) and wait_for(r"The fixture harbor opens", 45) is not None
-    started = opened and tap_labelled(r"^Read aloud$")
-    bar = wait_for(r"^Reading aloud$", 30) if started else None
-    time.sleep(3)
+    started = opened and tap_labelled(r"^Read aloud$") and wait_playing(True, 30)
     playing, positions = moving()
-    record("reading-aloud", "r2-reading-aloud", bar is not None and playing,
-           f"thread={opened}; button={started}; bar={'shown' if bar is not None else 'missing'}; session {positions}; "
-           f"server made {speech_requests()[-1:]}; texts={all_texts()[:30]}")
+    shot("r2a-reading-aloud")
+    asked_at = time.time()
+    bar = find(r"^Reading aloud$") if started else None
+    read_in = time.time() - asked_at
+    still_playing = media_session()
+    record("reading-aloud", "r2-reading-aloud", playing and bar is not None and still_playing is not None and still_playing[0],
+           f"thread={opened}; plays={started}; session {positions}; screen read in {read_in:.1f} s while playing: "
+           f"bar={'shown' if bar is not None else 'missing'}; session then {still_playing}; server made {speech_requests()[-1:]}")
 
-    # Pause holds the position; Resume goes on from it.
-    paused = tap_labelled(r"^Pause reading$") and wait_for(r"^Paused$", 15) is not None
-    time.sleep(1)
+    # Headphones pause it, which holds the position. The bar's own button then resumes and pauses.
+    adb("shell", "cmd", "media_session", "dispatch", "pause")
+    by_key = wait_playing(False)
     before = media_session()
     time.sleep(3)
-    held = paused and before is not None and not before[0] and media_session() == before
-    record("read-aloud-paused", "r3-read-aloud-paused", held, f"paused={paused}; session {before} -> {media_session()}; texts={all_texts()[:30]}")
-    resumed = tap_labelled(r"^Resume reading$") and wait_for(r"^Reading aloud$", 15) is not None
-
-    # A tap on a later word reads on from there, so the server is asked for speech from that sentence.
-    asked = len(speech_requests())
+    held = by_key and before is not None and media_session() == before
+    paused = wait_for(r"^Paused$", 20)
+    button = find(r"^Resume reading$")
     reply = find(r"The fixture harbor opens")
-    if reply is not None:
-        left, _, right, bottom = map(int, re.findall(r"\d+", reply.get("bounds")))
-        adb("shell", "input", "tap", str(left + (right - left) // 3), str(bottom - 40))
-    time.sleep(6)
+    resumed = by_button = False
+    if button is not None:
+        tap(button)
+        resumed = wait_playing(True) and moving()[0]
+        tap(button)
+        by_button = wait_playing(False)
+    record("read-aloud-paused", "r3-read-aloud-paused", held and paused is not None and resumed and by_button,
+           f"paused by headphones={by_key}, held at {before}={held}; bar says Paused={paused is not None}; "
+           f"resumed by its button={resumed}; paused by its button={by_button}; session {media_session()}")
+
+    # A tap on a later word reads on from there: the server is asked for speech from that sentence, or
+    # the audio already made is opened there. The phone's stream starts at 0 again either way.
+    asked = len(speech_requests())
+    before = media_session()
+    playing = False
+    if button is not None and reply is not None:
+        tap(button)
+        playing = wait_playing(True)
+        left, top, right, bottom = map(int, re.findall(r"\d+", reply.get("bounds")))
+        adb("shell", "input", "tap", str(left + (right - left) // 3), str(top + (bottom - top) * 2 // 5))
+    time.sleep(4)
     later = speech_requests()[asked:]
     jumped, positions = moving(3)
-    record("read-aloud-jump", "r4-read-aloud-jump", resumed and jumped and bool(later) and "fixture harbor opens" not in later[-1],
-           f"resumed={resumed}; asked again for {later}; session {positions}; texts={all_texts()[:30]}")
+    after = media_session()
+    restarted = before is not None and after is not None and after[1] < before[1]
+    record("read-aloud-jump", "r4-read-aloud-jump",
+           playing and jumped and restarted and not any("fixture harbor opens" in line for line in later),
+           f"resumed={playing}; session before {before}, after {positions}; asked again for {later}")
 
-    # Off screen it reads on, with a media notification that can stop it.
+    # Off screen it reads on, with a media notification.
     adb("shell", "input", "keyevent", "KEYCODE_HOME")
     time.sleep(6)
     background, positions = moving(5)
     adb("shell", "cmd", "statusbar", "expand-notifications")
     time.sleep(3)
     notified = "channel=t3_read_aloud" in adb("shell", "dumpsys", "notification", "--noredact", check=False)
-    record("read-aloud-background", "r5-read-aloud-background", background and notified,
-           f"session {positions}; notification={notified}; texts={all_texts()[:20]}")
+    shot("r5-read-aloud-background")
     adb("shell", "cmd", "statusbar", "collapse")
     launch()
     time.sleep(3)
-    tap_labelled(r"^Stop reading$", 10)
+    adb("shell", "cmd", "media_session", "dispatch", "pause")
+    stopped = tap_labelled(r"^Stop reading$", 20)
     time.sleep(2)
-    results[-1]["detail"] += f"; session after Stop={media_session()}"
-    results[-1]["passed"] = results[-1]["passed"] and media_session() is None
+    record("read-aloud-background", "r5a-read-aloud-stopped", background and notified and stopped and media_session() is None,
+           f"session off screen {positions}; notification={notified}; Stop tapped={stopped}; session after Stop={media_session()}")
 
     # Swiped away while it reads: JavaScript ends with the screen, so Android itself has to stop.
     # The recent apps screen shows the current app in the middle, and a swipe up removes it.
-    again = tap_labelled(r"^Read aloud$") and wait_for(r"^Reading aloud$", 30) is not None
-    time.sleep(3)
+    again = tap_labelled(r"^Read aloud$") and wait_playing(True, 30)
     reading, positions = moving(3)
     served = "ReadAloudService" in adb("shell", "dumpsys", "activity", "services", NITRO, check=False)
     adb("shell", "input", "keyevent", "KEYCODE_APP_SWITCH")
