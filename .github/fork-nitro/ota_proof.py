@@ -1,9 +1,10 @@
 """Proves over-the-air updates of the Nitro app on an Android emulator, against the real Expo server.
 
 Uses only adb, uiautomator dumps and screencap, like emulator_test.py. Every check saves a
-screenshot and a line in results.json; a person still has to look at the screenshots.
+screenshot and a line in results.json; a person still has to look at the screenshots. Each
+scenario prepares its own app, so one that fails does not take the later ones along.
 fork-nitro-ota-proof.yml publishes each update when this script writes want-<name>, and answers
-with have-<name>. The release-key APK is the one a release would ship; the proof APK also trusts
+with have-<name> or failed-<name>. The release-key APK is the one a release would ship; the proof APK also trusts
 the key that signs these test updates.
 
 Usage: ota_proof.py <release-key.apk> <proof.apk> <package> <signal-dir> <out-dir>
@@ -29,7 +30,8 @@ results = []
 def adb(*args, check=True):
     proc = subprocess.run(["adb", *args], capture_output=True, text=True, timeout=180)
     if check and proc.returncode != 0:
-        raise RuntimeError(f"adb {' '.join(args)} failed: {proc.stderr or proc.stdout}")
+        answer = f"{proc.stdout} {proc.stderr}".strip() or "nothing"
+        raise RuntimeError(f"adb {' '.join(args)} exited with {proc.returncode} and said: {answer[-400:]}")
     return proc.stdout
 
 
@@ -52,11 +54,22 @@ def find(pattern, root=None):
 def wait_for(pattern, seconds=40):
     deadline = time.time() + seconds
     while time.time() < deadline:
-        node = find(pattern)
+        root = dump()
+        node = find(pattern, root)
         if node is not None:
             return node
+        # A slow emulator shows "Pixel Launcher isn't responding" over the app.
+        if find(r"isn't responding$", root) is not None and find(r"^Wait$", root) is not None:
+            tap(find(r"^Wait$", root))
         time.sleep(1)
     return None
+
+
+def need(pattern, seconds=40):
+    node = wait_for(pattern, seconds)
+    if node is None:
+        raise RuntimeError(f"{pattern!r} is not on the screen; texts={texts()[:40]}")
+    return node
 
 
 def tap(node):
@@ -75,6 +88,9 @@ def record(name, passed, detail):
         handle.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=60).stdout)
     results.append({"name": name, "passed": bool(passed), "detail": detail})
     print(f"{'PASS' if passed else 'FAIL'} {name}: {detail}", flush=True)
+    if not passed:
+        with open(os.path.join(out, f"{name}.log"), "w") as handle:
+            handle.write(adb("logcat", "-d", "-t", "600", check=False))
     with open(os.path.join(out, "results.json"), "w") as handle:
         json.dump(results, handle, indent=2)
 
@@ -117,19 +133,45 @@ def start():
     launch()
 
 
-def metered(value):
-    for line in adb("shell", "cmd", "netpolicy", "list", "wifi-networks").splitlines():
-        if ";" in line:
-            adb("shell", "cmd", "netpolicy", "set", "metered-network", line.rsplit(";", 1)[0], value)
-    time.sleep(3)
+def network():
+    """Whether Android counts the network in use as metered, with the line that says so."""
+    state = adb("shell", "dumpsys", "connectivity", check=False)
+    used = re.search(r"Active default network: (\d+)", state)
+    if used is None:
+        return "none", "no default network"
+    for line in state.splitlines():
+        if "Capabilities:" in line and re.search(rf"(network\{{{used.group(1)}\}}|- {used.group(1)}\])", line):
+            return ("unmetered" if "NOT_METERED" in line else "metered"), line.strip()[:400]
+    return "unknown", f"no line for network {used.group(1)}"
+
+
+def wait_network(wanted, seconds):
+    deadline = time.time() + seconds
+    while network()[0] != wanted and time.time() < deadline:
+        time.sleep(1)
+    return network()[0] == wanted
+
+
+def use_network(wanted):
+    """Wi-Fi is unmetered on the emulator and mobile data is metered. Only the result counts."""
+    if wait_network(wanted, 2):
+        return
+    on, off = ("wifi", "data") if wanted == "unmetered" else ("data", "wifi")
+    adb("shell", "svc", on, "enable", check=False)
+    adb("shell", "svc", off, "disable", check=False)
+    if network()[0] == "unknown":
+        # Leave the verdict to the app's own log line.
+        time.sleep(10)
+    elif not wait_network(wanted, 40):
+        raise RuntimeError(f"the network did not become {wanted}: {network()}")
 
 
 def publish(name):
     open(os.path.join(signals, f"want-{name}"), "w").close()
-    deadline = time.time() + 600
+    deadline = time.time() + 300
     while not os.path.exists(os.path.join(signals, f"have-{name}")):
-        if time.time() > deadline or os.path.exists(os.path.join(signals, "failed")):
-            raise RuntimeError(f"update {name} was not published")
+        if os.path.exists(os.path.join(signals, f"failed-{name}")) or time.time() > deadline:
+            raise RuntimeError(f"update {name} was not published; see its step in the workflow")
         time.sleep(1)
 
 
@@ -142,21 +184,32 @@ def about():
 
 def home():
     for _ in range(6):
-        if find(re.escape(THREAD)) is not None:
-            return True
+        root = dump()
+        # The tab bar tells the list from an open thread, whose header has the title too.
+        chats = find(r"^Chats$", root)
+        if chats is not None:
+            if find(re.escape(THREAD), root) is not None:
+                return True
+            tap(chats)
+            time.sleep(1)
+            adb("shell", "input", "swipe", "540", "900", "540", "1700", "300")
+            time.sleep(1)
+            continue
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         time.sleep(1)
     launch()
     return wait_for(re.escape(THREAD), 30) is not None
 
 
-def restart_from_home():
-    """Taps Restart in the notice on Home and returns the process ids before and after."""
+def restart_into_update():
+    """Taps Restart and returns the process ids before and after."""
     clear_log()
     before = pid()
-    button = wait_for(r"^Restart$", 30)
+    button = wait_for(r"^Restart$", 15)
     if button is None:
-        return before, before
+        # A warning about a busy computer takes the notice's place on Home, but not in About.
+        about()
+        button = need(r"^Update ready$", 15)
     tap(button)
     deadline = time.time() + 60
     while time.time() < deadline and pid() in ("", before):
@@ -190,105 +243,121 @@ def pair():
     return home()
 
 
-def editor():
-    return next((n for n in dump().iter("node") if "EditText" in n.get("class", "")), None)
+def editors():
+    """The fields on the screen, from the top."""
+    fields = [n for n in dump().iter("node") if "EditText" in n.get("class", "")]
+    return sorted(fields, key=lambda n: int(re.findall(r"\d+", n.get("bounds"))[1]))
+
+
+def open_thread(title):
+    if not home():
+        raise RuntimeError(f"the thread list is missing; texts={texts()[:40]}")
+    for _ in range(5):
+        row = find(re.escape(title))
+        if row is not None:
+            tap(row)
+            time.sleep(4)
+            return
+        adb("shell", "input", "swipe", "540", "1700", "540", "900", "300")
+        time.sleep(1)
+    raise RuntimeError(f"no thread {title!r}; texts={texts()[:40]}")
 
 
 def leave_draft():
-    tap(wait_for(re.escape(THREAD)))
-    time.sleep(4)
-    field = editor()
-    tap(field)
+    open_thread(THREAD)
+    tap(editors()[-1])
     time.sleep(1)
     adb("shell", "input", "text", DRAFT.replace(" ", "%s"))
-    time.sleep(1)
-    typed = find(re.escape(DRAFT)) is not None
+    typed = wait_for(re.escape(DRAFT), 10) is not None
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     return typed and home()
 
 
 def draft_is_there():
-    tap(wait_for(re.escape(THREAD)))
-    found = wait_for(re.escape(DRAFT), 20) is not None
-    return found
+    open_thread(THREAD)
+    return wait_for(re.escape(DRAFT), 20) is not None
 
 
 def on_apk(lines):
     return CHANGED not in lines and "Nitro UI 0.6.1" in lines and "Installed app" not in lines
 
 
+def install(path):
+    adb("install", "-r", "-g", path)
+
+
 def offered(seconds=20):
     return wait_for(r"^Update ready$", seconds) is not None
 
 
-def restart_is_held():
-    """Types an answer to the agent's question, looks at Home, then takes the answer back."""
-    tap(wait_for(re.escape(QUESTION)))
-    wait_for(r"Which banner should the fixture page show", 30)
-    fields = [n for n in dump().iter("node") if "EditText" in n.get("class", "")]
-    # The question's field is above the composer's.
-    top = lambda node: int(re.findall(r"\d+", node.get("bounds"))[1])
-    tap(min(fields, key=top))
-    time.sleep(1)
-    adb("shell", "input", "text", "keep")
-    typed = wait_for(r"^keep$", 10) is not None
-    adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    home()
-    time.sleep(1)
-    held = find(r"^Update ready$") is None
-    record("restart-held-for-answer", typed and held, f"answer typed={typed}; notice hidden={held}")
-    tap(wait_for(re.escape(QUESTION)))
-    tap(wait_for(r"^keep$", 20))
-    for key in ["KEYCODE_MOVE_END"] + ["KEYCODE_DEL"] * 6:
-        adb("shell", "input", "keyevent", key)
-    adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    home()
-    back = offered(10)
-    record("restart-back-without-answer", back, f"notice shown={back}")
-
-
-def main():
-    adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
-    # Mobile data counts as metered, and the app downloads by itself only on an unmetered network.
-    adb("shell", "svc", "data", "disable")
-    metered("false")
-
-    adb("install", "-r", release_apk)
-    launch()
-    record("paired", pair(), f"texts={texts()[:12]}")
-    # Pairing runs past the first check, so this one starts from a settled app.
+def fresh():
+    """The proof APK as if just installed: no update on disk and none given up on."""
+    use_network("unmetered")
+    install(apk)
     start()
-    asked = wait_log(r"no update on nitro-ota-test[^\n]*")
-    record("draft-left", leave_draft(), f"typed {DRAFT!r}; log={asked}")
 
-    publish("other")
+
+def with_update():
+    """The good update downloaded, started and confirmed."""
+    fresh()
+    if wait_log(r"downloaded update", 90) is None:
+        raise RuntimeError(f"the good update was not downloaded; log={log()[-600:]}")
+    start()
+    if wait_log(r"keeps update", 60) is None:
+        raise RuntimeError(f"the good update did not start; log={log()[-600:]}")
+
+
+def pairing():
+    adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
+    use_network("unmetered")
+    install(release_apk)
+    launch()
+    with open(os.path.join(out, "connectivity.txt"), "w") as handle:
+        handle.write(adb("shell", "dumpsys", "connectivity", check=False))
+    record("paired", pair(), f"network={network()}; texts={texts()[:12]}")
+    record("draft-left", leave_draft(), f"typed {DRAFT!r}")
+
+
+def other_runtime():
+    # The workflow published it before anything else. Nothing for this app's runtime exists yet.
+    use_network("unmetered")
+    install(apk)
     start()
     line = wait_log(r"(no update on|downloaded|leaves)[^\n]*")
     record("other-runtime-not-offered", line is not None and line.startswith("no update on") and home()
            and not offered(3), f"log={line}")
 
-    publish("good")
+
+def release_key():
+    use_network("unmetered")
+    install(release_apk)
     start()
     line = wait_log(r"(downloaded|leaves) update[^\n]*", 90)
     record("release-key-refuses-test-key", line is not None and "its signature is not valid" in line and home()
            and not offered(3), f"log={line}")
 
-    adb("install", "-r", apk)
-    metered("true")
-    start()
-    line = wait_log(r"(waits for an unmetered network|downloaded update)[^\n]*")
-    record("waits-on-metered-network", line is not None and line.startswith("waits"), f"log={line}")
-    metered("false")
 
-    start()
+def metered():
+    use_network("metered")
+    try:
+        install(apk)
+        start()
+        line = wait_log(r"(waits for an unmetered network|downloaded update|leaves update)[^\n]*")
+        record("waits-on-metered-network", line is not None and line.startswith("waits"),
+               f"network={network()}; log={line}")
+    finally:
+        use_network("unmetered")
+
+
+def offer_and_leave_early():
+    fresh()
     line = wait_log(r"downloaded update[^\n]*", 90)
+    home()
     record("offered-on-home", line is not None and offered(), f"log={line}")
     lines = about()
     record("offered-in-about", on_apk(lines) and "Update ready" in lines, f"still runs the APK; texts={lines}")
     home()
-    restart_is_held()
-
-    before, after = restart_from_home()
+    before, after = restart_into_update()
     first = wait_log(r"starts update[^\n]*", 30)
     # The user is gone again before the update can show that it works, and Android ends the app.
     adb("shell", "input", "keyevent", "KEYCODE_HOME")
@@ -298,75 +367,125 @@ def main():
     clear_log()
     launch()
     second = wait_log(r"(starts|drops) update[^\n]*", 30)
-    kept = wait_log(r"keeps update[^\n]*", 40)
+    kept = wait_log(r"keeps update[^\n]*", 60)
     record("left-early-keeps-update", before != after and first and settled is None and second
            and "left=1" in second and kept and home(), f"pid {before} -> {after}; log={first}; {second}; {kept}")
-    record("draft-kept", draft_is_there(), f"looked for {DRAFT!r}")
-    home()
+
+
+def update_in_use():
+    with_update()
     lines = about()
     record("update-in-about", CHANGED in lines and "Installed app" in lines, f"texts={lines}")
+    record("draft-kept", draft_is_there(), f"looked for {DRAFT!r} after installs, updates and restarts")
     start()
     started = wait_log(r"starts update[^\n]*", 30)
-    kept = wait_log(r"keeps update[^\n]*", 40)
+    kept = wait_log(r"keeps update[^\n]*", 60)
     record("update-stays", started and kept and home(), f"after a cold start: {started}; {kept}")
 
-    start()
-    for _ in range(2):
-        wait_log(r"starts update[^\n]*", 30)
-        time.sleep(1)
-        adb("shell", "am", "crash", package)
-        time.sleep(3)
-        clear_log()
-        launch()
-    dropped = wait_log(r"drops update[^\n]*", 30)
-    lines = about()
-    record("two-crashes-fall-back", dropped is not None and on_apk(lines), f"log={dropped}; texts={lines}")
 
-    # An install changes the install time also for the same file, which is what a new APK does.
-    adb("install", "-r", apk)
-    start()
-    wait_log(r"downloaded update[^\n]*", 90)
-    start()
-    running = wait_log(r"starts update[^\n]*", 30)
-    adb("install", "-r", apk)
+def restart_held():
+    """An answer typed for the agent's question is only in memory, so Restart waits for it."""
+    fresh()
+    if wait_log(r"downloaded update", 90) is None or not home() or not offered(40):
+        raise RuntimeError(f"no update offered; log={log()[-600:]}")
+    open_thread(QUESTION)
+    need(r"Which banner should the fixture page show", 30)
+    tap(editors()[0])
+    time.sleep(1)
+    adb("shell", "input", "text", "keep")
+    typed = wait_for(r"^keep$", 10) is not None
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    home()
+    time.sleep(1)
+    held = find(r"^Update ready$") is None
+    record("restart-held-for-answer", typed and held, f"answer typed={typed}; notice hidden={held}")
+    open_thread(QUESTION)
+    tap(need(r"^keep$", 20))
+    for key in ["KEYCODE_MOVE_END"] + ["KEYCODE_DEL"] * 6:
+        adb("shell", "input", "keyevent", key)
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    home()
+    record("restart-back-without-answer", offered(10), "the answer was deleted again")
+
+
+def two_crashes():
+    with_update()
+    seen = []
+    for _ in range(2):
+        start()
+        # Both crashes come after the app is up and the update has confirmed this start.
+        seen.append(wait_log(r"keeps update[^\n]*", 60))
+        adb("shell", "am", "crash", package, check=False)
+        time.sleep(3)
     clear_log()
     launch()
-    wait_log(r"downloaded update[^\n]*", 90)
+    dropped = wait_log(r"drops update[^\n]*", 30)
+    lines = about()
+    record("two-crashes-fall-back", all(seen) and dropped is not None and on_apk(lines),
+           f"starts={seen}; log={dropped}; texts={lines}")
+
+
+def new_apk():
+    # An install changes the install time also for the same file, which is what a new APK does.
+    with_update()
+    install(apk)
+    clear_log()
+    launch()
+    asked = wait_log(r"downloaded update[^\n]*", 90)
     started = re.search(r"starts update[^\n]*", log())
     lines = about()
-    record("new-apk-drops-update", running and started is None and on_apk(lines),
-           f"before the install={running}; after={started}; texts={lines}")
-
-    for name, reason in (("unsigned", "it has no signature"), ("forged", "its signature is not valid")):
-        publish(name)
-        start()
-        line = wait_log(r"(downloaded|leaves) update[^\n]*", 60)
-        record(f"{name}-refused", line is not None and reason in line and home(), f"log={line}")
-
-    for name, reason in (("throws", r"it threw while starting[^\n]*"), ("hangs", r"it did not show the app[^\n]*")):
-        publish(name)
-        start()
-        line = wait_log(r"downloaded update[^\n]*", 90)
-        home()
-        shown = offered()
-        restart_from_home()
-        if name == "hangs":
-            time.sleep(8)
-            record("hangs-blank", find(re.escape(THREAD)) is None, "the broken update shows nothing")
-        dropped = wait_log(r"drops update[^\n]*" + reason, 60)
-        back = wait_for(re.escape(THREAD), 60) is not None
-        record(f"{name}-falls-back", line and shown and dropped and back, f"log={line}; {dropped}")
-        lines = about()
-        record(f"{name}-runs-apk", on_apk(lines), f"texts={lines}")
-        home()
-        start()
-        again = wait_log(r"(leaves|downloaded|starts) update[^\n]*", 60)
-        record(f"{name}-not-tried-again", again is not None and "it failed before" in again and home(), f"log={again}")
-    clear_log()
+    record("new-apk-drops-update", asked and started is None and on_apk(lines),
+           f"first start after the install: starts={started}; {asked}; texts={lines}")
 
 
-try:
-    main()
-except Exception as error:  # Keep the screenshots and results so far.
-    record("stopped", False, repr(error))
+def refused(name, reason):
+    publish(name)
+    fresh()
+    line = wait_log(r"(downloaded|leaves) update[^\n]*", 90)
+    record(f"{name}-refused", line is not None and reason in line and home() and not offered(3), f"log={line}")
+
+
+def broken(name, reason):
+    publish(name)
+    fresh()
+    line = wait_log(r"downloaded update[^\n]*", 90)
+    home()
+    shown = offered()
+    restart_into_update()
+    if name == "hangs":
+        time.sleep(8)
+        record("hangs-blank", pid() != "" and find(re.escape(THREAD)) is None, "the broken update shows nothing")
+    dropped = wait_log(r"drops update[^\n]*" + reason + r"[^\n]*", 60)
+    back = wait_for(re.escape(THREAD), 60) is not None
+    record(f"{name}-falls-back", line and shown and dropped and back, f"offered={shown}; log={line}; {dropped}")
+    lines = about()
+    record(f"{name}-runs-apk", on_apk(lines), f"texts={lines}")
+    start()
+    again = wait_log(r"(leaves|downloaded|starts) update[^\n]*", 60)
+    record(f"{name}-not-tried-again", again is not None and "it failed before" in again and home(), f"log={again}")
+
+
+# Expo serves only the newest update, so everything about the good one comes before the next one.
+scenarios = [
+    ("pairing", pairing),
+    ("other-runtime", other_runtime),
+    ("publish-good", lambda: publish("good")),
+    ("release-key", release_key),
+    ("metered", metered),
+    ("leave-early", offer_and_leave_early),
+    ("update-in-use", update_in_use),
+    ("restart-held", restart_held),
+    ("two-crashes", two_crashes),
+    ("new-apk", new_apk),
+    ("unsigned", lambda: refused("unsigned", "it has no signature")),
+    ("forged", lambda: refused("forged", "its signature is not valid")),
+    ("throws", lambda: broken("throws", "it threw while starting")),
+    ("hangs", lambda: broken("hangs", "it did not show the app")),
+]
+for title, scenario in scenarios:
+    try:
+        scenario()
+    except Exception as error:  # The later scenarios start from their own install.
+        record(f"{title}-stopped", False, repr(error))
+clear_log()
 sys.exit(0 if all(result["passed"] for result in results) else 1)

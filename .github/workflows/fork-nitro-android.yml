@@ -15,6 +15,7 @@ on:
       # fork-nitro-ota-proof.yml tests the APK of this run.
       - .github/workflows/fork-nitro-ota-proof.yml
       - .github/fork/publish-ota.cjs
+      - .github/fork/sign-ota.cjs
       - apps/mobile-nitro/scripts/ota-release.ts
       - apps/mobile-nitro/src/features/appStore/**
       - apps/mobile-nitro/Modules/T3Platform/android/**/*ForkUpdate*

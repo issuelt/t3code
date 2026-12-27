@@ -10,7 +10,9 @@ on:
     paths:
       - .github/workflows/fork-nitro-ota-proof.yml
       - .github/fork-nitro/ota_proof.py
+      - .github/fork-nitro/ota_publish.sh
       - .github/fork/publish-ota.cjs
+      - .github/fork/sign-ota.cjs
       - apps/mobile-nitro/scripts/ota-release.ts
       - apps/mobile-nitro/src/features/appStore/**
       - apps/mobile-nitro/Modules/T3Platform/android/**/*ForkUpdate*
@@ -46,6 +48,27 @@ jobs:
       - name: Drop checkout credentials
         uses: ./.github/actions/drop-checkout-credentials
 
+      - name: Install EAS CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/ota" ota-results
+          npm install --prefix "$RUNNER_TEMP/eas" --ignore-scripts --no-audit --no-fund \
+            --before=2026-12-20 eas-cli@28.5.0
+          echo "EAS=$RUNNER_TEMP/eas/node_modules/.bin/eas" >> "$GITHUB_ENV"
+
+      # First, so a bad token or a change at Expo shows within a minute. The emulator test needs this
+      # update too: it is for another runtime, so the app must never see it.
+      - name: Publish an update for another runtime
+        env: &publish
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          node .github/fork/publish-ota.cjs channel nitro-ota-test
+          (umask 077 && openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$RUNNER_TEMP/other.pem")
+          echo 'throw new Error("for another runtime")' > "$RUNNER_TEMP/ota/other.js"
+          OTA_SIGNING_KEY="$(cat "$RUNNER_TEMP/other.pem")" env -u EXPO_TOKEN node .github/fork/sign-ota.cjs bundle \
+            "$RUNNER_TEMP/ota/other.js" nitro-ota-test "$(printf 'nitro-%064d' "$GITHUB_RUN_ID")" 9.9.9-other 2000000000 "$RUNNER_TEMP/ota/update-other"
+          node .github/fork/publish-ota.cjs publish "$RUNNER_TEMP/ota/update-other" | tee -a "$RUNNER_TEMP/ota/groups"
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
@@ -54,13 +77,6 @@ jobs:
         with:
           save-pnpm-store: "false"
           install-args: --filter=t3... --filter=@t3tools/scripts... --filter=@t3tools/mobile-nitro...
-
-      - name: Install EAS CLI
-        run: |
-          mkdir -p "$RUNNER_TEMP/ota" ota-results
-          npm install --prefix "$RUNNER_TEMP/eas" --ignore-scripts --no-audit --no-fund \
-            --before=2026-12-20 eas-cli@28.5.0
-          echo "EAS=$RUNNER_TEMP/eas/node_modules/.bin/eas" >> "$GITHUB_ENV"
 
       # One bundle that shows a changed line under About, one that throws and one that shows nothing.
       - name: Build the test bundles
@@ -139,11 +155,6 @@ jobs:
             echo "PACKAGE=$("$aapt2" dump packagename "$apk")"
           } >> "$GITHUB_ENV"
 
-      - name: Create the test channel when it is missing
-        env: &publish
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: node .github/fork/publish-ota.cjs channel nitro-ota-test
-
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS="static_node=kvm"' \
@@ -152,6 +163,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Start the T3 server with fixture data
+        id: server
         run: |
           set -euo pipefail
           url="$(bash .github/fork-nitro/server.sh start "$RUNNER_TEMP/t3-ota" "$SERVER_PORT" | tail -n 1)"
@@ -179,33 +191,33 @@ jobs:
             touch "$RUNNER_TEMP/ota/done"
             adb logcat -d > ota-results/logcat.txt || true
 
-      - name: Publish an update for another runtime
-        env: *publish
-        run: |
-          bash .github/fork-nitro/ota_publish.sh other good \
-            "nitro-0000000000000000000000000000000000000000000000000000000000000000" 1
-
       - name: Publish a good update
+        if: &driving ${{ !cancelled() && steps.server.outcome == 'success' }}
         env: *publish
         run: bash .github/fork-nitro/ota_publish.sh good good "$RUNTIME" 2
 
       - name: Publish an update without a signature
+        if: *driving
         env: *publish
         run: bash .github/fork-nitro/ota_publish.sh unsigned good "$RUNTIME" 3 none
 
       - name: Publish an update with a signature for another build
+        if: *driving
         env: *publish
         run: bash .github/fork-nitro/ota_publish.sh forged good "$RUNTIME" 4 forged
 
       - name: Publish an update that throws
+        if: *driving
         env: *publish
         run: bash .github/fork-nitro/ota_publish.sh throws throws "$RUNTIME" 5
 
       - name: Publish an update that shows nothing
+        if: *driving
         env: *publish
         run: bash .github/fork-nitro/ota_publish.sh hangs hangs "$RUNTIME" 6
 
       - name: Wait for the app
+        if: *driving
         wait: emulator
 
       - name: Delete the test updates
@@ -215,6 +227,7 @@ jobs:
           set -euo pipefail
           test -s "$RUNNER_TEMP/ota/groups" || exit 0
           xargs node .github/fork/publish-ota.cjs delete < "$RUNNER_TEMP/ota/groups"
+          test -n "${RUNTIME:-}" || exit 0
           answer="$(curl -sS -o /dev/null -w '%{http_code}' \
             https://u.expo.dev/fd29666e-aaba-4835-86a6-fb34063c496e \
             -H 'accept: multipart/mixed' -H 'expo-platform: android' -H 'expo-protocol-version: 1' \

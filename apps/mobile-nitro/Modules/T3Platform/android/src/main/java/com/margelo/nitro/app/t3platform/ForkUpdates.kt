@@ -30,7 +30,9 @@ import org.json.JSONObject
  */
 object ForkUpdates {
   private const val TAG = "T3ForkUpdates"
-  private const val SETTLE_TIMEOUT_MS = 30_000L
+  private const val SHOW_TIMEOUT_MS = 30_000L
+  /** A crash this soon after the app showed still counts against the update. */
+  private const val EARLY_CRASH_MS = 60_000L
   private const val MAX_FAILURES_ONCE_CONFIRMED = 2
   /** An update that hangs must not come back for ever because the user leaves before the timeout. */
   private const val MAX_LEFT_FIRST_STARTS = 3
@@ -63,7 +65,13 @@ object ForkUpdates {
     val install: String,
   )
 
-  private class Update(val id: String, val version: String, val versionCode: Long, val size: Long)
+  private class Update(
+    val id: String,
+    val hash: String,
+    val version: String,
+    val versionCode: Long,
+    val size: Long,
+  )
 
   /** An update's latest start. [inFront] is false once the user left it, which is no failure. */
   private class Start(val id: String, val failures: Int, val left: Int, val inFront: Boolean)
@@ -74,6 +82,7 @@ object ForkUpdates {
   @Volatile private var running: Update? = null
   /** The running update's start until it settles. Main thread, like everything about starts. */
   private var settling: Start? = null
+  private var isShown = false
   private var inFront = false
   private var watchdog: Runnable? = null
 
@@ -85,6 +94,7 @@ object ForkUpdates {
     // A screen rebuilt in this process starts again without anything having failed.
     val interrupted = settling
     settling = null
+    isShown = false
     running = null
     val app = installed(context) ?: return null
     val prefs = prefs(context)
@@ -108,7 +118,7 @@ object ForkUpdates {
       else -> null
     }
     if (refusal != null) {
-      reject(context, update.id, refusal)
+      reject(context, update, refusal)
       return null
     }
     directory(context).listFiles()?.forEach { if (it != bundle) it.delete() }
@@ -120,7 +130,7 @@ object ForkUpdates {
   }
 
   fun onStartFailed(context: Context, error: Throwable) {
-    running?.let { reject(context, it.id, "it threw while starting: ${error.message}") }
+    running?.let { reject(context, it, "it threw while starting: ${error.message}") }
   }
 
   fun onResume(context: Context) = setInFront(context, true)
@@ -131,16 +141,17 @@ object ForkUpdates {
   private fun setInFront(context: Context, value: Boolean) {
     inFront = value
     val start = settling ?: return
+    if (isShown && !value) return settle(context)
     settling = Start(start.id, start.failures, start.left, value)
     trackStart(context)
   }
 
   fun confirmStart(context: Context) {
     val update = running ?: return
-    if (settling == null) return
-    stopWatching()
-    settling = null
-    prefs(context).edit().putString(CONFIRMED, update.id).remove(START).commit()
+    if (settling == null || isShown) return
+    isShown = true
+    prefs(context).edit().putString(CONFIRMED, update.id).commit()
+    trackStart(context)
     Log.i(TAG, "keeps update ${update.id} (${update.version})")
   }
 
@@ -192,7 +203,7 @@ object ForkUpdates {
       signed.runtimeVersion != app.runtimeVersion -> "it is for another runtime version"
       // The renderer finds images and fonts only among the APK's own resources.
       signed.assetHashes.isNotEmpty() -> "it carries files this app cannot load"
-      id in rejected(prefs) -> "it failed before"
+      signed.bundleHash in rejected(prefs) -> "it failed before"
       versionCode <= newest -> "it is not newer than $newest"
       else -> null
     }
@@ -205,13 +216,15 @@ object ForkUpdates {
     val partial = File(bundle.path + ".part")
     val hash = download(asset.getString("url"), headers, partial)
     if (hash != signed.bundleHash) {
+      // Says nothing about the signed bundle, so the next check may try it again.
       partial.delete()
-      reject(context, id, "its download has hash $hash instead of ${signed.bundleHash}")
+      Log.w(TAG, "leaves update $id ($version): its download has hash $hash instead of ${signed.bundleHash}")
       return
     }
     if (!partial.renameTo(bundle)) throw IOException("Could not store update $id")
     val update = JSONObject()
       .put("id", id)
+      .put("hash", hash)
       .put("version", version)
       .put("versionCode", versionCode)
       .put("size", bundle.length())
@@ -283,16 +296,24 @@ object ForkUpdates {
     // An update in daily use has survived a start, so its launches need not wait for the disk.
     if (isConfirmed(prefs, start.id)) edit.apply() else edit.commit()
     if (!start.inFront) return
-    val check = Runnable { onStartTimeout(context, start) }
+    val check = Runnable { if (isShown) settle(context) else onShowTimeout(context, start) }
     watchdog = check
-    mainHandler.postDelayed(check, SETTLE_TIMEOUT_MS)
+    mainHandler.postDelayed(check, if (isShown) EARLY_CRASH_MS else SHOW_TIMEOUT_MS)
+  }
+
+  /** The start went well, which also ends a row of failed ones. */
+  private fun settle(context: Context) {
+    stopWatching()
+    settling = null
+    prefs(context).edit().remove(START).apply()
   }
 
   /** A hang throws nothing and ends nothing, so only time tells. */
-  private fun onStartTimeout(context: Context, start: Start) {
+  private fun onShowTimeout(context: Context, start: Start) {
+    val update = running ?: return
     val failures = start.failures + 1
     if (failures >= failureLimit(isConfirmed(prefs(context), start.id))) {
-      reject(context, start.id, "it did not show the app within ${SETTLE_TIMEOUT_MS / 1000} s")
+      reject(context, update, "it did not show the app within ${SHOW_TIMEOUT_MS / 1000} s")
     } else {
       val counted = Start(start.id, failures, start.left, inFront = false)
       prefs(context).edit().putString(START, encode(counted)).commit()
@@ -322,15 +343,16 @@ object ForkUpdates {
     watchdog = null
   }
 
-  private fun reject(context: Context, id: String, reason: String) {
-    Log.w(TAG, "drops update $id: $reason")
+  /** Remembers the bundle itself: the same one can come back from Expo under another id. */
+  private fun reject(context: Context, update: Update, reason: String) {
+    Log.w(TAG, "drops update ${update.id}: $reason")
     val prefs = prefs(context)
-    val edit = prefs.edit().putStringSet(REJECTED, rejected(prefs) + id)
-    if (ready(prefs)?.id == id) edit.remove(READY)
-    if (lastStart(prefs)?.id == id) edit.remove(START)
+    val edit = prefs.edit().putStringSet(REJECTED, rejected(prefs) + update.hash)
+    if (ready(prefs)?.id == update.id) edit.remove(READY)
+    if (lastStart(prefs)?.id == update.id) edit.remove(START)
     edit.commit()
-    bundle(context, id).delete()
-    if (running?.id == id) {
+    bundle(context, update.id).delete()
+    if (running?.id == update.id) {
       stopWatching()
       settling = null
       running = null
@@ -360,6 +382,7 @@ object ForkUpdates {
     val update = JSONObject(prefs.getString(READY, null) ?: return null)
     return Update(
       id = update.getString("id"),
+      hash = update.getString("hash"),
       version = update.getString("version"),
       versionCode = update.getLong("versionCode"),
       size = update.getLong("size"),
