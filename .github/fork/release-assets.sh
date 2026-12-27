@@ -2,7 +2,7 @@
 # Usage:
 #   release-assets.sh check <version> <asset-names-file> <sums-file>
 #     Fails, listing each gap, unless the nightly has every platform's CLI archive (also listed in
-#     SHA256SUMS, which servers verify against) and every desktop update feed.
+#     SHA256SUMS, which servers verify against), every desktop update feed and one Android app.
 #   release-assets.sh add <tag> <dir>
 #     Uploads <dir>'s files to the release and merges their lines into its SHA256SUMS. A draft is
 #     published once complete; a published release that is still incomplete fails.
@@ -21,6 +21,10 @@ missing() {
   for asset in nightly-mac.yml nightly-linux.yml nightly.yml; do
     grep -qxF "$asset" "$names" || echo "$asset"
   done
+  # Obtainium asks the phone's owner to choose when a release holds a second APK.
+  if [ "$(grep '\.apk$' "$names")" != "T3-Code-$version-android.apk" ]; then
+    echo "T3-Code-$version-android.apk as the only APK"
+  fi
 }
 
 check() {
