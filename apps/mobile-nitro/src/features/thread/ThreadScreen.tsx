@@ -185,6 +185,7 @@ import {
   ThreadStatusPills,
   useThreadHasSubagents,
 } from "./ThreadAgentsScreen.tsx";
+import { ThreadStopPill } from "./ThreadStopPill.tsx";
 import {
   ThreadInspectorPreviewContext,
   type ThreadInspectorPreviewTarget,
@@ -1388,6 +1389,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         ) : null}
         <ThreadInlineWorkflowCards threadRef={threadRef} />
         {approval === null && userInput === null ? <GoalPill target={threadRef} /> : null}
+        <ThreadStopPill target={threadRef} hasBackgroundWork={backgroundTasks.length > 0} />
         <ThreadStatusPills
           threadRef={threadRef}
           queuedCount={runControls.queuedCount}

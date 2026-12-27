@@ -5,14 +5,11 @@ import zipfile
 
 machines = {"arm64-v8a": 183, "x86_64": 62}
 required = {
-    "libappmodules.so",
+    "libNitroUIRuntime.so",
     "libc++_shared.so",
-    "libexpo-updates.so",
     "libghostty-vt.so",
     "libhermesvm.so",
-    "libreactnative.so",
-    "libt3highlights.so",
-    "libt3terminal.so",
+    "libjsi.so",
 }
 libraries = {abi: set() for abi in machines}
 with zipfile.ZipFile(sys.argv[1]) as apk:

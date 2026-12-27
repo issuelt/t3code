@@ -38,19 +38,27 @@ type Rows = {
     readonly selected: boolean;
   };
   more: { readonly busy: boolean };
-  message: { readonly icon: string; readonly title: string; readonly detail: string };
+  message: {
+    readonly icon: string;
+    readonly title: string;
+    readonly detail: string;
+    /** The filter that hides every file, which the button turns off. */
+    readonly shows?: { readonly label: string; readonly filter: string };
+  };
 };
 
 type Actions = {
   readonly openFile: (path: string) => void;
   readonly toggleDirectory: (directory: string) => void;
   readonly loadMore: () => void;
+  readonly toggleFilter: (filter: string) => void;
 };
 
 const ActionsContext = createContext<Actions>({
   openFile: () => {},
   toggleDirectory: () => {},
   loadMore: () => {},
+  toggleFilter: () => {},
 });
 
 function fileDirectory(path: string) {
@@ -146,8 +154,20 @@ const renderers: ListRenderers<Rows> = {
   directory: ({ item }) => <DirectoryRow {...item.data} />,
   file: ({ item }) => <FileRow {...item.data} />,
   more: ({ item }) => <LoadMore {...item.data} />,
-  message: ({ item }) => <ListMessage {...item.data} />,
+  message: ({ item }) => <MessageRow {...item.data} />,
 };
+
+function MessageRow({ shows, ...message }: Rows["message"]) {
+  const actions = useContext(ActionsContext);
+  return (
+    <ListMessage
+      {...message}
+      {...(shows === undefined
+        ? {}
+        : { actionLabel: shows.label, onAction: () => actions.toggleFilter(shows.filter) })}
+    />
+  );
+}
 
 function Summary(props: { readonly text: string }) {
   const theme = useTheme();
@@ -198,7 +218,8 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
   const onSelectPath = inspector?.onSelectPath;
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const fileFilter = usePullRequestFileFilter(diff.parsed, viewed);
-  const { parsed, hideTests } = fileFilter;
+  const { parsed, hideTests, hiddenViewedCount, select } = fileFilter;
+  const hiddenList = fileFilter.emptyList(diff.nextCursor !== null);
   const [rows] = useState(
     () =>
       new ListDataSource<Rows>({
@@ -215,7 +236,8 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
           message: (left, right) =>
             left.data.icon === right.data.icon &&
             left.data.title === right.data.title &&
-            left.data.detail === right.data.detail,
+            left.data.detail === right.data.detail &&
+            left.data.shows?.filter === right.data.shows?.filter,
         },
       }),
   );
@@ -230,8 +252,9 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
           return next;
         }),
       loadMore: diff.loadMore,
+      toggleFilter: select,
     }),
-    [diff.loadMore, navigation, params, onSelectPath],
+    [diff.loadMore, navigation, params, onSelectPath, select],
   );
 
   // The native List owns its rows outside React.
@@ -260,7 +283,12 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
         msg`${plural({ count: parsed.fileCount }, { one: part`${{ count: parsed.fileCount }} file`, other: part`${{ count: parsed.fileCount }} files` })}`,
       ),
       `+${parsed.additions} −${parsed.deletions}`,
-      viewed.supported
+      hiddenViewedCount > 0
+        ? m(
+            msg`${plural({ count: hiddenViewedCount }, { one: part`${{ count: hiddenViewedCount }} viewed file hidden`, other: part`${{ count: hiddenViewedCount }} viewed files hidden` })}`,
+          )
+        : null,
+      viewed.supported && (hiddenViewedCount === 0 || viewedCount > 0)
         ? m(
             msg`${plural({ count: viewedCount }, { one: part`${{ count: viewedCount }} viewed`, other: part`${{ count: viewedCount }} viewed` })}`,
           )
@@ -289,6 +317,18 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
         });
       }
     });
+    if (hiddenList !== null) {
+      items.push({
+        type: "message",
+        key: "hidden",
+        data: {
+          icon: "doc",
+          title: hiddenList.title,
+          detail: hiddenList.detail,
+          shows: { label: hiddenList.actionLabel, filter: hiddenList.filter },
+        },
+      });
+    }
     if (diff.nextCursor !== null) {
       items.push({ type: "more", key: "more", data: { busy: diff.pending } });
     }
@@ -302,6 +342,8 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
     diff.nextCursor,
     collapsed,
     hideTests,
+    hiddenViewedCount,
+    hiddenList,
     selectedPath,
     rows,
     viewed,

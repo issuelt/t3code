@@ -207,10 +207,31 @@ export function usePullRequestFileFilter(
     [withoutTests, hiddenKey],
   );
   const group = m(msg("Files"));
+  const testsHidden = withoutTests !== parsed;
+  /** What the list says instead of files when the filters hide every loaded one. */
+  const emptyList = (hasMore: boolean) => {
+    if (shown.kind !== "files" || shown.files.length > 0) return null;
+    if (hidden.length > 0) {
+      return {
+        title: hasMore ? m(msg("No unviewed files loaded yet")) : m(msg("All files are hidden")),
+        detail: m(msg("Viewed files are hidden from this review.")),
+        actionLabel: m(msg("Show viewed files")),
+        filter: "hide-viewed",
+      };
+    }
+    if (!testsHidden) return null;
+    return {
+      title: hasMore ? m(msg("No non-test files loaded yet")) : m(msg("Only test files changed")),
+      detail: m(msg("Test files are hidden from this review.")),
+      actionLabel: m(msg("Show test files")),
+      filter: "hide-tests",
+    };
+  };
   return {
+    emptyList,
+    hiddenViewedCount: hidden.length,
     parsed: shown,
     hideTests,
-    hidesFiles: shown !== parsed,
     items: [
       { id: "hide-tests", title: m(msg("Hide test files")), group, on: hideTests },
       ...(viewed.supported

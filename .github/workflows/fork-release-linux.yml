@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       stage:
-        description: version, build (Linux desktop and CLI) or android
+        description: version or build (Linux desktop and CLI)
         required: true
         type: string
       version:
@@ -14,11 +14,6 @@ on:
       revision:
         required: false
         type: string
-    secrets:
-      FORK_ANDROID_KEYSTORE:
-        required: false
-      FORK_ANDROID_KEYSTORE_PASSWORD:
-        required: false
     outputs:
       version:
         value: ${{ jobs.version.outputs.version }}
@@ -30,14 +25,14 @@ permissions:
 
 jobs:
   stage:
-    if: ${{ !contains(fromJSON('["version","build","android"]'), inputs.stage) }}
+    if: ${{ !contains(fromJSON('["version","build"]'), inputs.stage) }}
     runs-on: ubuntu-24.04
     steps:
       - name: Reject an unknown stage
         env:
           STAGE: ${{ inputs.stage }}
         run: |
-          echo "Unknown stage: $STAGE. Use version, build or android." >&2
+          echo "Unknown stage: $STAGE. Use version or build." >&2
           exit 1
 
   version:
@@ -279,137 +274,3 @@ jobs:
           path: release-publish/*
           if-no-files-found: error
           retention-days: 5
-
-  android:
-    if: inputs.stage == 'android' && github.repository == 'issuelt/t3code' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-    name: Build Android APK
-    timeout-minutes: 90
-    runs-on: ubuntu-24.04
-    outputs:
-      runtime_version: ${{ steps.runtime.outputs.runtime }}
-    env:
-      APP_VARIANT: preview
-      T3CODE_MOBILE_UPDATE_CHANNEL: fork
-      T3CODE_MOBILE_VERSION: ${{ inputs.version }}
-      EXPO_NO_GIT_STATUS: "1"
-      VERSION: ${{ inputs.version }}
-    steps:
-      - name: Checkout
-        run: |
-          set -euo pipefail
-          git init .
-          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
-          git sparse-checkout set --no-cone '/*' '!/.repos/'
-          git -c checkout.workers=0 checkout --detach FETCH_HEAD
-
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
-
-      # Most of the APK build compiles C++ that a nightly rarely changes.
-      - name: Prepare the C++ compiler cache
-        run: |
-          {
-            echo "CCACHE_DIR=$HOME/.cache/ccache"
-            echo "CCACHE_MAXSIZE=512M"
-            echo "CCACHE_COMPILERCHECK=%compiler% -v"
-            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
-            echo "CCACHE_NOHASHDIR=true"
-            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
-            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
-          } >> "$GITHUB_ENV"
-          sudo apt-get update -qq && sudo apt-get install -y -qq ccache
-      - name: Restore the C++ compiler cache
-        id: ccache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ccache
-          # Avoid a second copy on every dispatch. ccache checks individual compiler inputs.
-          key: fork-android-ccache-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/package.json', 'apps/mobile/modules/**/cpp/**') }}
-          restore-keys: fork-android-ccache-v1-
-
-      # The other Linux builds restore this store without saving their own copy.
-      - name: Setup Vite+ and dependencies
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          save-pnpm-store: "true"
-
-      # The runtime version `eas update` gives the over-the-air update. Like EAS Build, compute it
-      # before prebuild and hand it to Gradle: files the build writes would change a later fingerprint.
-      - id: runtime
-        name: Resolve the runtime version
-        working-directory: apps/mobile
-        run: |
-          set -euo pipefail
-          runtime="$(npx expo-updates fingerprint:generate --platform android | sed -n '/^{/,$p' | jq -er '.hash | select(type == "string" and length > 0)')"
-          echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
-          echo "EXPO_UPDATES_FINGERPRINT_OVERRIDE=$runtime" >> "$GITHUB_ENV"
-          echo "Android runtime version: \`$runtime\`" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Build APK
-        id: apk
-        working-directory: apps/mobile
-        run: |
-          node_modules/.bin/expo prebuild --clean --platform android
-          cd android
-          ccache --zero-stats
-          ./gradlew assembleRelease --build-cache -PreactNativeArchitectures=arm64-v8a,x86_64 \
-            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m"
-          ccache --show-stats
-          ccache --print-stats | awk '$1 == "cache_miss" { print "misses=" $2 }' >> "$GITHUB_OUTPUT"
-
-      # Android installs an update only when it is signed with the installed
-      # app's key, so every release APK is re-signed with the fork release key.
-      - name: Recheck tested main before signing
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
-        env:
-          REVISION: ${{ inputs.revision }}
-        with:
-          script: |
-            await require('./.github/fork/tested-main.cjs')({ github, context, sha: process.env.REVISION });
-      - name: Sign APK with the fork release key
-        env:
-          KEYSTORE: ${{ secrets.FORK_ANDROID_KEYSTORE }}
-          KEYSTORE_PASSWORD: ${{ secrets.FORK_ANDROID_KEYSTORE_PASSWORD }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.p12"
-          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
-          mkdir -p release-android
-          apk="release-android/T3-Code-$VERSION-android.apk"
-          "$apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-pass env:KEYSTORE_PASSWORD \
-            --ks-key-alias t3code-fork --out "$apk" \
-            apps/mobile/android/app/build/outputs/apk/release/app-release.apk
-          rm "$RUNNER_TEMP/release.p12"
-          "$apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt"
-          grep -q "SHA-256 digest: 1efbb2ba4b48bd062959684e8bf4b955576e16b907f8853e0490d289a5cf0d22" "$RUNNER_TEMP/certs.txt"
-          embedded="$(unzip -p "$apk" assets/fingerprint)"
-          if [ "$embedded" != "$EXPO_UPDATES_FINGERPRINT_OVERRIDE" ]; then
-            echo "::error::The APK embeds runtime $embedded, but the update runtime is $EXPO_UPDATES_FINGERPRINT_OVERRIDE."
-            exit 1
-          fi
-
-      - name: Require phone and emulator libraries
-        run: python3 -I .github/fork/check-apk.py "release-android/T3-Code-$VERSION-android.apk"
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: android-apk
-          path: release-android/*.apk
-          if-no-files-found: error
-
-      # Lockfile changes with no new object files would save a duplicate of the fallback.
-      - name: Save new C++ compiler output
-        if: steps.ccache.outputs.cache-hit != 'true' && steps.apk.outputs.misses > 0
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ccache
-          key: ${{ steps.ccache.outputs.cache-primary-key }}

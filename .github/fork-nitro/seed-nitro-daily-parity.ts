@@ -1,7 +1,7 @@
 /// <reference types="node" />
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- CI fixture script outside the Effect runtime.
 // Made-up data for emulator_test.py's daily_parity_checks: a finished reply with formulas, and the
-// usage limit source made-up-limits.mjs answers for.
+// usage limit source made-up-limits.mjs answers for, and a thread to stop.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -13,6 +13,7 @@ import {
 } from "./seed-nitro-fork-features.ts";
 
 const THREAD_ID = "fixture-math";
+const STOP_THREAD_ID = "fixture-stop";
 const REPLY = [
   "The ramp loses height evenly, so the energy at the end is $E = m g h$ for a load of mass $m$.",
   "$$\\int_0^1 x^2\\,dx = \\frac{1}{3}$$",
@@ -109,6 +110,8 @@ export function seedNitroDailyParity(input: SeedInput) {
     )
     .run(THREAD_ID, itemId);
 
+  seedStopThread(input, time);
+
   const settingsPath = NodePath.join(baseDir, "userdata", "settings.json");
   const settings = JSON.parse(NodeFS.readFileSync(settingsPath, "utf8"));
   settings.usageLimitSources = {
@@ -120,4 +123,33 @@ export function seedNitroDailyParity(input: SeedInput) {
     },
   };
   NodeFS.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+}
+
+/** A finished turn; emulator_test.py runs another and leaves its Stop unanswered. */
+function seedStopThread(input: SeedInput, time: string) {
+  const runId = `run:${STOP_THREAD_ID}`;
+  insertThread(input, STOP_THREAD_ID, "Stop the fixture crane", time, time);
+  insertRun(input, {
+    id: runId,
+    threadId: STOP_THREAD_ID,
+    ordinal: 1,
+    userMessageId: `${STOP_THREAD_ID}-ask`,
+    status: "completed",
+    queuePosition: null,
+    queueHeld: false,
+    rootNodeId: null,
+    requestedAt: time,
+    completedAt: time,
+  });
+  insertUserMessage(input, {
+    id: `${STOP_THREAD_ID}-ask`,
+    threadId: STOP_THREAD_ID,
+    runId,
+    ordinal: 1,
+    time,
+    status: "completed",
+    inputIntent: "turn_start",
+    attribution: { createdBy: "user", creationSource: "server" },
+    text: "Lift the twelve crates to the north pier.",
+  });
 }

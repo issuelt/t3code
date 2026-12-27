@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/usage-widget-preferences";
 import {
   type AndroidSubscriptionUsageSnapshot,
+  androidWidgetRow,
   buildAndroidSubscriptionUsageSnapshot,
   collectSubscriptionWidgetQuotas,
   subscriptionWidgetAccountId,
@@ -17,7 +18,7 @@ import { useRoute } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 import { useState } from "react";
 
-import { useMessages } from "../../i18n/messages.ts";
+import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { useAppForeground } from "../../lib/screenState.ts";
 import { t3Platform } from "../../platform/native.ts";
 import type { SettingsRoutes } from "../../routes.ts";
@@ -29,8 +30,14 @@ import {
   savePreferences,
 } from "../../state/preferences.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
-import { useTheme } from "../../ui/theme.ts";
+import { useAppearance } from "../../ui/theme.ts";
 import { chooseOption, showAlert } from "../../ui/uikit.ts";
+import {
+  androidUsageWidgetText,
+  subscriptionUsageText,
+} from "../../widgets/subscriptionUsageSnapshot.ts";
+import { createWidgetTheme } from "../../widgets/widgetTheme.ts";
+import { useNowMinuteMs } from "../usage/UsageLimits.tsx";
 import { ActionRow, Note, SettingsPage, TextBlock, ToggleRow } from "./controls.tsx";
 
 type Choice<Value> = { readonly id: Value; readonly title: string | Msg };
@@ -48,6 +55,8 @@ const RESET_DISPLAYS: ReadonlyArray<Choice<SubscriptionWidgetConfiguration["rese
   { id: "remaining", title: msg("Time left only") },
 ];
 const DEFAULTS = "defaults";
+/** Like a placed widget, it shows what fits; the widget scrolls to the rest. */
+const PREVIEW_HEIGHT = 200;
 
 /** One setting with a few values, picked from a native list. */
 function PickRow<Value extends string | number | boolean>(props: {
@@ -435,59 +444,89 @@ export function UsageWidgetScreen() {
   );
 }
 
-/** The first accounts as the widget shows them, so a change is seen before leaving the app. */
+/** The widget as SubscriptionUsageWidgetProvider.kt draws it, so a change is seen before leaving the app. */
 function WidgetPreview(props: { readonly snapshot: AndroidSubscriptionUsageSnapshot }) {
-  const theme = useTheme();
   const m = useMessages();
-  const { configuration, groups, emptyMessage } = props.snapshot;
+  const locale = useFormattingLocale();
+  const now = useNowMinuteMs();
+  const systemScheme = useAppearance();
+  const palettes = createWidgetTheme(useAtomValue(preferencesAtom));
+  const { configuration, groups, checkedAt, emptyMessage } = props.snapshot;
+  const colors = palettes[configuration.theme === "system" ? systemScheme : configuration.theme];
   const compact = configuration.density === "compact";
+  const { refresh, asOf } = subscriptionUsageText(m, 0);
+  const text = { ...androidUsageWidgetText(m), refresh };
+  const gap = compact ? 6 : 10;
   return (
     <View
-      layout={{ gap: compact ? 6 : 10, padding: compact ? 12 : 16 }}
-      style={{ background: theme.groupedCard, cornerRadius: 24 }}
+      layout={{ height: PREVIEW_HEIGHT, padding: compact ? 10 : 14, overflow: "hidden" }}
+      style={{ background: colors.background, cornerRadius: 24 }}
     >
-      {groups.length === 0 ? (
-        <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
-          {emptyMessage}
+      <View layout={{ flex: 1, gap, overflow: "hidden" }}>
+        {groups.length === 0 ? (
+          <Text fontSize={12} color={colors.secondary} numberOfLines={0}>
+            {emptyMessage}
+          </Text>
+        ) : null}
+        {groups.map((group) => (
+          <View key={group.id} layout={{ flexShrink: 0 }}>
+            <Text
+              fontSize={compact ? 12 : 14}
+              fontWeight="bold"
+              color={colors.foreground}
+              numberOfLines={2}
+            >
+              {group.name}
+            </Text>
+            {group.detail ? (
+              <Text fontSize={10} color={colors.secondary} numberOfLines={2}>
+                {group.detail}
+              </Text>
+            ) : null}
+            {group.windows.map((window) => {
+              const row = androidWidgetRow(window, configuration, text, now);
+              return (
+                <View key={window.id} layout={{ gap: 3 }}>
+                  <Text
+                    fontSize={compact ? 10 : 12}
+                    color={row.low ? colors.danger : colors.foreground}
+                    numberOfLines={2}
+                  >
+                    {row.label}
+                  </Text>
+                  {row.percent === null ? null : (
+                    <View
+                      layout={{ height: 6, flexDirection: "row", overflow: "hidden" }}
+                      style={{ background: colors.track, cornerRadius: 3 }}
+                    >
+                      <View
+                        layout={{ flex: row.percent }}
+                        style={{ background: row.low ? colors.danger : colors.accent }}
+                      />
+                      <View layout={{ flex: 100 - row.percent }} />
+                    </View>
+                  )}
+                  {row.reset === null ? null : (
+                    <Text fontSize={10} color={colors.secondary} numberOfLines={2}>
+                      {row.reset}
+                    </Text>
+                  )}
+                </View>
+              );
+            })}
+          </View>
+        ))}
+      </View>
+      {configuration.showUpdatedAt && checkedAt > 0 ? (
+        <Text fontSize={10} color={colors.secondary} numberOfLines={1} layout={{ marginTop: 4 }}>
+          {asOf.replace(
+            "{time}",
+            new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "short" }).format(
+              checkedAt,
+            ),
+          )}
         </Text>
       ) : null}
-      {groups.slice(0, 2).map((group) => (
-        <View key={group.id} layout={{ gap: 4 }}>
-          <Text fontSize={compact ? 12 : 14} fontWeight="bold" color={theme.foreground}>
-            {group.name}
-          </Text>
-          {group.windows.map((window) => {
-            const used = configuration.percentage === "used";
-            const percent = used ? 100 - window.remaining : window.remaining;
-            const low = window.remaining <= 10;
-            const share = used ? m(msg`${{ percent }}% used`) : m(msg`${{ percent }}% left`);
-            return (
-              <View key={window.id} layout={{ gap: 3 }}>
-                <Text fontSize={compact ? 10 : 12} color={low ? theme.danger : theme.foreground}>
-                  {`${window.label} · ${share}`}
-                </Text>
-                {configuration.showBars ? (
-                  <View
-                    layout={{ height: 6, flexDirection: "row", overflow: "hidden" }}
-                    style={{ background: theme.subtle, cornerRadius: 3 }}
-                  >
-                    <View
-                      layout={{ flex: percent }}
-                      style={{ background: low ? theme.danger : theme.primary }}
-                    />
-                    <View layout={{ flex: 100 - percent }} />
-                  </View>
-                ) : null}
-                {configuration.showResetTimes ? (
-                  <Text fontSize={10} color={theme.secondary}>
-                    {window.reset}
-                  </Text>
-                ) : null}
-              </View>
-            );
-          })}
-        </View>
-      ))}
     </View>
   );
 }

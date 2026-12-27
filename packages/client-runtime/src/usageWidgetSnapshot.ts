@@ -209,6 +209,50 @@ export function buildAndroidSubscriptionUsageSnapshot(
   };
 }
 
+export interface AndroidWidgetText {
+  readonly refresh: string;
+  readonly left: string;
+  readonly used: string;
+  readonly timeLeft: string;
+  readonly resetIn: string;
+}
+
+/** One quota as SubscriptionUsageWidgetProvider.kt draws it at `now`, for the preview in the app. */
+export function androidWidgetRow(
+  window: AndroidSubscriptionUsageSnapshot["groups"][number]["windows"][number],
+  configuration: AndroidSubscriptionUsageSnapshot["configuration"],
+  text: AndroidWidgetText,
+  now: number,
+) {
+  if (now >= window.expiresAt) {
+    return { label: `${window.label} · ${text.refresh}`, percent: null, low: false, reset: null };
+  }
+  const used = configuration.percentage === "used";
+  const percent = used ? 100 - window.remaining : window.remaining;
+  const share = (used ? text.used : text.left).replace("{percent}", String(percent));
+  return {
+    label: `${window.label} · ${share}`,
+    percent: configuration.showBars ? percent : null,
+    low: window.remaining <= 10,
+    reset: configuration.showResetTimes ? widgetReset(window, text, now) : null,
+  };
+}
+
+function widgetReset(
+  window: AndroidSubscriptionUsageSnapshot["groups"][number]["windows"][number],
+  text: AndroidWidgetText,
+  now: number,
+) {
+  if (!window.resetsAt || window.resetDisplay === "reset") return window.reset;
+  const minutes = Math.max(1, Math.ceil((window.resetsAt - now) / 60_000));
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const time = days ? `${days}d ${hours}h` : hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+  return window.resetDisplay === "both"
+    ? `${window.reset} · ${text.timeLeft.replace("{time}", time)}`
+    : text.resetIn.replace("{time}", time);
+}
+
 /** Refresh countdown text while readings are fresh, using the existing non-wakeup alarm. */
 export function androidWidgetRefreshDeadlines(
   snapshot: {

@@ -260,6 +260,7 @@ export function PullRequestDiffScreen() {
         ],
       };
 
+  const hiddenList = fileFilter.emptyList(diff.nextCursor !== null);
   const empty =
     data.rows.length === 0
       ? diff.error
@@ -270,13 +271,15 @@ export function PullRequestDiffScreen() {
           }
         : diff.pending
           ? { icon: "ellipsis", title: m(msg("Loading changes")), detail: "" }
-          : {
-              icon: "doc",
-              title: fileFilter.hidesFiles
-                ? m(msg("All changed files are hidden"))
-                : m(msg("No text changes")),
-              detail: "",
-            }
+          : hiddenList !== null
+            ? {
+                icon: "doc",
+                title: hiddenList.title,
+                detail: hiddenList.detail,
+                actionLabel: hiddenList.actionLabel,
+                onAction: () => fileFilter.select(hiddenList.filter),
+              }
+            : { icon: "doc", title: m(msg("No text changes")), detail: "" }
       : null;
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.codeBackground }}>

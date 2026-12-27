@@ -7,7 +7,6 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
-import { msg } from "gt-i18n";
 import { useEffect, useRef } from "react";
 import { Platform } from "nitro-ui-core";
 
@@ -22,10 +21,10 @@ import {
 import { preferencesAtom, preferencesLoadedAtom } from "../state/preferences.ts";
 import { appAtomRegistry } from "../state/registry.ts";
 import { serverEnvironment } from "../state/server.ts";
-import { themeFor } from "../ui/theme.ts";
 import { republishAppShortcuts } from "../features/shortcuts/appShortcutsRuntime.ts";
 import { republishAgentActivityWidget } from "./agentActivityWidget.ts";
 import {
+  androidUsageWidgetText,
   buildSubscriptionUsageSnapshot,
   subscriptionUsageDeadlines,
   WIDGET_REFRESH_INTERVAL,
@@ -65,13 +64,7 @@ function makeSnapshotAtom(resolve: MessageResolver) {
     const { subscriptionWidgets } = get(preferencesAtom);
     return {
       ...withAndroidWidgetSnapshots(snapshot, presentations, subscriptionWidgets, resolve),
-      // The widget fills these in itself: its percentages and countdowns move on without the app.
-      androidText: {
-        left: resolve(msg`${{ percent: "{percent}" }}% left`),
-        used: resolve(msg`${{ percent: "{percent}" }}% used`),
-        timeLeft: resolve(msg`${{ time: "{time}" }} left`),
-        resetIn: resolve(msg`Reset in ${{ time: "{time}" }}`),
-      },
+      androidText: androidUsageWidgetText(resolve),
     };
   }).pipe(Atom.withEquality((a, b) => JSON.stringify(a) === JSON.stringify(b)));
 }
@@ -138,12 +131,6 @@ function installSubscriptionUsageRefresh(): () => void {
   };
 }
 
-function widgetTheme(preferences: typeof preferencesAtom extends Atom.Atom<infer A> ? A : never) {
-  const light = themeFor(preferences.lightThemeId, "light").variables;
-  const dark = themeFor(preferences.darkThemeId, "dark").variables;
-  return createWidgetTheme(preferences.theme, { light, dark });
-}
-
 /**
  * Publishes throttled, deferred subscription usage and agent activity snapshots to native
  * Home Screen widgets (iOS WidgetKit & Android AppWidgetProvider).
@@ -169,7 +156,7 @@ export function WidgetSyncCoordinator() {
     const timer = setTimeout(() => {
       hasPublishedOnceRef.current = true;
       try {
-        const theme = widgetTheme(preferences);
+        const theme = createWidgetTheme(preferences);
         const deadlines =
           "android" in snapshot
             ? androidWidgetRefreshDeadlines(snapshot, Date.now())
@@ -191,7 +178,7 @@ export function WidgetSyncCoordinator() {
     if (!catalog.isReady || !preferencesLoaded) return;
     const timer = setTimeout(() => {
       try {
-        publishHomeWidgets(homeWidgetSources, widgetTheme(preferences), resolve);
+        publishHomeWidgets(homeWidgetSources, createWidgetTheme(preferences), resolve);
       } catch {
         // Non-fatal if widget host is unavailable.
       }
