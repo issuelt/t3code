@@ -166,6 +166,20 @@ def use_network(wanted):
         raise RuntimeError(f"the network did not become {wanted}: {network()}")
 
 
+def need_internet():
+    """Some emulators start with a Wi-Fi that reaches nothing. Turning it off and on gives it another try."""
+    for _ in range(4):
+        deadline = time.time() + 40
+        while time.time() < deadline:
+            if re.search(r"NetworkAgentInfo\{.*&IS_VALIDATED", network()[1]):
+                return
+            time.sleep(2)
+        adb("shell", "svc", "wifi", "disable", check=False)
+        time.sleep(3)
+        adb("shell", "svc", "wifi", "enable", check=False)
+    raise RuntimeError(f"the emulator has no internet: {network()}")
+
+
 def publish(name):
     open(os.path.join(signals, f"want-{name}"), "w").close()
     deadline = time.time() + 300
@@ -284,6 +298,8 @@ def on_apk(lines):
 
 def install(path):
     adb("install", "-r", "-g", path)
+    # With the camera allowed, the pairing form shows live video, and uiautomator never gets a still screen.
+    adb("shell", "pm", "revoke", package, "android.permission.CAMERA")
 
 
 def offered(seconds=20):
@@ -309,6 +325,7 @@ def with_update():
 
 def pairing():
     adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
+    need_internet()
     use_network("unmetered")
     install(release_apk)
     launch()
