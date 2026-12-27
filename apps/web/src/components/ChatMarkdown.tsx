@@ -238,7 +238,6 @@ import {
   splitMarkdownStreamBlocks,
   type MarkdownStreamBlocks,
 } from "@t3tools/shared/markdownStreamBlocks";
-import { MarkdownMermaidCodeBlock } from "./chat/MarkdownMermaidCodeBlock";
 import { MarkdownTable } from "./chat/MarkdownTable";
 import { MarkdownDetails } from "./chat/MarkdownDetails";
 import {
@@ -2261,15 +2260,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
     );
   },
   pre: function MarkdownPre({ node, children, ...props }) {
-    const gt = useGT();
-    const {
-      resolvedTheme,
-      diffThemeName,
-      expandMedia,
-      isStreaming,
-      onRunShellCommand,
-      previewMarkdownFences,
-    } = use(ChatMarkdownRendererContext);
+    const { resolvedTheme, diffThemeName, isStreaming, onRunShellCommand, previewMarkdownFences } =
+      use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
     const codeBlock = extractCodeBlock(children);
     if (!codeBlock) {
@@ -2299,24 +2291,6 @@ const CHAT_MARKDOWN_COMPONENTS = {
         </Suspense>
       </RenderErrorBoundary>
     );
-    if (language === "mermaid") {
-      return (
-        <MarkdownMermaidCodeBlock
-          code={codeBlock.code}
-          fenceTitle={fenceTitle}
-          theme={resolvedTheme}
-          isStreaming={isStreaming && !isClosedCodeFence(node, text, codeBlock.code)}
-          onExpand={(src) =>
-            expandMedia({
-              images: [{ src, name: gt`Mermaid diagram`, mimeType: "image/svg+xml" }],
-              index: 0,
-            })
-          }
-        >
-          {highlightedCode}
-        </MarkdownMermaidCodeBlock>
-      );
-    }
     if (previewMarkdownFences && /^(?:markdown|md)$/i.test(language)) {
       return (
         <PreviewableMarkdownFence

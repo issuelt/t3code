@@ -2072,20 +2072,6 @@ code {
   --diffs-header-font-family: var(--font-sans);
 }
 
-/* Pele diagrams read their colors through these, so a theme change recolors
-   them without re-rendering. */
-.pele {
-  --pele-bg: var(--background);
-  --pele-fg: var(--foreground);
-  --pele-muted: var(--muted-foreground);
-  --pele-line: var(--muted-foreground);
-  --pele-surface: var(--secondary);
-  --pele-surface-alt: var(--accent);
-  --pele-border: color-mix(in srgb, var(--foreground) 28%, transparent);
-  --pele-accent: var(--primary);
-  --pele-critical: var(--destructive);
-}
-
 /* Window drag region (frameless titlebar) */
 .drag-region {
   -webkit-app-region: drag;
@@ -2572,8 +2558,7 @@ code {
    no layout change. */
 @media (prefers-reduced-motion: no-preference) {
   .chat-markdown[data-streaming] > *,
-  .chat-markdown[data-streaming] .chat-markdown-shiki,
-  .chat-markdown[data-streaming] .chat-markdown-mermaid {
+  .chat-markdown[data-streaming] .chat-markdown-shiki {
     transition: opacity 600ms ease-out;
 
     @starting-style {

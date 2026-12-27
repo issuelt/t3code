@@ -172,7 +172,7 @@ describe("attachment preview classification", () => {
     ["app.example.com.har", "application/octet-stream", "text"],
     ["report.pdf", "application/pdf", "pdf"],
     ["page.HTML", "", "html"],
-    ["diagram.mmd", "", "mermaid"],
+    ["diagram.mmd", "", "text"],
     ["deploy.sh", "application/x-shellscript", "text"],
     ["deploy.sh", "application/x-sh", "text"],
     ["server.cjs", "application/node", "text"],
