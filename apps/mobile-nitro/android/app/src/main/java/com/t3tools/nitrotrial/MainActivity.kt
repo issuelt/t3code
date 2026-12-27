@@ -6,10 +6,12 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
 import androidx.core.view.WindowCompat
+import com.margelo.nitro.app.t3platform.ForkUpdates
 import com.margelo.nitro.app.t3platform.HybridT3Platform
 import com.margelo.nitro.app.t3uikit.HybridT3UIKit
 import com.margelo.nitro.navigation.AndroidNavigationChrome
 import com.margelo.nitroui.runtime.NitroActivity
+import java.io.File
 import org.json.JSONObject
 
 class MainActivity : NitroActivity() {
@@ -34,6 +36,10 @@ class MainActivity : NitroActivity() {
       forwardIntent(intent)
     }
   }
+
+  override fun updatedBundle(): File? = ForkUpdates.bundleToStart(applicationContext)
+
+  override fun onUpdatedBundleFailed(error: Throwable) = ForkUpdates.onStartFailed(applicationContext, error)
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
