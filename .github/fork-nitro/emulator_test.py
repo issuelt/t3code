@@ -736,7 +736,9 @@ def read_aloud_checks():
     time.sleep(3)
     held = by_key and before is not None and media_session() == before
     paused = wait_for(r"^Paused$", 20)
-    button = find(r"^Resume reading$")
+    # The reply's speaker button has the same label, but it stops a reading that plays. The bar is below it.
+    labelled = [n for n in dump().iter("node") if n.get("content-desc") == "Resume reading" or n.get("text") == "Resume reading"]
+    button = max(labelled, key=lambda n: int(re.findall(r"\d+", n.get("bounds"))[1]), default=None)
     reply = find(r"The fixture harbor opens")
     resumed = by_button = False
     if button is not None:
@@ -792,10 +794,15 @@ def read_aloud_checks():
     adb("shell", "input", "keyevent", "KEYCODE_APP_SWITCH")
     time.sleep(3)
     shot("r6a-recent-apps")
-    adb("shell", "input", "swipe", "540", "1200", "540", "100", "150")
-    time.sleep(5)
-    # `dumpsys activity recents` keeps a line for each task that still exists.
-    task_gone = f"{NITRO}/" not in adb("shell", "dumpsys", "activity", "recents", check=False)
+    # The first touch can go to Android's tip about selecting text. `dumpsys activity recents` keeps
+    # a line for each task that still exists.
+    task_gone = False
+    for _ in range(3):
+        adb("shell", "input", "swipe", "540", "1200", "540", "100", "150")
+        time.sleep(5)
+        task_gone = f"{NITRO}/" not in adb("shell", "dumpsys", "activity", "recents", check=False)
+        if task_gone:
+            break
     after = media_session()
     service_after = "ReadAloudService" in adb("shell", "dumpsys", "activity", "services", NITRO, check=False)
     record("read-aloud-swiped-away", "r6-read-aloud-swiped-away",
