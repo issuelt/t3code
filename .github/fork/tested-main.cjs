@@ -236,19 +236,7 @@ function platforms(sha) {
     ],
     "android-apk": [
       [
-        "android / Build Android APK",
-        [
-          "Resolve the runtime version",
-          "Build APK",
-          "Recheck tested main before signing",
-          "Sign APK with the fork release key",
-          "Require phone and emulator libraries",
-        ],
-      ],
-    ],
-    "nitro-android-apk": [
-      [
-        "nitro / Build and sign",
+        "android / Build and sign",
         [
           "Build release APK",
           "Recheck tested main before signing",
@@ -256,7 +244,7 @@ function platforms(sha) {
           "Verify the APK",
         ],
       ],
-      ["nitro / Emulator test", ["Run the twenty checks", "Require every check to pass"]],
+      ["android / Emulator test", ["Run the emulator checks", "Require every check to pass"]],
     ],
     "desktop-win-x64": [
       [

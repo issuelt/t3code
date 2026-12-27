@@ -26,15 +26,12 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize">
       <intent-filter>
-        <action android:name="android.intent.action.MAIN" />
-        <category android:name="android.intent.category.LAUNCHER" />
-      </intent-filter>
-      <intent-filter>
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="android.intent.category.BROWSABLE" />
         <data android:scheme="t3nitro" />
         <data android:scheme="t3nitro-dev" />
+        <data android:scheme="t3code-preview" />
       </intent-filter>
       <intent-filter android:autoVerify="true">
         <action android:name="android.intent.action.VIEW" />
@@ -53,6 +50,17 @@
         <data android:mimeType="*/*" />
       </intent-filter>
     </activity>
+
+    <!-- The React Native app's launcher name, so its home screen icon stays where the user put it. -->
+    <activity-alias
+      android:name="com.t3tools.t3code.preview.MainActivity"
+      android:exported="true"
+      android:targetActivity=".MainActivity">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity-alias>
 
     <provider
       android:name="androidx.core.content.FileProvider"

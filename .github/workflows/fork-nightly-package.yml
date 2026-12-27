@@ -76,10 +76,10 @@ jobs:
 
   # Dispatch again with the same revision after a runner shortage. GitHub lists
   # artifacts by run, not attempt, so never mix reruns into an inspected build.
-  # Keep the usual five artifact names for callers that inspect just this run.
+  # Keep the usual four artifact names for callers that inspect just this run.
   restore:
     # A hosted Mac that never starts can leave the matrix looking successful. Require its upload.
-    needs: [version, desktop, desktop-win, signed-linux, android, nitro]
+    needs: [version, desktop, desktop-win, signed-linux, android]
     if: >-
       needs.version.result == 'success' && !cancelled() && !failure() &&
       !contains(needs.*.result, 'cancelled') &&
@@ -340,20 +340,6 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
       !contains(fromJSON(needs.version.outputs.reuse).*.name, 'android-apk')
-    uses: ./.github/workflows/fork-release-linux.yml
-    with:
-      stage: android
-      revision: ${{ inputs.revision }}
-      version: ${{ needs.version.outputs.version }}
-    secrets:
-      FORK_ANDROID_KEYSTORE: ${{ secrets.FORK_ANDROID_KEYSTORE }}
-      FORK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FORK_ANDROID_KEYSTORE_PASSWORD }}
-
-  nitro:
-    needs: version
-    if: >-
-      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
-      !contains(fromJSON(needs.version.outputs.reuse).*.name, 'nitro-android-apk')
     uses: ./.github/workflows/fork-nitro-android.yml
     with:
       revision: ${{ inputs.revision }}
