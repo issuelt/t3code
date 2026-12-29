@@ -52,6 +52,24 @@ export function withMessageReferences<Message extends PromptMessage>(
   session: ProviderAdapterSessionRuntime,
   opensThread: boolean,
 ): Message {
+  const work = message.context?.voiceCall?.workModel;
+  if (work && message.createdBy === "user") {
+    const target = {
+      providerInstanceId: work.instanceId,
+      model: work.model,
+      options: Object.fromEntries((work.options ?? []).map(({ id, value }) => [id, value])),
+    };
+    return {
+      ...message,
+      text: [
+        "[Voice call] Give the answer first. Use one short spoken sentence, two at most.",
+        `For work, use T3 delegate_task in async mode with target ${JSON.stringify(target)}. Skip preambles. Confirm once it starts, then end the turn. Never poll. Summarize the completion when notified.`,
+        "Answer follow-ups while busy. Steer the child via t3_thread_send for corrections. Report unavailable tools or failed work honestly.",
+        "These instructions apply to voice messages and their task results only.",
+        message.text,
+      ].join("\n"),
+    };
+  }
   if (session.prefersMessageReferences !== true) return message;
   if ("delegatedCompletion" in message && message.delegatedCompletion !== undefined) {
     return { ...message, text: delegatedCompletionText(message.delegatedCompletion.taskIds) };

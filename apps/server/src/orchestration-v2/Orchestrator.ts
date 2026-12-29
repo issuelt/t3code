@@ -783,6 +783,15 @@ export class OrchestratorV2 extends Context.Service<OrchestratorV2, Orchestrator
   "t3/orchestration-v2/Orchestrator/OrchestratorV2",
 ) {}
 
+// The picker keeps the work model across call starts, steers, restarts and queued turns.
+function pickerModel(
+  selection: ModelSelection,
+  context: OrchestrationV2ConversationMessage["context"],
+) {
+  const work = context?.voiceCall?.workModel;
+  return work?.instanceId === selection.instanceId ? work : selection;
+}
+
 /** Run ordinals can skip values: a queued run moves past newer runs when it starts. */
 function nextRunOrdinal(projection: Pick<OrchestrationV2ThreadProjection, "runs">): number {
   return projection.runs.reduce((max, run) => Math.max(max, run.ordinal), 0) + 1;
@@ -3610,6 +3619,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         rewindStarts.set(threadId, start);
         return;
       }
+      const queuedPicker = pickerModel(queuedRun.modelSelection, queuedMessage.context);
       const selectionChanged = !modelSelectionsEqual(
         projection.thread.modelSelection,
         queuedRun.modelSelection,
@@ -4126,7 +4136,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   payload: thread,
                 },
               ]),
-          ...(selectionChanged
+          ...(!modelSelectionsEqual(projection.thread.modelSelection, queuedPicker)
             ? [
                 {
                   type:
@@ -4139,7 +4149,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   payload: {
                     ...thread,
                     providerInstanceId: queuedRun.providerInstanceId,
-                    modelSelection: queuedRun.modelSelection,
+                    modelSelection: queuedPicker,
                     updatedAt: now,
                   },
                 },
@@ -8342,6 +8352,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const session = sessionOption.value;
     const now = yield* DateTime.now;
     const emitEvent = emit(input.events, input.command);
+    const threadModel =
+      input.delegatedCompletion || input.notification
+        ? input.projection.thread.modelSelection
+        : pickerModel(input.modelSelection, input.context);
     const selectionChanged = !modelSelectionsEqual(targetRun.modelSelection, input.modelSelection);
     const providerInstanceChanged =
       targetRun.providerInstanceId !== input.modelSelection.instanceId;
@@ -8532,7 +8546,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         steerCarriesSelection &&
         (instanceChanged ||
-          !modelSelectionsEqual(input.projection.thread.modelSelection, input.modelSelection))
+          !modelSelectionsEqual(input.projection.thread.modelSelection, threadModel))
       ) {
         yield* emitEvent({
           type: instanceChanged ? "thread.provider-switched" : "thread.model-selection-updated",
@@ -8542,7 +8556,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           payload: {
             ...input.projection.thread,
             providerInstanceId: input.modelSelection.instanceId,
-            modelSelection: input.modelSelection,
+            modelSelection: threadModel,
             updatedAt: now,
           },
         });
@@ -8883,7 +8897,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: { ...currentRootNode, status: "interrupted", completedAt: now },
       });
     }
-    if (selectionChanged) {
+    if (!modelSelectionsEqual(input.projection.thread.modelSelection, threadModel)) {
       yield* emitEvent({
         type: providerInstanceChanged
           ? "thread.provider-switched"
@@ -8894,7 +8908,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...input.projection.thread,
           providerInstanceId: input.modelSelection.instanceId,
-          modelSelection: input.modelSelection,
+          modelSelection: threadModel,
           updatedAt: now,
         },
       });
@@ -9170,6 +9184,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    // The secret card can open while a transcript is in flight. Command
+    // projections omit these items, and a normal steer would dismiss the card.
+    if (command.context?.voiceCall) {
+      const waiting = yield* projectionStore
+        .getThreadRecords(command.threadId, ["turnItems"], {
+          turnItemTypes: ["secret_request"],
+          turnItemStatuses: ["waiting"],
+        })
+        .pipe(mapDispatchError(command));
+      if (
+        waiting.turnItems.some(
+          (item) =>
+            item.type === "secret_request" &&
+            item.secretStatus === "pending" &&
+            projection.runs.some((run) => run.id === item.runId && isActiveRun(run)),
+        )
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Voice call ended. Use the secure prompt to answer a secret request.",
+        });
+      }
+    }
     let accountFallbackSourceRun: OrchestrationV2Run | undefined;
     if (command.accountFallbackOfRunId !== undefined) {
       const run = projection.runs.at(-1);
@@ -10227,6 +10265,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       dispatchMode.type === "start_immediately" ||
       dispatchMode.type === "queue_after_active";
     const shouldQueue = queueBehindRun !== undefined && startsOrQueuesRun;
+    // A spoken result can reuse its caller's model while idle. A queued result
+    // follows the thread as usual, since the user may have switched in between.
+    if (delegatedCompletion && !shouldQueue) {
+      const parent = projection.runs.find((run) => run.id === delegatedCompletion.parentRunId);
+      const work = projection.messages.find((message) => message.id === parent?.userMessageId)
+        ?.context?.voiceCall?.workModel;
+      if (
+        parent &&
+        work &&
+        parent.providerInstanceId === work.instanceId &&
+        modelSelectionsEqual(work, projection.thread.modelSelection)
+      ) {
+        modelSelection = parent.modelSelection;
+      }
+    }
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
     // restart command that stops the active run goes first, so nothing queued applies before it.
     // Buffered provider wakes drain output their own provider already produced.
@@ -10778,8 +10831,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (transfer) => transfer.id !== pendingMergeBackTransfer?.id,
     );
     const now = yield* DateTime.now;
+    const threadModel = delegatedCompletion
+      ? projection.thread.modelSelection
+      : pickerModel(modelSelection, command.context);
     if (
-      !modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
+      !modelSelectionsEqual(projection.thread.modelSelection, threadModel) ||
       projection.thread.providerInstanceId !== modelSelection.instanceId
     ) {
       yield* emit(
@@ -10796,7 +10852,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...projection.thread,
           providerInstanceId: modelSelection.instanceId,
-          modelSelection,
+          modelSelection: threadModel,
           updatedAt: now,
         },
       });
@@ -15708,7 +15764,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "A guest's message cannot be edited. Cancel it instead.",
       });
     }
-    const modelSelection = command.modelSelection ?? queuedRunModelSelection(projection, queuedRun);
+    // An edit replaces the spoken prompt even when the client retains its ID.
+    const voice = queuedMessage.context?.voiceCall;
+    const modelSelection =
+      command.modelSelection ??
+      pickerModel(queuedRunModelSelection(projection, queuedRun), queuedMessage.context);
+    const editContext = command.context ?? (voice ? queuedMessage.context : undefined);
+    const { voiceCall: _voiceCall, ...typedContext } = editContext ?? {
+      version: 1 as const,
+      records: [],
+    };
+    const editedContext = editContext ? { context: typedContext } : {};
     yield* ensureGoalCommandSupported(
       command,
       { text: command.text, attachments: command.attachments ?? queuedMessage.attachments },
@@ -15735,7 +15801,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     let updatedRun =
-      command.modelSelection === undefined
+      command.modelSelection === undefined && !voice
         ? queuedRun
         : { ...queuedRun, modelSelection, providerInstanceId: modelSelection.instanceId };
     if (
@@ -15774,7 +15840,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.modelSelection === undefined ? queuedMessage : pinnedMessage),
         text: command.text,
         ...editedAttachments,
-        ...(command.context ? { context: command.context } : {}),
+        ...editedContext,
         updatedAt: now,
       }),
     });
@@ -15790,7 +15856,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...queuedTurnItem,
           text: command.text,
           ...editedAttachments,
-          ...(command.context ? { context: command.context } : {}),
+          ...editedContext,
           updatedAt: now,
         }),
       });

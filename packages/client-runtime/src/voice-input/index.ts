@@ -72,3 +72,4 @@ export {
   removeSpeechSynthesisModel,
   startSpeechSynthesis,
 } from "./environment.ts";
+export { callModel, callReplies, callTurns, isPlaybackEcho } from "./call.ts";
