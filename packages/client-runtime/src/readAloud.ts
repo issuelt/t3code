@@ -600,6 +600,7 @@ export function createReadAloudController(
   } | null = null;
   // Counts starts and user stops, so a start still waiting for its words knows it was superseded.
   let requests = 0;
+  let preparingId: string | undefined;
   const release = () => {
     reading = null;
     stopFollowing();
@@ -614,6 +615,7 @@ export function createReadAloudController(
     publish({ id: null, status: "idle" });
   };
   const stop = () => {
+    preparingId = undefined;
     requests++;
     release();
   };
@@ -633,6 +635,7 @@ export function createReadAloudController(
     host: ReadAloudHost = {},
   ) => {
     const request = ++requests;
+    preparingId = id;
     if (settings.provider !== "off" && settings.provider !== "system") platform.primeAudio?.();
     // Only replies with formulas or emoji wait for their words, so others start in the same turn.
     const pendingMath = prepareMath(markdown);
@@ -644,6 +647,7 @@ export function createReadAloudController(
       appOrigins: host.appOrigins,
     };
     if (request !== requests) return;
+    preparingId = undefined;
     const speech = readAloudSpeech(markdown, settings.skipCodeBlocks, words);
     const offset =
       from === undefined
@@ -820,6 +824,13 @@ export function createReadAloudController(
       }
     },
     start,
+    stopMessage(id: string) {
+      if (preparingId === id) {
+        requests++;
+        preparingId = undefined;
+      }
+      if (state.id === id) release();
+    },
     /** What message `id`'s read-aloud button does; see `readAloudButtonAction`. */
     async toggle(id: string, markdown: string, settings: ReadAloudSettings, host?: ReadAloudHost) {
       const action = readAloudButtonAction(state, id);

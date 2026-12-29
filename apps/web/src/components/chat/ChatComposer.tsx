@@ -3,6 +3,7 @@ import { composerRequiresModifier } from "@t3tools/client-runtime/composer-short
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
 import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
+import { VoiceCallButton } from "./VoiceCallButton";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
@@ -540,6 +541,8 @@ export interface ChatComposerProps {
   activeThreadId: ThreadId | null;
   activeThread: Thread | undefined;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
+  /** Voice turns use the established workspace and saved permissions. */
+  voiceCallReady?: boolean;
   readPromptHistory: () => ComposerPromptHistory;
   forceExpandedOnMobile: boolean;
   projectSelectionRequired: boolean;
@@ -5556,6 +5559,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   >
                     {composerControls}
                   </div>
+                  {props.voiceCallReady &&
+                    routeKind === "server" &&
+                    !hiddenThread &&
+                    !backgroundThread &&
+                    canOperateThread &&
+                    !voiceInputActive &&
+                    !speechInput.busyElsewhere &&
+                    !isSendDisabled &&
+                    !noProviderAvailable &&
+                    environmentUnavailable === null &&
+                    multipleModelSelections === null && (
+                      <VoiceCallButton
+                        key={`call:${scopedThreadKey(routeThreadRef)}`}
+                        threadRef={routeThreadRef}
+                        selection={selectedModelSelection}
+                        models={selectedProviderModels}
+                        runtimeMode={runtimeMode}
+                        busy={phase === "running" || phase === "connecting" || isSendBusy}
+                        disabled={dictationDisabled}
+                      />
+                    )}
                   <ComposerFooterPrimaryActions
                     // Stop state belongs to one thread; the composer stays mounted across threads.
                     key={`${environmentId}:${activeThreadId ?? "new"}`}

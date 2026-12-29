@@ -383,14 +383,14 @@ export function useQueuedRunEdit(input: {
     const followsThreadSelection = message?.followsThreadSelection === true;
     const originalModelSelection = followsThreadSelection
       ? serverProjection?.thread.modelSelection
-      : run?.modelSelection;
+      : (context?.voiceCall?.workModel ?? run?.modelSelection);
     if (!resume) {
       const store = useComposerDraftStore.getState();
       store.clearComposerContent(target);
       store.clearDraftThread(target);
       store.setPrompt(target, hydrated.text);
-      if (run && !followsThreadSelection)
-        store.setModelSelection(target, run.modelSelection, {
+      if (originalModelSelection && !followsThreadSelection)
+        store.setModelSelection(target, originalModelSelection, {
           explicit: true,
           replaceOptions: true,
         });

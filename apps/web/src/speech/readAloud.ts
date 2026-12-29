@@ -79,7 +79,7 @@ const SILENT_WAV =
   "data:audio/wav;base64,UklGRiUAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQEAAACA";
 let speechAudio: HTMLAudioElement | undefined;
 
-function primeAudio() {
+export function primeAudio() {
   const audio = (speechAudio ??= new Audio());
   if (audio.onended || canCapturePlayback(audio)) return;
   audio.src = SILENT_WAV;

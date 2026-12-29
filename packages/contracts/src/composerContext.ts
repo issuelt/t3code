@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 
+import { ModelSelection } from "./modelSelection.ts";
 import { SnapShotSource } from "./chatAttachment.ts";
 
 import { AssistantCitation } from "./assistantCitations.ts";
@@ -331,6 +332,7 @@ export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 export const OrchestrationMessageContext = Schema.Struct({
   version: Schema.Literal(1),
   guest: Schema.optional(GuestMessageAttribution),
+  voiceCall: Schema.optional(Schema.Struct({ workModel: ModelSelection })),
   records: Schema.Array(Schema.Unknown)
     .check(
       Schema.isMaxLength(COMPOSER_CONTEXT_MAX_RECORDS),

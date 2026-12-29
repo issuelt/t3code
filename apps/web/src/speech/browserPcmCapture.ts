@@ -29,6 +29,7 @@ export function createBrowserPcmCapture(
   input: {
     readonly getMicrophoneId: () => string | Promise<string>;
     readonly onLevel: (level: number) => void;
+    readonly onPcm?: (pcm: Float32Array<ArrayBuffer>) => void;
     readonly onError: (failure: VoiceInputFailure) => void;
   },
   prepare: (
@@ -92,7 +93,7 @@ export function createBrowserPcmCapture(
       captureSignal.throwIfAborted();
       const captured = await new Promise<MediaStream>((resolve, reject) => {
         const onAbort = () => reject(captureSignal.reason);
-        const permission = requestMicrophone(microphoneId, captureSignal);
+        const permission = requestMicrophone(microphoneId, captureSignal, Boolean(input.onPcm));
         captureSignal.addEventListener("abort", onAbort, { once: true });
         void permission.then(
           (media) => {
@@ -174,7 +175,8 @@ export function createBrowserPcmCapture(
             input.onLevel(data);
             return;
           }
-          if (feed) feed(data);
+          if (input.onPcm) input.onPcm(data);
+          else if (feed) feed(data);
           else chunks.push(data);
         };
         node.onprocessorerror = () => {
@@ -249,7 +251,7 @@ export function createBrowserPcmCapture(
         stopAcceptingAudio = () => {
           acceptingAudio = false;
         };
-        const canStream = () => acceptingAudio && !options.signal.aborted;
+        const canStream = () => !input.onPcm && acceptingAudio && !options.signal.aborted;
         const recording = Promise.withResolvers<void>();
         recordingStarted = recording.resolve;
         options.signal.addEventListener("abort", () => recording.resolve(), { once: true });
@@ -275,7 +277,7 @@ export function createBrowserPcmCapture(
                 : translatableMessage(msg("Could not prepare voice transcription."))),
               cause,
             });
-            if (canStream()) input.onError(messageFromError(error));
+            if (acceptingAudio && !options.signal.aborted) input.onError(messageFromError(error));
             throw error;
           });
         void pending.catch(() => {});
