@@ -68,8 +68,9 @@ checkpoint as pending. Commands normally see the run as `waiting` so steers, que
 rollback and restore line up behind the capture. When a user steers Home with no earlier input
 waiting or background work for Stop to interrupt, the server can reserve the next turn during
 capture. Further steers can then join that turn's prompt. The outbox still holds provider start
-until the capture settles. A fork or merge that needs the latest stable run also waits for
-the capture even when the reserved turn has the highest ordinal.
+until the capture settles. Stop cancels the reservation and interrupts any background work
+reported since it was made. A fork or merge that needs the latest stable run waits for the
+capture even if Stop cancelled the reserved turn.
 
 Checkpoints use hidden Git refs so workspace snapshots never add commits to the user's branch.
 Reverting a checkpoint must coordinate workspace state with the provider conversation: if the

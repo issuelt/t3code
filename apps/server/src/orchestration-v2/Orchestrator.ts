@@ -4544,16 +4544,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const awaitLatestRunCapture = Effect.fn("Orchestrator.awaitLatestRunCapture")(
     function* (threadId: ThreadId) {
-      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
-        latestStartedRunOnly: true,
-      });
-      const latest = latestStartedRun(runs);
-      // Home can reserve its next turn before the preceding run has a stable checkpoint.
-      if (latest?.status === "starting" && isHomeThreadId(threadId)) {
+      // A reserved Home turn can also be stopped before the previous capture settles.
+      if (isHomeThreadId(threadId)) {
         const captureId = yield* effectOutbox.latestUnsettledCheckpointCaptureId(threadId);
         if (captureId !== undefined) yield* effectOutbox.awaitSettled(captureId);
         return;
       }
+      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+        latestStartedRunOnly: true,
+      });
+      const latest = latestStartedRun(runs);
       if (latest === undefined || !(yield* awaitsCheckpointCapture(latest))) return;
       yield* effectOutbox.awaitSettled(`effect:checkpoint.capture:${latest.id}`);
     },
@@ -17497,6 +17497,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeProviderThreadId: projection.thread.activeProviderThreadId,
         runs: projection.runs,
       }).length > 0;
+    const latestAcceptedTurn = () =>
+      loadProjectionForCommand(command, ["providerTurns"], {
+        providerTurnThreadIds: [providerThread.id],
+        latestProviderTurnOnly: true,
+      }).pipe(Effect.map(({ providerTurns }) => providerTurns[0]));
     // A failed start has no provider turn. Background work still belongs
     // to the provider thread, so Stop reaches its latest accepted turn.
     const providerTurn =
@@ -17504,13 +17509,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (candidate) =>
           candidate.runAttemptId === run.activeAttemptId &&
           (run.status === "running" || candidate.status === "running" || hasBackgroundWork),
-      ) ??
-      (hasBackgroundWork
-        ? (yield* loadProjectionForCommand(command, ["providerTurns"], {
-            providerTurnThreadIds: [providerThread.id],
-            latestProviderTurnOnly: true,
-          })).providerTurns[0]
-        : undefined);
+      ) ?? (hasBackgroundWork ? yield* latestAcceptedTurn() : undefined);
     const now = yield* DateTime.now;
     const {
       messages: [completionMessage],
@@ -17593,7 +17592,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const keepDelegatedTasks = command.holdQueue !== true && command.allowAlreadySettled !== true;
     const interruptScope = keepDelegatedTasks ? { keepDelegatedTasks: true as const } : {};
     const otherProviderInterrupts: Array<PendingOrchestrationEffectV2> = [];
-    if (hasBackgroundWork || command.holdQueue === true) {
+    const stoppingHomeStart =
+      !keepDelegatedTasks &&
+      providerTurn === undefined &&
+      run.status === "starting" &&
+      isHomeThreadId(command.threadId);
+    if (hasBackgroundWork || command.holdQueue === true || stoppingHomeStart) {
       const runOrdinals = new Map(
         projection.runs.map((candidate) => [candidate.id, candidate.ordinal]),
       );
@@ -17624,6 +17628,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (latest === undefined || runOrdinal > latest.runOrdinal) {
           latestTurnByProviderThread.set(turn.providerThreadId, { turn, runOrdinal });
         }
+      }
+      // The previous turn can report work after Home reserves its next start.
+      // Stop must cancel that start and interrupt the turn that owns the work.
+      if (
+        stoppingHomeStart &&
+        ((providerThread.pendingBackgroundTasks?.length ?? 0) > 0 ||
+          backgroundTurns.some((turn) => turn.providerThreadId === providerThread.id) ||
+          backgroundItems.some(
+            (item) => item.providerTurnId === null && item.providerThreadId === providerThread.id,
+          ))
+      ) {
+        const turn = yield* latestAcceptedTurn();
+        if (turn !== undefined)
+          latestTurnByProviderThread.set(providerThread.id, { turn, runOrdinal: run.ordinal });
       }
       for (const { turn } of latestTurnByProviderThread.values()) {
         const owner = projection.providerThreads.find(

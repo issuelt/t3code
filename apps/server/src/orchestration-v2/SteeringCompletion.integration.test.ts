@@ -239,7 +239,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   return { cwd, events, started, steered, steeredSelections, interrupted, layer, startFirstTurn };
 });
 
-it.effect.each(["fork", "stop"] as const)(
+it.effect.each(["fork", "stop", "late background", "fork after stop"] as const)(
   "Home steers during checkpoint capture respect %s",
   (action) =>
     Effect.gen(function* () {
@@ -285,7 +285,7 @@ it.effect.each(["fork", "stop"] as const)(
         });
         yield* Fiber.join(completed);
 
-        if (action === "stop") {
+        const reportBackgroundTask = Effect.gen(function* () {
           const provider = (yield* engine.getThreadProjection(threadId)).providerThreads[0]!;
           yield* (yield* EventSink.EventSinkV2).write({
             events: [
@@ -305,7 +305,8 @@ it.effect.each(["fork", "stop"] as const)(
               },
             ],
           });
-        }
+        });
+        if (action === "stop") yield* reportBackgroundTask;
 
         // Leave the capture in the outbox until both steers and a deliberate Queue have arrived.
         for (const text of ["follow up", "one more thing", "later"]) {
@@ -325,13 +326,16 @@ it.effect.each(["fork", "stop"] as const)(
                   deliveryIntent: "steer" as const,
                 }),
           });
+          if (action === "late background" && text === "follow up") yield* reportBackgroundTask;
         }
-        if (action === "stop") {
+        if (action !== "fork") {
           yield* engine.dispatch({
             type: "thread.stop",
             commandId: CommandId.make("stop"),
             threadId,
           });
+        }
+        if (action === "stop" || action === "late background") {
           yield* worker.drain();
           assert.deepEqual(interrupted, [turn.id]);
           assert.lengthOf(started, 1);
@@ -340,7 +344,7 @@ it.effect.each(["fork", "stop"] as const)(
         const beforeCapture = yield* engine.getThreadProjection(threadId);
         assert.deepEqual(
           beforeCapture.runs.map((run) => run.status),
-          ["completed", "starting", "queued", "queued"],
+          ["completed", action === "fork" ? "starting" : "interrupted", "queued", "queued"],
         );
         assert.equal(beforeCapture.runs[2]?.steerWhenReadyRunId, beforeCapture.runs[1]?.id);
         const targetThreadId = ThreadId.make("fork-during-capture");
@@ -362,6 +366,11 @@ it.effect.each(["fork", "stop"] as const)(
           threadId,
           runId: started[0]!.runId,
         });
+        if (action === "fork after stop") {
+          assert.lengthOf(started, 1);
+          assert.isEmpty(interrupted);
+          return;
+        }
         assert.deepEqual(
           started.map((input) => input.message.text),
           ["first", "follow up\n\none more thing"],
