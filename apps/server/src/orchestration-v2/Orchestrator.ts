@@ -9659,6 +9659,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         waiting?.status === "waiting" &&
         modelSelectionsEqual(waiting.modelSelection, modelSelection) &&
+        pendingForkTransferForThread(projection) === undefined &&
+        pendingMergeBackTransfersForThread(projection).length === 0 &&
+        // A fresh scheduled session can still own work when the user resumes the conversation.
+        dispatchProviderThread(projection, command, false)?.id === waiting.providerThreadId &&
         !(yield* stopReachedRun(command, command.threadId, waiting.id))
       ) {
         const { runs, turnItems } = yield* projectionStore

@@ -65,9 +65,10 @@ recorded provider duration.
 A run is `completed` when its provider turn ends; the turn-end checkpoint is captured afterwards as
 an outbox effect, ordered behind the thread's earlier effects. Until that capture commits, readers treat the missing
 checkpoint as pending. Commands normally see the run as `waiting` so steers, queued turns,
-rollback and restore line up behind the capture. When a user steers Home with no earlier input
-waiting or background work for Stop to interrupt, the server can reserve the next turn during
-capture. Further steers can then join that turn's prompt. The outbox still holds provider start
+rollback and restore line up behind the capture. When a user steers Home, the server can
+reserve the next turn during capture if it continues the same provider conversation with no
+earlier input or background work waiting. This keeps Stop on the right session when a scheduled
+task has its own conversation. Further steers can join the reserved turn's prompt. The outbox holds provider start
 until the capture settles. Stop cancels the reservation and interrupts any background work
 reported since it was made. A fork or merge that needs the latest stable run waits for the
 capture even if Stop cancelled the reserved turn.
