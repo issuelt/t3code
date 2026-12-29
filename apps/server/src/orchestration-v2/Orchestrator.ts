@@ -9635,6 +9635,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection = applyToProjection(projection, event);
     }
     let modelSelection = command.modelSelection ?? projection.thread.modelSelection;
+    const sentByUserFromClient = isClientSend(command);
+    if (
+      sentByUserFromClient &&
+      command.deliveryIntent === "steer" &&
+      isHomeThreadId(command.threadId) &&
+      stopping === undefined &&
+      askingProviderThreadId === undefined &&
+      !command.freshContext &&
+      !isSlashCommand(command) &&
+      !projection.runs.some((run) => run.status === "queued")
+    ) {
+      // A capture looks like a waiting run to commands. Reserve Home's next turn now so
+      // subsequent steers join its prompt. The outbox still runs Git before provider start.
+      const waiting = projection.runs.find(isActiveRun);
+      if (
+        waiting?.status === "waiting" &&
+        modelSelectionsEqual(waiting.modelSelection, modelSelection) &&
+        !(yield* stopReachedRun(command, command.threadId, waiting.id))
+      ) {
+        const { runs, turnItems } = yield* projectionStore
+          .getThreadRecords(command.threadId, ["runs", "turnItems"], {
+            runIds: [waiting.id],
+            turnItemRunId: waiting.id,
+            turnItemTypes: ["user_message", "notification"],
+            turnItemStatuses: ["pending"],
+          })
+          .pipe(mapDispatchError(command));
+        const stored = runs[0];
+        if (stored?.status === "completed" && !turnItems.some(isUnreadSteer)) {
+          projection = {
+            ...projection,
+            runs: projection.runs.map((run) => (run.id === stored.id ? stored : run)),
+          };
+        }
+      }
+    }
     // Native goal commands must not steer an existing turn.
     const parsedGoalCommand = parseGoalCommand(command);
     const goalCommand =
@@ -9691,7 +9727,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.senderThreadId !== undefined && command.senderThreadId !== command.threadId));
     // A user composer steer or inter-thread send reaching Stop waits in the queue.
     // Keep explicit restarts and user steers aimed at a specific run on their normal path.
-    const sentByUserFromClient = isClientSend(command);
     // The thread lock keeps this answer true for the whole dispatch, so a steer reads it once.
     let runWithoutStop: RunId | undefined;
     if (

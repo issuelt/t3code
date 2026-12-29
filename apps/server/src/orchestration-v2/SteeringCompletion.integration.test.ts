@@ -239,6 +239,89 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   return { cwd, events, started, steered, steeredSelections, interrupted, layer, startFirstTurn };
 });
 
+it.effect("Home keeps two client steers together during checkpoint capture", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("home:checkpoint-steers");
+    const { startFirstTurn, events, started, steered, layer } = yield* nextTurnSelectionHarness(
+      "home-checkpoint-steers",
+      false,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      undefined,
+      threadId,
+    );
+    yield* Effect.gen(function* () {
+      const engine = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* startFirstTurn;
+      const turn = (yield* engine.getThreadProjection(threadId)).providerTurns[0]!;
+      const completed = yield* engine.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "run.updated" && event.payload.status === "completed",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Queue.offer(events, {
+        type: "provider_turn.updated",
+        driver,
+        providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+      });
+      yield* Queue.offer(events, {
+        type: "turn.terminal",
+        driver,
+        providerThreadId: turn.providerThreadId,
+        providerTurnId: turn.id,
+        runOrdinal: started[0]!.runOrdinal,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      });
+      yield* Fiber.join(completed);
+
+      // Leave the capture in the outbox until both steers and a deliberate Queue have arrived.
+      for (const text of ["follow up", "one more thing", "later"]) {
+        yield* engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`send:${text}`),
+          threadId,
+          messageId: MessageId.make(`message:${text}`),
+          text,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          ...(text === "later"
+            ? { dispatchMode: { type: "queue_after_active" as const } }
+            : {
+                dispatchMode: { type: "start_immediately" as const },
+                deliveryIntent: "steer" as const,
+              }),
+        });
+      }
+      const beforeCapture = yield* engine.getThreadProjection(threadId);
+      assert.deepEqual(
+        beforeCapture.runs.map((run) => run.status),
+        ["completed", "starting", "queued", "queued"],
+      );
+      assert.equal(beforeCapture.runs[2]?.steerWhenReadyRunId, beforeCapture.runs[1]?.id);
+      yield* worker.drain();
+      assert.deepEqual(
+        started.map((input) => input.message.text),
+        ["first", "follow up\n\none more thing"],
+      );
+      assert.isEmpty(steered);
+      const { runs } = yield* engine.getThreadProjection(threadId);
+      assert.deepEqual(
+        runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
+        ["message:later"],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect.each(["restart", "interruptsTools"] as const)(
   "Home leaves a report queued on a provider with unsafe steering (%s)",
   (mode) =>
