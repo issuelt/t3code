@@ -4567,6 +4567,18 @@ export default function ChatView(props: ChatViewProps) {
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
                                 activeThreadRuns={serverProjection?.runs ?? EMPTY_RUNS}
+                                voiceCallReady={
+                                  activeMessageCount > 0 &&
+                                  serverThread?.runtimeMode === runtimeMode &&
+                                  serverThread.interactionMode === DEFAULT_INTERACTION_MODE &&
+                                  !isPreparingWorktree &&
+                                  !localCheckoutBranchMismatch &&
+                                  !freshSessionPending &&
+                                  canRunThreadCommand &&
+                                  !serverThread.hasPendingUserInput &&
+                                  !serverThread.hasPendingApprovals &&
+                                  !serverThread.pendingSubagentRequest
+                                }
                                 readPromptHistory={readPromptHistoryStable}
                                 forceExpandedOnMobile={
                                   forceExpandedMobileComposer && isDraftHeroState

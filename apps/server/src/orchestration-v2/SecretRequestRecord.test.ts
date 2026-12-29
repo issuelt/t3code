@@ -385,6 +385,23 @@ it.effect(
         (yield* orchestrator.getThreadShell(seeded.threadId))?.pendingRuntimeRequest,
       );
 
+      const rejectedVoice = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("voice-while-secret"),
+          threadId: seeded.threadId,
+          messageId: MessageId.make("message:voice-while-secret"),
+          text: "test transcript",
+          context: { version: 1, records: [], voiceCall: { workModel: modelSelection } },
+          attachments: [],
+          dispatchMode: { type: "steer_active", targetRunId: seeded.runId },
+          createdBy: "user",
+          creationSource: "web",
+        }),
+      );
+      assert.match(String(rejectedVoice.cause), /voice call/i);
+      assert.equal((yield* seeded.readCard(promotedCard))?.secretStatus, "pending");
+
       yield* orchestrator.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make("queue-while-secret"),

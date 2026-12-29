@@ -786,3 +786,20 @@ it("scales Apple system speech rates above 1x and detects Apple WebKit user agen
     expect(isAppleWebKit(ua)).toBe(false);
   }
 });
+
+it("cancels a call message while its pronunciation is still being prepared", async () => {
+  const math = deferred<(tex: string) => string>();
+  const prepare = vi.fn(async (): Promise<SpeechPlayback> => {
+    throw new Error("Playback started after hangup.");
+  });
+  const controller = createReadAloudController(prepare, undefined, () => math.promise);
+  const result = controller.start("call", "Formula $x$ here.", {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "system",
+  });
+  controller.stopMessage("call");
+  math.resolve((tex) => tex);
+  await result;
+  expect(prepare).not.toHaveBeenCalled();
+  expect(controller.getSnapshot().status).toBe("idle");
+});
