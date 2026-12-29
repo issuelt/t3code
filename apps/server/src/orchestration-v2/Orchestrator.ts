@@ -4523,9 +4523,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const hasUnsettledCheckpointCapture = Effect.fn("Orchestrator.hasUnsettledCheckpointCapture")(
     (threadId: ThreadId) =>
-      effectOutbox
-        .hasUnsettledCheckpointCapture(threadId)
-        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
+      effectOutbox.latestUnsettledCheckpointCaptureId(threadId).pipe(
+        Effect.map((id) => id !== undefined),
+        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+      ),
   );
 
   const getWorkspaceMoveBlocker: OrchestratorV2Shape["getWorkspaceMoveBlocker"] = Effect.fn(
@@ -4547,6 +4548,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         latestStartedRunOnly: true,
       });
       const latest = latestStartedRun(runs);
+      // Home can reserve its next turn before the preceding run has a stable checkpoint.
+      if (latest?.status === "starting" && isHomeThreadId(threadId)) {
+        const captureId = yield* effectOutbox.latestUnsettledCheckpointCaptureId(threadId);
+        if (captureId !== undefined) yield* effectOutbox.awaitSettled(captureId);
+        return;
+      }
       if (latest === undefined || !(yield* awaitsCheckpointCapture(latest))) return;
       yield* effectOutbox.awaitSettled(`effect:checkpoint.capture:${latest.id}`);
     },
@@ -9663,7 +9670,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
           .pipe(mapDispatchError(command));
         const stored = runs[0];
-        if (stored?.status === "completed" && !turnItems.some(isUnreadSteer)) {
+        // Stop must still target the previous provider turn while its background work runs.
+        const shell = yield* projectionStore
+          .getThreadShell(command.threadId)
+          .pipe(mapDispatchError(command));
+        if (
+          stored?.status === "completed" &&
+          !turnItems.some(isUnreadSteer) &&
+          shell !== null &&
+          !shell.pendingBackgroundTasks?.some((task) => !isPullRequestWatchTask(task))
+        ) {
           projection = {
             ...projection,
             runs: projection.runs.map((run) => (run.id === stored.id ? stored : run)),

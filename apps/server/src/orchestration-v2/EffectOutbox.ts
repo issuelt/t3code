@@ -316,9 +316,9 @@ export interface EffectOutboxV2Shape {
   readonly get: (
     effectId: string,
   ) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
-  readonly hasUnsettledCheckpointCapture: (
+  readonly latestUnsettledCheckpointCaptureId: (
     threadId: ThreadId,
-  ) => Effect.Effect<boolean, EffectOutboxError>;
+  ) => Effect.Effect<string | undefined, EffectOutboxError>;
   readonly hasUnclaimedTurnStart: (
     threadId: ThreadId,
     runId: RunId,
@@ -668,23 +668,26 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           }),
           Effect.mapError((cause) => new EffectOutboxError({ operation: "get", effectId, cause })),
         ),
-      hasUnsettledCheckpointCapture: Effect.fn("EffectOutbox.hasUnsettledCheckpointCapture")(
+      latestUnsettledCheckpointCaptureId: Effect.fn(
+        "EffectOutbox.latestUnsettledCheckpointCaptureId",
+      )(
         (threadId) =>
-          sql`
-            SELECT 1
+          sql<{ readonly effect_id: string }>`
+            SELECT effect_id
             FROM orchestration_v2_effect_outbox
             WHERE thread_id = ${threadId}
               AND status IN ('pending', 'running')
               AND effect_type = 'checkpoint.capture'
+            ORDER BY rowid DESC
             LIMIT 1
           `,
         (effect) =>
           effect.pipe(
             NodeSqliteClient.readOnly,
-            Effect.map((rows) => rows.length > 0),
+            Effect.map((rows) => rows[0]?.effect_id),
             Effect.mapError(
               (cause) =>
-                new EffectOutboxError({ operation: "has-unsettled-checkpoint-capture", cause }),
+                new EffectOutboxError({ operation: "latest-unsettled-checkpoint-capture", cause }),
             ),
           ),
       ),
