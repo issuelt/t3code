@@ -1860,12 +1860,14 @@ export const layer: Layer.Layer<
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
-          initialTurnAllowsPromptSuggestions: canSuggestPrompt({
-            appThread: projection.thread,
-            message,
-            resume: manualResume,
-            restartContinuationOfRunId: run.restartContinuationOfRunId,
-          }),
+          initialTurnAllowsPromptSuggestions:
+            !message.context?.voiceCall &&
+            canSuggestPrompt({
+              appThread: projection.thread,
+              message,
+              resume: manualResume,
+              restartContinuationOfRunId: run.restartContinuationOfRunId,
+            }),
           providerSessionId,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
@@ -4216,6 +4218,7 @@ export const layer: Layer.Layer<
         ...(joinedPrompt === undefined ? {} : { joinedPrompt }),
         message: {
           messageId: message.id,
+          ...(message.context?.voiceCall ? { voiceCall: true } : {}),
           text: prompt.promptText,
           attachments: prompt.attachments,
           ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),

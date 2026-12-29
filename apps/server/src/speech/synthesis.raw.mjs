@@ -65,6 +65,10 @@ process.on("message", async (message) => {
         const pcm = pcm16Mono(samples, format.channels);
         if (pcm.length)
           process.send({ type: "t3-synthesis-pcm", pcm, rate: format.sampleRate, span });
+        if (pcmOnly) {
+          await new Promise((resolve) => setImmediate(resolve));
+          return;
+        }
         // Encoding a text chunk takes longer than synthesizing it, so send it slice by slice.
         for (let start = 0; start < pcm.length && !cancelled; start += ENCODE_SLICE_SAMPLES) {
           chunk(encoder.encodeBuffer(pcm.subarray(start, start + ENCODE_SLICE_SAMPLES)));
@@ -72,7 +76,7 @@ process.on("message", async (message) => {
           await new Promise((resolve) => setImmediate(resolve));
         }
       };
-      const { voiceClip, ...request } = message.request;
+      const { voiceClip, pcmOnly, ...request } = message.request;
       if (voiceClip && !clips.has(voiceClip))
         clips.set(voiceClip, wavAudio(readFileSync(voiceClip)));
       const voiceAudio = voiceClip && clips.get(voiceClip);
@@ -89,7 +93,8 @@ process.on("message", async (message) => {
             const audio = stream.next();
             if (!audio) break;
             spoke = true;
-            encoder ??= new lame.Mp3Encoder(1, audio.sampleRate, mp3Kbps(audio.sampleRate));
+            if (!pcmOnly)
+              encoder ??= new lame.Mp3Encoder(1, audio.sampleRate, mp3Kbps(audio.sampleRate));
             format ??= { sampleRate: audio.sampleRate, channels: audio.channels };
             limiter ??= peakLimiter(audio.sampleRate, audio.channels);
             await emit(limiter.limit(audio.samples));
@@ -121,9 +126,9 @@ process.on("message", async (message) => {
           stream?.close();
         }
       }
-      if (encoder && !cancelled) {
+      if (limiter && !cancelled) {
         await emit(limiter.flush());
-        chunk(encoder.flush());
+        if (encoder) chunk(encoder.flush());
       }
       reply({ ok: true });
     }

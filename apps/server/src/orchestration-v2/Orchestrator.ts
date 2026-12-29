@@ -9186,7 +9186,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     // The secret card can open while a transcript is in flight. Command
     // projections omit these items, and a normal steer would dismiss the card.
-    if (command.context?.voiceCall) {
+    if (command.context?.voiceCall && projection.runs.some(isActiveRun)) {
       const waiting = yield* projectionStore
         .getThreadRecords(command.threadId, ["turnItems"], {
           turnItemTypes: ["secret_request"],
@@ -10049,6 +10049,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         active !== undefined &&
         activeTurn !== undefined &&
         providerThread?.providerSessionId != null &&
+        // A new question can silence this voice turn before the provider speaks.
+        // Give a delegated result its own turn so it stays audible.
+        (!delegatedCompletion || !activeMessage?.context?.voiceCall) &&
         (!goalNotice || providerThread.goal?.status === "active") &&
         (!completionNotice ||
           unattendedSteerAllowed(

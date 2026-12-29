@@ -1,3 +1,5 @@
+import type { ReadAloudSettings } from "@t3tools/contracts/readAloud";
+import { callPlayback } from "./callPlayback";
 import { getMessages } from "gt-react";
 import { prepareReadAloudMath } from "./readAloudMath";
 import {
@@ -73,6 +75,31 @@ const environmentReadAloud = createEnvironmentReadAloud({
 
 export const warmReadAloud = environmentReadAloud.warm;
 
+const calls = new Map<string, { context: AudioContext; signal: AbortSignal }>();
+
+export function openCallAudio(id: string, settings: ReadAloudSettings, signal: AbortSignal) {
+  if (settings.provider !== "local" || typeof AudioContext === "undefined") return;
+  let context: AudioContext;
+  try {
+    context = new AudioContext({ latencyHint: "interactive" });
+  } catch {
+    return;
+  }
+  void context.resume().catch(() => {});
+  calls.set(id, { context, signal });
+  void environmentReadAloud.primeCatalog(settings, signal).catch(() => {});
+  const timer = window.setInterval(() => warmReadAloud(settings), 5 * 60_000);
+  signal.addEventListener(
+    "abort",
+    () => {
+      calls.delete(id);
+      window.clearInterval(timer);
+      void context.close();
+    },
+    { once: true },
+  );
+}
+
 // WebKit grants playback to the element touched by the gesture. Start it with one silent
 // WAV sample while the click is still active, then reuse it for each generated chunk.
 const SILENT_WAV =
@@ -87,10 +114,16 @@ export function primeAudio() {
 }
 
 export const readAloudController = createReadAloudController(
-  async (text, settings, signal, from) => {
+  async (text, settings, signal, from, id) => {
     if (settings.provider === "system")
       return systemPlayback(text, settings.voice, settings.speed, settings.language);
-    const speech = await environmentReadAloud.start(text, settings, signal, from);
+    const call = id && !from ? calls.get(id) : undefined;
+    const speech = await environmentReadAloud.start(text, settings, signal, from, call?.signal);
+    signal.throwIfAborted();
+    if (call && speech.rate(settings.speed) === 1) {
+      const playback = await callPlayback(call.context, speech.url, signal);
+      if (playback) return playback;
+    }
     signal.throwIfAborted();
     const audio = (speechAudio ??= new Audio());
     // CORS mode, like the environment's API requests, so the waveform can read what plays.

@@ -3,6 +3,7 @@ import { composerRequiresModifier } from "@t3tools/client-runtime/composer-short
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
 import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
+import type { SendVoiceDraft } from "./useComposerSend";
 import { VoiceCallButton } from "./VoiceCallButton";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
@@ -541,8 +542,9 @@ export interface ChatComposerProps {
   activeThreadId: ThreadId | null;
   activeThread: Thread | undefined;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
-  /** Voice turns use the established workspace and saved permissions. */
   voiceCallReady?: boolean;
+  voiceCallPreparing?: boolean;
+  sendVoiceDraft?: SendVoiceDraft | undefined;
   readPromptHistory: () => ComposerPromptHistory;
   forceExpandedOnMobile: boolean;
   projectSelectionRequired: boolean;
@@ -5560,13 +5562,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     {composerControls}
                   </div>
                   {props.voiceCallReady &&
-                    routeKind === "server" &&
+                    (routeKind === "server" || props.sendVoiceDraft) &&
                     !hiddenThread &&
                     !backgroundThread &&
                     canOperateThread &&
                     !voiceInputActive &&
                     !speechInput.busyElsewhere &&
-                    !isSendDisabled &&
+                    (!isSendDisabled || props.voiceCallPreparing) &&
                     !noProviderAvailable &&
                     environmentUnavailable === null &&
                     multipleModelSelections === null && (
@@ -5577,7 +5579,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         models={selectedProviderModels}
                         runtimeMode={runtimeMode}
                         busy={phase === "running" || phase === "connecting" || isSendBusy}
-                        disabled={dictationDisabled}
+                        sendVoiceDraft={props.sendVoiceDraft}
+                        disabled={
+                          dictationDisabled ||
+                          isSendDisabled ||
+                          isPreparingWorktree ||
+                          Boolean(props.sendVoiceDraft && hasMessageToSend)
+                        }
                       />
                     )}
                   <ComposerFooterPrimaryActions

@@ -3666,7 +3666,7 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
-  const { onSend, captureDetachedSend } = useComposerSend({
+  const { onSend, captureDetachedSend, sendVoiceDraft } = useComposerSend({
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,
@@ -4567,17 +4567,26 @@ export default function ChatView(props: ChatViewProps) {
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
                                 activeThreadRuns={serverProjection?.runs ?? EMPTY_RUNS}
+                                sendVoiceDraft={
+                                  isLocalDraftThread || activeMessageCount === 0
+                                    ? sendVoiceDraft
+                                    : undefined
+                                }
+                                voiceCallPreparing={
+                                  worktreeSetupBlocksSend ||
+                                  (threadDetailLoading && !threadLoadError)
+                                }
                                 voiceCallReady={
-                                  activeMessageCount > 0 &&
-                                  serverThread?.runtimeMode === runtimeMode &&
-                                  serverThread.interactionMode === DEFAULT_INTERACTION_MODE &&
-                                  !isPreparingWorktree &&
+                                  (isLocalDraftThread ||
+                                    (!serverThread && threadDetailLoading && !threadLoadError) ||
+                                    (serverThread?.runtimeMode === runtimeMode &&
+                                      serverThread.interactionMode === DEFAULT_INTERACTION_MODE)) &&
                                   !localCheckoutBranchMismatch &&
                                   !freshSessionPending &&
                                   canRunThreadCommand &&
-                                  !serverThread.hasPendingUserInput &&
-                                  !serverThread.hasPendingApprovals &&
-                                  !serverThread.pendingSubagentRequest
+                                  !serverThread?.hasPendingUserInput &&
+                                  !serverThread?.hasPendingApprovals &&
+                                  !serverThread?.pendingSubagentRequest
                                 }
                                 readPromptHistory={readPromptHistoryStable}
                                 forceExpandedOnMobile={

@@ -98,10 +98,12 @@ export function callReplies(say: (text: string) => void) {
   const mixedRuns = new Set<RunId>();
   const offsets = new Map<MessageId, number>();
   const interrupted = new Set<MessageId>();
+  let latest: MessageId | undefined;
   let paused = false;
   let waiting: CallProjection | undefined;
   return {
     sent(id: MessageId) {
+      latest = id;
       sent.add(id);
     },
     interrupt() {
@@ -149,12 +151,15 @@ export function callReplies(say: (text: string) => void) {
       const read = (run: RunId | null, id: MessageId, content: string, streaming: boolean) => {
         if (!run || interrupted.has(id) || mixedRuns.has(run)) return;
         const parent = results.get(run);
-        if (!callRuns.has(run) && !(parent && callRuns.has(parent))) return;
+        // Keep ownership of older jobs, but never start a superseded spoken reply.
+        if (parent ? !callRuns.has(parent) : !callRuns.has(run) || roots.get(run) !== latest)
+          return;
         const offset = offsets.get(id) ?? 0;
         const tail = content.slice(offset);
         const end = streaming
           ? (tail.match(/^.*?(?:[.!?]["')\]]*(?=\s|$)|(?<=.{28})[,;:](?=\s))/su)?.[0].length ?? 0)
           : tail.length;
+        if (end === 0) return;
         offsets.set(id, offset + end);
         const text = tail.slice(0, end).trim();
         if (text) say(text);

@@ -7,11 +7,11 @@ Dictate into the composer, citation comments, diff/file annotations, PR comments
 On web or desktop, a call sends your words as messages automatically. Other people near the microphone can send messages too. Use headphones if the microphone picks up replies.
 
 1. In **Settings → Voice**, choose **Transcribe with** and set up **Read aloud**. For local English calls, download Parakeet Unified English and Kokoro.
-2. Open a chat that already has messages and select the model you want to do the work. If you changed permissions or chose a new worktree, send a typed message first to apply those changes.
+2. Open a new chat in a project or use an existing chat. Select the model you want to do the work. In a new chat, leave the composer empty. Your first spoken message starts the thread.
 3. Click **Voice call** beside the microphone. To use a faster model for conversation, choose one from the same provider.
 4. Click **Start call**. Speak English and pause for half a second to send. A minute of continuous speech also starts a new message.
 
-Speak over a reply to stop playback. You can ask another question while a task runs. Providers with T3 delegation tools can start background tasks and report results in the chat. Open **Tasks** to see their status.
+Speak over a reply to stop playback. If you ask another question before a reply arrives, the earlier reply stays in the chat without playing aloud. You can ask another question while a task runs. Providers with T3 delegation tools can start background tasks and report results in the chat. Open **Tasks** to see their status.
 
 Click **End call** or leave the thread to stop the microphone and playback. A request for approval, input or a secret also ends the call. Enter secrets only in the secure prompt. Background tasks keep running. You can stop them in the thread.
 

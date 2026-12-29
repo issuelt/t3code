@@ -13,7 +13,7 @@ import {
   createAppleSpeechVoiceInputPlatform,
   createBrowserVoiceInputPlatform,
 } from "./browserVoiceInput";
-import { primeAudio, readAloudController, warmReadAloud } from "./readAloud";
+import { openCallAudio, primeAudio, readAloudController, warmReadAloud } from "./readAloud";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import type { useVoiceTranscriptionDestination } from "./useEnvironmentSpeechInput";
 import { bindAudioGrant } from "./voiceConsent";
@@ -29,7 +29,7 @@ export type CallPhase =
 
 export function startVoiceCall(
   destination: Destination,
-  send: (id: MessageId, text: string) => Promise<void>,
+  send: (id: MessageId, text: string, signal: AbortSignal) => Promise<void>,
   phase: (value: CallPhase) => void,
   failed: (reason: string) => void,
 ) {
@@ -42,7 +42,6 @@ export function startVoiceCall(
   const playbackId = newMessageId();
   let playback = Promise.resolve();
   let generation = 0;
-  let talking = false;
   let lastSpoken = "";
   let echo = "";
   const fail = (error: unknown) => {
@@ -83,19 +82,18 @@ export function startVoiceCall(
       URL.revokeObjectURL(uri);
     }
   };
-  const utterance = async (transcript: Promise<string>, playbackText: string) => {
+  const utterance = async (transcript: Promise<string>, playbackText: string, current: number) => {
     try {
       const text = await transcript;
       if (signal.aborted || !hasAudioConsent()) return;
       if (isPlaybackEcho(text, playbackText)) {
-        if (!talking) phase("listening");
+        if (current === generation) phase("listening");
         return;
       }
       const id = newMessageId();
       replies.sent(id);
-      if (!talking) phase("thinking");
-      const current = generation;
-      await send(id, text);
+      if (current === generation) phase("thinking");
+      await send(id, text, signal);
       if (
         current === generation &&
         /^(?:please )?(?:start|run|launch|create) (?:a |the )?background (?:job|task)\b/iu.test(
@@ -105,22 +103,21 @@ export function startVoiceCall(
         say("Request sent.");
       }
     } finally {
-      if (!signal.aborted && !talking) replies.resume();
+      if (!signal.aborted && current === generation) replies.resume();
     }
   };
   let pending = Promise.resolve();
   let preview: { last: Float32Array | undefined; text: Promise<string> } | undefined;
   const onPcm = callTurns(
     () => {
-      talking = true;
       echo = readAloudController.getSnapshot().id === playbackId ? lastSpoken : "";
       replies.interrupt();
       silence();
       phase("recording");
     },
     (frames) => {
-      talking = false;
       phase("transcribing");
+      const current = generation;
       const reference = echo;
       const prediction = preview;
       preview = undefined;
@@ -129,6 +126,7 @@ export function startVoiceCall(
           utterance(
             prediction && prediction.last === frames.at(-3) ? prediction.text : transcribe(frames),
             reference,
+            current,
           ),
         )
         .catch(fail);
@@ -170,6 +168,7 @@ export function startVoiceCall(
   readAloudController.stop();
   if (voice.provider !== "system") primeAudio();
   warmReadAloud(voice);
+  openCallAudio(playbackId, voice, signal);
   function stop() {
     if (signal.aborted) return;
     abort.abort();

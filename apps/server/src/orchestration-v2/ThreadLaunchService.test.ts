@@ -354,6 +354,32 @@ it.live(
     ),
 );
 
+it.live("opens an empty chat with a spoken turn and keeps the work model in the picker", () =>
+  withGitRepo("launch-voice-", ({ repo }) => {
+    const fixture = makeLaunchFixture({ workspaceRoot: repo, runSetup: () => Effect.never });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const input = launchInput({
+        command: "command:voice:launch",
+        message: "What is the capital of Italy?",
+      });
+      const front = { ...modelSelection, model: "conversation" };
+      const launched = yield* launches.launch({
+        ...input,
+        modelSelection: front,
+        initialMessage: {
+          ...input.initialMessage!,
+          context: { version: 1, records: [], voiceCall: { workModel: modelSelection } },
+        },
+      });
+      const projection = yield* threads.getThreadProjection(launched.threadId);
+      assert.deepStrictEqual(projection.runs[0]?.modelSelection, front);
+      assert.deepStrictEqual(projection.thread.modelSelection, modelSelection);
+    }).pipe(Effect.provide(fixture.layer));
+  }),
+);
+
 it.live("an agent's launch never starts work above the modes it asks for", () =>
   withGitRepo("launch-mode-ceiling-", ({ repo }) => {
     const fixture = makeLaunchFixture({ workspaceRoot: repo });

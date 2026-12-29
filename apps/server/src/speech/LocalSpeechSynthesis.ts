@@ -1915,7 +1915,11 @@ const make = Effect.gen(function* () {
 
   const prepare = Effect.fn("LocalSpeechSynthesis.prepare")(function* (modelId: string) {
     const definition = findDefinition(modelId);
-    if (!definition || (worker?.model.alive && worker.modelId === definition.id)) return;
+    if (!definition) return;
+    if (worker?.model.alive && worker.modelId === definition.id) {
+      Queue.offerUnsafe(idleDeadlines, undefined);
+      return;
+    }
     const paths = yield* loadablePaths(definition);
     if (!paths) return;
     yield* permit
@@ -1977,6 +1981,7 @@ const make = Effect.gen(function* () {
       .stream(
         {
           lines,
+          ...(request.pcm && !request.from ? { pcmOnly: true } : {}),
           ...(language ? { language } : {}),
           options: {
             ...definition.options,
