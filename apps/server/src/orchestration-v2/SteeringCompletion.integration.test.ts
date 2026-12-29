@@ -249,6 +249,7 @@ it.effect.each([
   "fork after stop",
   "queue hold",
   "send now after hold",
+  "earlier steer",
 ] as const)("Home steers during checkpoint capture respect %s", (action) =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("home:checkpoint-steers");
@@ -330,6 +331,24 @@ it.effect.each([
         yield* Fiber.join(running);
         assert.notEqual(first.providerThreadId, started[1]!.providerThread.id);
       }
+      const send = (text: string) =>
+        engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`send:${text}`),
+          threadId,
+          messageId: MessageId.make(`message:${text}`),
+          text,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          ...(text === "later"
+            ? { dispatchMode: { type: "queue_after_active" as const } }
+            : {
+                dispatchMode: { type: "start_immediately" as const },
+                deliveryIntent: "steer" as const,
+              }),
+        });
+      if (action === "earlier steer") yield* send("earlier");
       const turn = yield* completeTurn;
 
       const reportBackgroundTask = Effect.gen(function* () {
@@ -359,27 +378,22 @@ it.effect.each([
 
       // Leave the capture in the outbox until both steers and a deliberate Queue have arrived.
       for (const text of ["follow up", "one more thing", "later"]) {
-        yield* engine.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`send:${text}`),
-          threadId,
-          messageId: MessageId.make(`message:${text}`),
-          text,
-          attachments: [],
-          createdBy: "user",
-          creationSource: "web",
-          ...(text === "later"
-            ? { dispatchMode: { type: "queue_after_active" as const } }
-            : {
-                dispatchMode: { type: "start_immediately" as const },
-                deliveryIntent: "steer" as const,
-              }),
-        });
+        yield* send(text);
         if (
           (action === "late background" || action === "scheduled background") &&
           text === "follow up"
         )
           yield* reportBackgroundTask;
+      }
+      if (action === "earlier steer") {
+        yield* worker.drain();
+        yield* TestClock.adjust(0);
+        yield* worker.drain();
+        assert.deepEqual(
+          started.map((input) => input.message.text),
+          ["first", "earlier"],
+        );
+        return;
       }
       if (action === "queue hold" || action === "send now after hold") {
         yield* engine.dispatch({

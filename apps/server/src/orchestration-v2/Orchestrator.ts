@@ -9667,7 +9667,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         pendingMergeBackTransfersForThread(projection).length === 0 &&
         // A fresh scheduled session can still own work when the user resumes the conversation.
         dispatchProviderThread(projection, command, false)?.id === waiting.providerThreadId &&
-        !(yield* stopReachedRun(command, command.threadId, waiting.id))
+        !(yield* stopReachedRun(command, command.threadId, waiting.id)) &&
+        // Without provider receipts an earlier steer can look read until delivery requeues it.
+        (yield* effectOutbox
+          .listUnsettledSteerEffectIds(command.threadId)
+          .pipe(mapDispatchError(command))).length === 0
       ) {
         const { runs, turnItems } = yield* projectionStore
           .getThreadRecords(command.threadId, ["runs", "turnItems"], {
