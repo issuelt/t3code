@@ -89,6 +89,49 @@ describe("renderCliShim", () => {
     expect(closedStdin.status).toBe(3);
   });
 
+  it("runs inside the registered NixOS AppImage environment without forwarding runtime flags", () => {
+    const root = tempRoot();
+    const appImage = NodePath.join(root, "T3 Code.AppImage");
+    const image = NodePath.join(root, "unpacked image");
+    const handler = NodePath.join(root, "appimage_type_2");
+    const runner = NodePath.join(root, "bin", "appimage-run");
+    writeExecutable(appImage, "\x7fELF....AI\x02");
+    writeExecutable(NodePath.join(image, "resources", "app.asar"), "");
+    writeExecutable(
+      runner,
+      [
+        "#!/bin/sh",
+        'if [ "$APPIMAGE_DEBUG_EXEC" = pwd ]; then',
+        '  echo "Installed image"',
+        `  echo '${image}'`,
+        "  exit 0",
+        "fi",
+        REPORTER,
+      ].join("\n"),
+    );
+    NodeFS.writeFileSync(handler, `enabled\ninterpreter ${runner}\n`);
+    const shim = writeShim(root, { kind: "appimage", appImage, executableName: "t3code" });
+    NodeFS.writeFileSync(
+      shim,
+      NodeFS.readFileSync(shim, "utf8").replace(
+        "/proc/sys/fs/binfmt_misc/appimage_type_2",
+        handler,
+      ),
+    );
+    const result = run(shim, ["workflow", "list", "two words"]);
+    expect(result.status).toBe(3);
+    expect(result.stdout).toContain(`appimage=${appImage}`);
+    expect(result.stdout.split("\n").slice(1)).toEqual([
+      "-w",
+      image,
+      `${image}/resources/app.asar/apps/server/dist/bin.mjs`,
+      "workflow",
+      "list",
+      "two words",
+      "",
+    ]);
+  });
+
   // AppImageLauncher's binfmt-bypass runs the runtime as a child, and a caller that ignores HUP
   // leaves both ignoring it on top of the TERM the shim ignores.
   it.skipIf(!hasSetsid)("tears down the whole mounter session on exit", () => {
