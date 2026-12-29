@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { callModel } from "@t3tools/client-runtime/voice-input";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
@@ -9,7 +10,7 @@ import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { T, useGT, useMessages } from "gt-react";
 import { PhoneIcon, PhoneOffIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
@@ -17,7 +18,7 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { useVoiceTranscriptionDestination } from "~/speech/useEnvironmentSpeechInput";
 import { startVoiceCall, type CallPhase } from "~/speech/voiceCall";
 import { useThreadProjection } from "~/state/entities";
-import { threadEnvironment } from "~/state/threads";
+import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { Button } from "../ui/button";
 import { Popover, PopoverTrigger, PopoverPopup, PopoverTitle } from "../ui/popover";
@@ -37,6 +38,11 @@ type CallProps = {
 export function VoiceCallButton(props: CallProps) {
   const destination = useVoiceTranscriptionDestination();
   const voice = useClientSettings((settings) => settings.readAloud);
+  // A secret card can arrive in thread detail before the shell reports it.
+  const privateRequests = useAtomValue(
+    environmentThreadDetails.pendingUserOnlyRequestsAtom(props.threadRef),
+  );
+  if (privateRequests.length > 0) return null;
   return (
     <CallControls
       {...props}
@@ -81,7 +87,7 @@ function CallControls(
     setCall(null);
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release the microphone and audio queue when the thread or its recording grant goes away
-  useEffect(() => () => call?.stop(), [call]);
+  useLayoutEffect(() => () => call?.stop(), [call]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feed the active audio player the provider's streamed messages
   useEffect(() => {
     if (call && projection) call.replies.update(projection);
