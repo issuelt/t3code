@@ -90,6 +90,26 @@ export const renderCliShim = (input: {
     ...header,
     // Extract-and-run would make the runtime start the app instead of mounting it.
     "unset APPIMAGE_EXTRACT_AND_RUN",
+    // NixOS binfmt sends runtime flags to Electron. Ask its runner for the
+    // extracted directory, then run the CLI inside the same library environment.
+    "handler=/proc/sys/fs/binfmt_misc/appimage_type_2",
+    'if [ -r "$handler" ] && grep -qx enabled "$handler"; then',
+    '  runner=$(readlink -f "$(sed -n \'s/^interpreter //p\' "$handler")" 2>/dev/null)',
+    '  case "$runner" in',
+    "    */bin/appimage-run|/nix/store/*-appimage-run-*-bwrap)",
+    '      if [ "$(od -An -tx1 -j8 -N3 "$app" | tr -d " ")" = 414902 ]; then',
+    '        root=$(APPIMAGE_DEBUG_EXEC=pwd "$runner" "$app" | tail -n 1)',
+    '        case "$root" in',
+    '          /*) [ -f "$root/resources/app.asar" ] || exit 1 ;;',
+    "          *) exit 1 ;;",
+    "        esac",
+    "        unset APPIMAGE_DEBUG_EXEC",
+    '        export APPIMAGE="$app"',
+    `        exec "$runner" -w "$root" "$root/resources/app.asar/${SERVER_ENTRY}" "$@"`,
+    "      fi",
+    "      ;;",
+    "  esac",
+    "fi",
     // Its own session keeps a group signal (Ctrl-C, SSH hangup) from unmounting it under the
     // running server, and ignoring TERM survives a stop sent to every process (systemd's default).
     // Without setsid the extract fallback runs.
