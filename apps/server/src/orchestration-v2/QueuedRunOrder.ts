@@ -1,4 +1,4 @@
-import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
@@ -27,6 +27,22 @@ export function isAutomaticCompletionRun(
   );
 }
 
+function byQueuePosition(left: OrchestrationV2Run, right: OrchestrationV2Run) {
+  return (
+    (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
+    left.ordinal - right.ordinal
+  );
+}
+
+export function waitingSteersInDeliveryOrder(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  runId: RunId,
+): ReadonlyArray<OrchestrationV2Run> {
+  return runs
+    .filter((run) => run.status === "queued" && !run.queueHeld && run.steerWhenReadyRunId === runId)
+    .sort(byQueuePosition);
+}
+
 export function queuedRunsInDeliveryOrder(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
 ): ReadonlyArray<OrchestrationV2Run> {
@@ -38,11 +54,7 @@ export function queuedRunsInDeliveryOrder(
   for (const message of projection.messages) {
     if (queuedIds.has(message.id)) laneByMessageId.set(message.id, queueLane(message));
   }
-  queued.sort(
-    (left, right) =>
-      (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
-      left.ordinal - right.ordinal,
-  );
+  queued.sort(byQueuePosition);
   const laneOf = (run: OrchestrationV2Run) => laneByMessageId.get(run.userMessageId) ?? "message";
   if (queued.every((run) => laneOf(run) === "message")) return queued;
   const lanes = LANES.map((lane) => ({
