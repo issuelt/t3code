@@ -25,6 +25,7 @@ import { isUsedInBackground, onBackgroundUseChange } from "./backgroundUse.ts";
 import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
 import * as ConnectionDriver from "./driver.ts";
+import { canPassUnnoticed } from "./errors.ts";
 import {
   type ConnectionAttemptError,
   type ConnectionTarget,
@@ -2033,7 +2034,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           retryAt: null,
           refusedRouteIds: NO_REFUSED_ROUTES,
         });
-        const applicationActivated = yield* waitForSignal;
+        const applicationActivated = yield* canPassUnnoticed(error)
+          ? waitForRetrySignal(RETRY_MAX_DELAY_MS)
+          : waitForSignal;
         if (applicationActivated) {
           resetRetryLadder();
         }

@@ -532,6 +532,21 @@ export function credentialConnectionId(connectionId: string): string {
     : connectionId;
 }
 
+/** The credentials this device got by pairing with the machine directly, one per paired address. */
+export function pairedCredentialIds(routes: ReadonlyArray<ConnectionRoute>): ReadonlyArray<string> {
+  return [
+    ...new Set(
+      routes.flatMap((route) =>
+        route.target._tag !== "BearerConnectionTarget" ||
+        isRelayLearnedRoute(route) ||
+        isPairedOverConnect(route)
+          ? []
+          : [credentialConnectionId(route.target.connectionId)],
+      ),
+    ),
+  ];
+}
+
 export function isLearned(route: ConnectionRoute): boolean {
   const profile = Option.getOrNull(route.profile);
   return profile?._tag === "BearerConnectionProfile" && profile.learned === true;

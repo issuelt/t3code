@@ -187,6 +187,16 @@ describe("connection presentation", () => {
     expect(pairAgainAddress(ENTRY, blocked("configuration"))).toBeNull();
     // T3 Connect signs in through the account, so a new pairing code would not help.
     expect(pairAgainAddress(relayOnly, blocked("authentication"))).toBeNull();
+    const wrongClock = blocked("authentication");
+    expect(
+      pairAgainAddress(ENTRY, {
+        ...wrongClock,
+        lastFailure: new ConnectionBlockedError({
+          ...(wrongClock.lastFailure as ConnectionBlockedError),
+          failureCause: "clock_skew",
+        }),
+      }),
+    ).toBeNull();
     expect(pairAgainAddress(mixed, blocked("authentication", "relay"))).toBeNull();
 
     // A learned route borrows the paired route's credential, so the paired address is the one to pair again.
