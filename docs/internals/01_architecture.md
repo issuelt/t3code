@@ -64,8 +64,14 @@ recorded provider duration.
 
 A run is `completed` when its provider turn ends; the turn-end checkpoint is captured afterwards as
 an outbox effect, ordered behind the thread's earlier effects. Until that capture commits, readers treat the missing
-checkpoint as pending, and command decisions still see the run as `waiting`, so steers, queued
-turns, rollback and restore line up behind the capture.
+checkpoint as pending. Commands normally see the run as `waiting` so steers, queued turns,
+rollback and restore line up behind the capture. When a user steers Home, the server can
+reserve the next turn during capture if it continues the same provider conversation with no
+earlier input or background work waiting. This keeps Stop on the right session when a scheduled
+task has its own conversation. Further steers can join the reserved turn's prompt. The outbox holds provider start
+until the capture settles. Stop cancels the reservation and interrupts any background work
+reported since it was made. A fork or merge that needs the latest stable run waits for the
+capture even if Stop cancelled the reserved turn.
 
 Checkpoints use hidden Git refs so workspace snapshots never add commits to the user's branch.
 Reverting a checkpoint must coordinate workspace state with the provider conversation: if the

@@ -282,7 +282,11 @@ import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
-import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import {
+  isAutomaticCompletionRun,
+  queuedRunsInDeliveryOrder,
+  waitingSteersInDeliveryOrder,
+} from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
   endOrphanedNativeSubagent,
@@ -4564,9 +4568,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const hasUnsettledCheckpointCapture = Effect.fn("Orchestrator.hasUnsettledCheckpointCapture")(
     (threadId: ThreadId) =>
-      effectOutbox
-        .hasUnsettledCheckpointCapture(threadId)
-        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
+      effectOutbox.latestUnsettledCheckpointCaptureId(threadId).pipe(
+        Effect.map((id) => id !== undefined),
+        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+      ),
   );
 
   const getWorkspaceMoveBlocker: OrchestratorV2Shape["getWorkspaceMoveBlocker"] = Effect.fn(
@@ -4584,6 +4589,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const awaitLatestRunCapture = Effect.fn("Orchestrator.awaitLatestRunCapture")(
     function* (threadId: ThreadId) {
+      // A reserved Home turn can also be stopped before the previous capture settles.
+      if (isHomeThreadId(threadId)) {
+        const captureId = yield* effectOutbox.latestUnsettledCheckpointCaptureId(threadId);
+        if (captureId !== undefined) yield* effectOutbox.awaitSettled(captureId);
+        return;
+      }
       const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
         latestStartedRunOnly: true,
       });
@@ -9704,6 +9715,59 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection = applyToProjection(projection, event);
     }
     let modelSelection = command.modelSelection ?? projection.thread.modelSelection;
+    const sentByUserFromClient = isClientSend(command);
+    if (
+      sentByUserFromClient &&
+      command.deliveryIntent === "steer" &&
+      isHomeThreadId(command.threadId) &&
+      stopping === undefined &&
+      askingProviderThreadId === undefined &&
+      !command.freshContext &&
+      !isSlashCommand(command) &&
+      !projection.runs.some((run) => run.status === "queued")
+    ) {
+      // A capture looks like a waiting run to commands. Reserve Home's next turn now so
+      // subsequent steers join its prompt. The outbox still runs Git before provider start.
+      const waiting = projection.runs.find(isActiveRun);
+      if (
+        waiting?.status === "waiting" &&
+        modelSelectionsEqual(waiting.modelSelection, modelSelection) &&
+        pendingForkTransferForThread(projection) === undefined &&
+        pendingMergeBackTransfersForThread(projection).length === 0 &&
+        // A fresh scheduled session can still own work when the user resumes the conversation.
+        dispatchProviderThread(projection, command, false)?.id === waiting.providerThreadId &&
+        !(yield* stopReachedRun(command, command.threadId, waiting.id)) &&
+        // Without provider receipts an earlier steer can look read until delivery requeues it.
+        (yield* effectOutbox
+          .listUnsettledSteerEffectIds(command.threadId)
+          .pipe(mapDispatchError(command))).length === 0
+      ) {
+        const { runs, turnItems } = yield* projectionStore
+          .getThreadRecords(command.threadId, ["runs", "turnItems"], {
+            runIds: [waiting.id],
+            turnItemRunId: waiting.id,
+            turnItemTypes: ["user_message", "notification"],
+            turnItemStatuses: ["pending"],
+          })
+          .pipe(mapDispatchError(command));
+        const stored = runs[0];
+        // Stop must still target the previous provider turn while its background work runs.
+        const shell = yield* projectionStore
+          .getThreadShell(command.threadId)
+          .pipe(mapDispatchError(command));
+        if (
+          stored?.status === "completed" &&
+          !turnItems.some(isUnreadSteer) &&
+          shell !== null &&
+          !shell.pendingBackgroundTasks?.some((task) => !isPullRequestWatchTask(task))
+        ) {
+          projection = {
+            ...projection,
+            runs: projection.runs.map((run) => (run.id === stored.id ? stored : run)),
+          };
+        }
+      }
+    }
     // Native goal commands must not steer an existing turn.
     const parsedGoalCommand = parseGoalCommand(command);
     const goalCommand =
@@ -9760,7 +9824,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.senderThreadId !== undefined && command.senderThreadId !== command.threadId));
     // A user composer steer or inter-thread send reaching Stop waits in the queue.
     // Keep explicit restarts and user steers aimed at a specific run on their normal path.
-    const sentByUserFromClient = isClientSend(command);
     // The thread lock keeps this answer true for the whole dispatch, so a steer reads it once.
     let runWithoutStop: RunId | undefined;
     if (
@@ -15440,7 +15503,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: queuedRootNode.id,
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, steerWhenReadyRunId: target.id },
+        payload: { ...queuedRun, queueHeld: false, steerWhenReadyRunId: target.id },
       });
       return;
     }
@@ -17554,6 +17617,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeProviderThreadId: projection.thread.activeProviderThreadId,
         runs: projection.runs,
       }).length > 0;
+    const latestAcceptedTurn = () =>
+      loadProjectionForCommand(command, ["providerTurns"], {
+        providerTurnThreadIds: [providerThread.id],
+        latestProviderTurnOnly: true,
+      }).pipe(Effect.map(({ providerTurns }) => providerTurns[0]));
     // A failed start has no provider turn. Background work still belongs
     // to the provider thread, so Stop reaches its latest accepted turn.
     const providerTurn =
@@ -17561,13 +17629,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (candidate) =>
           candidate.runAttemptId === run.activeAttemptId &&
           (run.status === "running" || candidate.status === "running" || hasBackgroundWork),
-      ) ??
-      (hasBackgroundWork
-        ? (yield* loadProjectionForCommand(command, ["providerTurns"], {
-            providerTurnThreadIds: [providerThread.id],
-            latestProviderTurnOnly: true,
-          })).providerTurns[0]
-        : undefined);
+      ) ?? (hasBackgroundWork ? yield* latestAcceptedTurn() : undefined);
     const now = yield* DateTime.now;
     const {
       messages: [completionMessage],
@@ -17650,7 +17712,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const keepDelegatedTasks = command.holdQueue !== true && command.allowAlreadySettled !== true;
     const interruptScope = keepDelegatedTasks ? { keepDelegatedTasks: true as const } : {};
     const otherProviderInterrupts: Array<PendingOrchestrationEffectV2> = [];
-    if (hasBackgroundWork || command.holdQueue === true) {
+    const stoppingHomeStart =
+      !keepDelegatedTasks &&
+      providerTurn === undefined &&
+      run.status === "starting" &&
+      isHomeThreadId(command.threadId);
+    if (hasBackgroundWork || command.holdQueue === true || stoppingHomeStart) {
       const runOrdinals = new Map(
         projection.runs.map((candidate) => [candidate.id, candidate.ordinal]),
       );
@@ -17681,6 +17748,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (latest === undefined || runOrdinal > latest.runOrdinal) {
           latestTurnByProviderThread.set(turn.providerThreadId, { turn, runOrdinal });
         }
+      }
+      // The previous turn can report work after Home reserves its next start.
+      // Stop must cancel that start and interrupt the turn that owns the work.
+      if (
+        stoppingHomeStart &&
+        ((providerThread.pendingBackgroundTasks?.length ?? 0) > 0 ||
+          backgroundTurns.some((turn) => turn.providerThreadId === providerThread.id) ||
+          backgroundItems.some(
+            (item) => item.providerTurnId === null && item.providerThreadId === providerThread.id,
+          ))
+      ) {
+        const turn = yield* latestAcceptedTurn();
+        if (turn !== undefined)
+          latestTurnByProviderThread.set(providerThread.id, { turn, runOrdinal: run.ordinal });
       }
       for (const { turn } of latestTurnByProviderThread.values()) {
         const owner = projection.providerThreads.find(
@@ -21887,14 +21968,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 candidate.activeAttemptId === turn.runAttemptId && candidate.status === "running",
             );
             if (run === undefined) return;
-            const pending = projection.runs
-              .filter(
-                (queued) => queued.status === "queued" && queued.steerWhenReadyRunId === run.id,
-              )
-              .toSorted(
-                (left, right) =>
-                  (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal),
-              );
+            const pending = waitingSteersInDeliveryOrder(projection.runs, run.id);
             if (pending.length === 0 && turn.runAttemptId !== null)
               checkedSteers.set(threadId, turn.runAttemptId);
             for (const queued of pending) {

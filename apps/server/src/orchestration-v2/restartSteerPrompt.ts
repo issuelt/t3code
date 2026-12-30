@@ -18,6 +18,7 @@ import { hasClaudeSkillMention } from "../provider/Drivers/ClaudeSkillDispatch.t
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { waitingSteersInDeliveryOrder } from "./QueuedRunOrder.ts";
 import { isProviderCommand } from "./runOutput.ts";
 import { withSenderNoteFor } from "@t3tools/provider-core/server/agentMessageLabel";
 
@@ -68,9 +69,7 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
     const { thread, runs } = yield* store.getThreadRecords(run.threadId, ["runs"], {
       runStatuses: ["queued"],
     });
-    const waiting = runs
-      .filter((queued) => queued.steerWhenReadyRunId === run.id)
-      .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal));
+    const waiting = waitingSteersInDeliveryOrder(runs, run.id);
     if (waiting.length === 0) return { steers, promptText, attachments };
     const messages = yield* store.getMessagesById(
       run.threadId,

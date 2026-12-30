@@ -5,6 +5,7 @@ import {
   EventId,
   PositiveInt,
   ProjectId,
+  ScheduledTaskId,
   ProviderThreadId,
   ProviderTurnId,
   ThreadId,
@@ -18,6 +19,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as HomeDeliveryReactor from "../home/HomeDeliveryReactor.ts";
@@ -238,6 +240,254 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   });
   return { cwd, events, started, steered, steeredSelections, interrupted, layer, startFirstTurn };
 });
+
+it.effect.each([
+  "fork",
+  "stop",
+  "late background",
+  "scheduled background",
+  "fork after stop",
+  "queue hold",
+  "send now after hold",
+  "earlier steer",
+] as const)("Home steers during checkpoint capture respect %s", (action) =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("home:checkpoint-steers");
+    const { startFirstTurn, events, started, steered, interrupted, layer } =
+      yield* nextTurnSelectionHarness(
+        "home-checkpoint-steers",
+        false,
+        true,
+        Effect.void,
+        true,
+        undefined,
+        undefined,
+        threadId,
+      );
+    yield* Effect.gen(function* () {
+      const engine = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* startFirstTurn;
+      const completeTurn = Effect.gen(function* () {
+        const current = started.at(-1)!;
+        const turn = (yield* engine.getThreadProjection(threadId)).providerTurns.find(
+          (candidate) => candidate.runAttemptId === current.attemptId,
+        )!;
+        const completed = yield* engine.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === current.runId &&
+              event.payload.status === "completed",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* Queue.offer(events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+        });
+        yield* Queue.offer(events, {
+          type: "turn.terminal",
+          driver,
+          providerThreadId: turn.providerThreadId,
+          providerTurnId: turn.id,
+          runOrdinal: current.runOrdinal,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* Fiber.join(completed);
+        return turn;
+      });
+      const watchTurnStart = engine.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      if (action === "scheduled background") {
+        const first = yield* completeTurn;
+        yield* worker.drain();
+        const running = yield* watchTurnStart;
+        yield* engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("schedule"),
+          threadId,
+          messageId: MessageId.make("message:schedule"),
+          text: "daily check",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          freshContext: true,
+          scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          dispatchMode: { type: "start_immediately" },
+        });
+        yield* worker.drain();
+        yield* Fiber.join(running);
+        assert.notEqual(first.providerThreadId, started[1]!.providerThread.id);
+      }
+      const send = (text: string) =>
+        engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`send:${text}`),
+          threadId,
+          messageId: MessageId.make(`message:${text}`),
+          text,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          ...(text === "later"
+            ? { dispatchMode: { type: "queue_after_active" as const } }
+            : {
+                dispatchMode: { type: "start_immediately" as const },
+                deliveryIntent: "steer" as const,
+              }),
+        });
+      if (action === "earlier steer") yield* send("earlier");
+      const turn = yield* completeTurn;
+
+      const reportBackgroundTask = Effect.gen(function* () {
+        const provider = (yield* engine.getThreadProjection(threadId)).providerThreads.find(
+          (candidate) => candidate.id === turn.providerThreadId,
+        )!;
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("native-background-work"),
+              type: "provider-thread.updated",
+              threadId,
+              driver,
+              providerInstanceId: instanceId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...provider,
+                pendingBackgroundTasks: [
+                  { taskId: "build", kind: "command", runId: started.at(-1)!.runId },
+                ],
+              },
+            },
+          ],
+        });
+      });
+      if (action === "stop") yield* reportBackgroundTask;
+
+      // Leave the capture in the outbox until both steers and a deliberate Queue have arrived.
+      for (const text of ["follow up", "one more thing", "later"]) {
+        yield* send(text);
+        if (
+          (action === "late background" || action === "scheduled background") &&
+          text === "follow up"
+        )
+          yield* reportBackgroundTask;
+      }
+      if (action === "earlier steer") {
+        yield* worker.drain();
+        yield* TestClock.adjust(0);
+        yield* worker.drain();
+        assert.deepEqual(
+          started.map((input) => input.message.text),
+          ["first", "earlier"],
+        );
+        return;
+      }
+      if (action === "queue hold" || action === "send now after hold") {
+        yield* engine.dispatch({
+          type: "queue.hold",
+          commandId: CommandId.make("hold"),
+          threadId,
+        });
+        const sendNow = action === "send now after hold";
+        if (sendNow) {
+          const { runs } = yield* engine.getThreadProjection(threadId);
+          yield* engine.dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("send-now"),
+            threadId,
+            queuedRunId: runs[3]!.id,
+            targetRunId: runs[1]!.id,
+          });
+        }
+        const running = yield* watchTurnStart;
+        yield* worker.drain();
+        yield* Fiber.join(running);
+        // Let the deferred steer handler react to the running turn before draining its effects.
+        yield* TestClock.adjust(0);
+        yield* worker.drain();
+        assert.deepEqual(
+          started.map((input) => input.message.text),
+          ["first", sendNow ? "follow up\n\nlater" : "follow up"],
+        );
+        assert.isEmpty(steered);
+        const { runs } = yield* engine.getThreadProjection(threadId);
+        assert.deepEqual(
+          runs
+            .filter((run) => run.status === "queued" && run.queueHeld)
+            .map((run) => run.userMessageId),
+          sendNow ? ["message:one more thing"] : ["message:one more thing", "message:later"],
+        );
+        return;
+      }
+      if (action !== "fork") {
+        yield* engine.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop"),
+          threadId,
+        });
+      }
+      if (action === "stop" || action === "late background" || action === "scheduled background") {
+        yield* worker.drain();
+        assert.deepEqual(interrupted, [turn.id]);
+        assert.lengthOf(started, action === "scheduled background" ? 2 : 1);
+        return;
+      }
+      const beforeCapture = yield* engine.getThreadProjection(threadId);
+      assert.deepEqual(
+        beforeCapture.runs.map((run) => run.status),
+        ["completed", action === "fork" ? "starting" : "interrupted", "queued", "queued"],
+      );
+      assert.equal(beforeCapture.runs[2]?.steerWhenReadyRunId, beforeCapture.runs[1]?.id);
+      const targetThreadId = ThreadId.make("fork-during-capture");
+      const fork = yield* engine
+        .dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("fork"),
+          sourceThreadId: threadId,
+          targetThreadId,
+          sourcePoint: { type: "latest_stable" },
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* worker.drain();
+      yield* Fiber.join(fork);
+      assert.deepEqual((yield* engine.getThreadProjection(targetThreadId)).thread.forkedFrom, {
+        type: "run",
+        threadId,
+        runId: started[0]!.runId,
+      });
+      if (action === "fork after stop") {
+        assert.lengthOf(started, 1);
+        assert.isEmpty(interrupted);
+        return;
+      }
+      assert.deepEqual(
+        started.map((input) => input.message.text),
+        ["first", "follow up\n\none more thing"],
+      );
+      assert.isEmpty(steered);
+      const { runs } = yield* engine.getThreadProjection(threadId);
+      assert.deepEqual(
+        runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
+        ["message:later"],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
 
 it.effect.each(["restart", "interruptsTools"] as const)(
   "Home leaves a report queued on a provider with unsafe steering (%s)",
