@@ -280,7 +280,8 @@ export function createBrowserPcmCapture(
             if (acceptingAudio && !options.signal.aborted) input.onError(messageFromError(error));
             throw error;
           });
-        void pending.catch(() => {});
+        if (input.onPcm) await pending;
+        else void pending.catch(() => {});
         return {
           get locale() {
             return destination?.locale ?? "auto";

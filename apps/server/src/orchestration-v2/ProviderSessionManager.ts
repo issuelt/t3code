@@ -785,17 +785,22 @@ export const layerWithOptions = (
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
       }) => `${input.providerSessionId}\u0000${input.threadId}`;
-      const isViewed = (entry: LiveSessionEntry, providerThreadId?: ProviderThreadId) => {
+      const isActive = (
+        entry: LiveSessionEntry,
+        providerThreadId: ProviderThreadId | undefined,
+        calling: boolean,
+      ) => {
+        const active = calling ? threadViewers.isCalling : threadViewers.isViewed;
         if (providerThreadId === undefined) {
           // The open-thread fallback counts a thread from attach, before its first turn loads it.
           const threadIds =
-            entry.viewedIdlePolicy === OPEN_THREAD_IDLE_POLICY
+            calling || entry.viewedIdlePolicy === OPEN_THREAD_IDLE_POLICY
               ? entry.attachedThreadIds
               : entry.loadedProviderThreadKeyByThread.keys();
-          return [...threadIds].some(threadViewers.isViewed);
+          return [...threadIds].some(active);
         }
         const pending = entry.idleThreadUnloads.get(providerThreadId);
-        if (pending === undefined || !threadViewers.isViewed(pending.threadId)) return false;
+        if (pending === undefined || !active(pending.threadId)) return false;
         // A fresh start can leave several native threads attached to the same app thread.
         const loaded = entry.loadedProviderThreadKeyByThread.get(pending.threadId);
         return loaded !== undefined && isLoadKeyFor(loaded, pending.providerThread);
@@ -822,9 +827,14 @@ export const layerWithOptions = (
             const entry = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
             if (entry?.runtime !== runtime) return false;
             const policy = entry.viewedIdlePolicy;
-            if (startedAt === undefined || !policy || !isViewed(entry, providerThreadId)) break;
             // A requested update closes this process anyway, so a viewer no longer keeps it warm.
             if (requestIdleRelease && (yield* Deferred.isDone(requestIdleRelease))) break;
+            if (isActive(entry, providerThreadId, true)) {
+              yield* Effect.sleep(Duration.millis(timeout));
+              continue;
+            }
+            if (startedAt === undefined || !policy || !isActive(entry, providerThreadId, false))
+              break;
             const remaining = startedAt + policy.timeoutMs - (yield* Clock.currentTimeMillis);
             if (remaining <= 0) break;
             const invalidated = yield* policy.invalidated.pipe(

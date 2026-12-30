@@ -2,7 +2,7 @@ import {
   callReplies,
   callTurns,
   isPlaybackEcho,
-  prewarmEnvironmentSpeech,
+  prepareCallTranscription,
 } from "@t3tools/client-runtime/voice-input";
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
@@ -13,12 +13,25 @@ import {
   createAppleSpeechVoiceInputPlatform,
   createBrowserVoiceInputPlatform,
 } from "./browserVoiceInput";
-import { openCallAudio, primeAudio, readAloudController, warmReadAloud } from "./readAloud";
+import {
+  CALL_WAIT_MESSAGE,
+  missingCallVoice,
+  openCallAudio,
+  primeAudio,
+  readAloudController,
+} from "./readAloud";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import type { useVoiceTranscriptionDestination } from "./useEnvironmentSpeechInput";
 import { bindAudioGrant } from "./voiceConsent";
 
 type Destination = ReturnType<typeof useVoiceTranscriptionDestination>;
+export type CallDownload = {
+  kind: "transcription" | "voice";
+  prepared: NonNullable<Destination["prepared"]>;
+  modelId: string;
+  name: string;
+  size: number;
+};
 export type CallPhase =
   | "starting"
   | "listening"
@@ -31,7 +44,8 @@ export function createVoiceCall(
   destination: Destination & { grantId: string },
   send: (id: MessageId, text: string, signal: AbortSignal) => Promise<void>,
   phase: (value: CallPhase) => void,
-  failed: (reason: string) => void,
+  failed: (reason: string, download?: CallDownload) => void,
+  prepareThread?: (signal: AbortSignal) => Promise<void>,
 ) {
   const abort = new AbortController();
   const { signal } = abort;
@@ -44,17 +58,44 @@ export function createVoiceCall(
   let generation = 0;
   let lastSpoken = "";
   let echo = "";
+  let download: CallDownload | undefined;
+  let first = true;
+  let waiting = false;
+  let reminder: number | undefined;
+  let preparing: Promise<void> | undefined;
   const fail = (error: unknown) => {
     if (signal.aborted) return;
     stop();
-    failed(error instanceof Error ? error.message : String(error));
+    failed(error instanceof Error ? error.message : String(error), download);
   };
   const silence = () => {
     generation++;
+    window.clearTimeout(reminder);
+    waiting = false;
     readAloudController.stopMessage(playbackId);
+  };
+  // A wait message is interruptible feedback. It never occupies the answer queue.
+  const acknowledge = (text: string, current: number) => {
+    if (current !== generation || signal.aborted || !hasAudioConsent()) return;
+    waiting = true;
+    lastSpoken = text;
+    phase("speaking");
+    void readAloudController
+      .start(playbackId, text, voice)
+      .catch(() => {})
+      .then(() => {
+        if (current !== generation || !waiting) return;
+        waiting = false;
+        phase("thinking");
+      });
   };
   const say = (text: string, started?: () => void) => {
     const current = generation;
+    window.clearTimeout(reminder);
+    if (waiting) {
+      waiting = false;
+      readAloudController.stopMessage(playbackId);
+    }
 
     playback = playback
       .then(async () => {
@@ -93,23 +134,50 @@ export function createVoiceCall(
     }
   };
   const utterance = async (transcript: Promise<string>, playbackText: string, current: number) => {
+    let acknowledged = false;
+    if (first && current === generation && voice.provider === "local") {
+      reminder = window.setTimeout(() => {
+        acknowledged = true;
+        acknowledge(CALL_WAIT_MESSAGE, current);
+      }, 750);
+    }
     try {
       const text = await transcript;
+      if (current === generation) window.clearTimeout(reminder);
       if (signal.aborted || !hasAudioConsent()) return;
       if (isPlaybackEcho(text, playbackText)) {
-        if (current === generation) phase("listening");
+        if (current === generation) {
+          if (waiting) {
+            waiting = false;
+            readAloudController.stopMessage(playbackId);
+          }
+          phase("listening");
+        }
         return;
       }
       const id = newMessageId();
       replies.sent(id);
-      if (current === generation) phase("thinking");
-      await send(id, text, signal);
-      if (
-        current === generation &&
+      if (current === generation && !waiting) phase("thinking");
+      const initial = first;
+      first = false;
+      const job =
         /^(?:please )?(?:start|run|launch|create) (?:a |the )?background (?:job|task)\b/iu.test(
           text,
-        )
-      ) {
+        );
+      if (!job && !acknowledged && current === generation) {
+        reminder = window.setTimeout(
+          () =>
+            acknowledge(
+              initial || voice.provider === "local" ? CALL_WAIT_MESSAGE : "I'm still waiting.",
+              current,
+            ),
+          initial ? 400 : 4_000,
+        );
+      }
+      await preparing;
+      if (signal.aborted || !hasAudioConsent()) return;
+      await send(id, text, signal);
+      if (job && current === generation) {
         say("Request sent.");
       }
     } finally {
@@ -170,6 +238,30 @@ export function createVoiceCall(
         cloudModel,
         cloudProvider,
         getStreamingEnabled: () => false,
+        getStatusListener: () => (status) => {
+          if (!status.supported || signal.aborted) return;
+          if (status.state === "missing-model") {
+            download = {
+              kind: "transcription",
+              prepared,
+              modelId: status.modelId,
+              name: status.model,
+              size: status.size,
+            };
+            return;
+          }
+          if (!status.supportsConcurrentPreparation || status.modelUnloadTimeout === "immediately")
+            return;
+          const warm = () => {
+            if (!signal.aborted && hasAudioConsent())
+              void runEnvironmentSpeech(prepareCallTranscription(prepared, hasAudioConsent), {
+                signal,
+              }).catch(() => {});
+          };
+          warm();
+          const timer = window.setInterval(warm, 60_000);
+          signal.addEventListener("abort", () => window.clearInterval(timer), { once: true });
+        },
         onText: () => {},
       })
     : createAppleSpeechVoiceInputPlatform(input);
@@ -182,16 +274,23 @@ export function createVoiceCall(
   let ready: ReturnType<typeof platform.transcriber.prepare>;
   function start() {
     if (signal.aborted || !hasAudioConsent()) return;
-    if (prepared && !cloudProvider)
-      prewarmEnvironmentSpeech(prepared, runEnvironmentSpeech, hasAudioConsent);
     readAloudController.stop();
     if (voice.provider !== "system") primeAudio();
-    warmReadAloud(voice);
-    openCallAudio(playbackId, voice, signal);
     ready = platform.transcriber.prepare({ signal });
-    void Promise.all([ready, platform.recorder.prepareToRecordAsync(signal)])
-      .then(() => {
-        if (signal.aborted) return;
+    void Promise.all([ready, missingCallVoice(voice, signal)])
+      .then(async ([, missing]) => {
+        if (signal.aborted || !hasAudioConsent()) return;
+        if (missing) {
+          download = missing;
+          fail(missing.name);
+          return;
+        }
+        await platform.recorder.prepareToRecordAsync(signal);
+        if (signal.aborted || !hasAudioConsent()) return;
+        // Capture needs a context. Playback can fall back to the primed audio element.
+        openCallAudio(playbackId, voice, signal);
+        preparing = prepareThread?.(signal);
+        void preparing?.catch(fail);
         platform.recorder.record();
         phase("listening");
       })

@@ -24,6 +24,7 @@ import {
   createAtomCommandScheduler,
   createEnvironmentCommand,
   createEnvironmentRpcCommand,
+  createEnvironmentRpcSubscriptionAtomFamily,
   environmentConnectionAtom,
   provideAtomRuntime,
 } from "./runtime.ts";
@@ -63,6 +64,7 @@ import {
   setThreadAutoSettle,
   settleThread,
   snoozeThread,
+  prepareVoiceCall,
   startThreadTurn,
   stopThreadSession,
   unarchiveThread,
@@ -297,6 +299,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),
     setToolOverrides: threadCommand("set-tool-overrides", setThreadToolOverrides),
     confirmSideChatTurn: threadCommand("confirm-side-chat-turn", confirmSideChatTurn),
+    prepareVoiceCall: threadCommand("prepare-voice-call", prepareVoiceCall),
     startTurn: threadCommand("start-turn", startThreadTurn),
     interruptTurn: threadCommand("interrupt-turn", interruptTurn),
     respondToApproval: threadCommand("respond-to-approval", respondToThreadApproval),
@@ -459,6 +462,11 @@ export function createThreadEnvironmentAtoms<R, E>(
   };
   return {
     ...commands,
+    voiceCall: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:thread:voice-call",
+      tag: WS_METHODS.subscribeVoiceCall,
+      idleTtlMs: 0,
+    }),
     regenerateTitle,
     rowActionsAtom,
     mcpSignedInAtom,

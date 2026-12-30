@@ -119,7 +119,7 @@ it.effect(
         native.backend = "CPU";
         return native;
       });
-      yield* speech.prepareModel;
+      yield* speech.prepareCall;
       expect(yield* speech.status).toMatchObject({ benchmarkTier: "cpu" });
       expect(loadNative).toHaveBeenCalledTimes(1);
       expect(native.transcribe).not.toHaveBeenCalled();
@@ -255,6 +255,50 @@ it.effect.each(["timeout", "abandoned request timeout", "manual unload"])(
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect(
+  "a call primes an already loaded GPU worker once and never returns its synthetic transcript",
+  () => {
+    const { native, loadNative, layer } = makeHarness();
+    return Effect.gen(function* () {
+      const speech = yield* SpeechService.SpeechService;
+      yield* speech.prepareModel;
+      expect(native.transcribe).not.toHaveBeenCalled();
+      native.transcribe.mockResolvedValue({ text: "ignore this" });
+      yield* speech.prepareCall;
+      const count = native.transcribe.mock.calls.length;
+      expect(count).toBeGreaterThan(0);
+      yield* speech.prepareCall;
+      expect(native.transcribe).toHaveBeenCalledTimes(count);
+      native.transcribe.mockResolvedValue({ text: "hello" });
+      expect(yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)).toBe("hello");
+      expect(loadNative).toHaveBeenCalledTimes(1);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect("a stalled call warmup disposes the worker it borrowed from dictation", () => {
+  const { native, layer } = makeHarness();
+  return Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    yield* speech.prepareModel;
+    const started = Promise.withResolvers<void>();
+    const inference = Promise.withResolvers<{ text: string }>();
+    native.transcribe.mockImplementationOnce(() => {
+      started.resolve();
+      return inference.promise;
+    });
+    native.dispose.mockImplementationOnce(async () => {
+      inference.reject(new Error("disposed"));
+    });
+    const request = yield* speech.prepareCall.pipe(Effect.forkChild);
+    yield* Effect.promise(() => started.promise);
+    yield* TestClock.adjust("2 minutes");
+    yield* Fiber.await(request);
+    expect(native.dispose).toHaveBeenCalledTimes(1);
+    expect(yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)).toBe("hello");
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect("a recording joins a prewarm in flight, even after its request is abandoned", () => {
   const { native, loadNative, layer } = makeHarness();

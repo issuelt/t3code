@@ -194,6 +194,7 @@ export class SpeechService extends Context.Service<
     /** Uses catalog model files already on this machine, from a file or folder path. */
     readonly linkModels: (source: string) => Effect.Effect<SpeechModels, SpeechError>;
     readonly prepareModel: Effect.Effect<void, SpeechError>;
+    readonly prepareCall: Effect.Effect<void, SpeechError>;
     readonly unloadModel: () => Effect.Effect<void, SpeechError>;
     readonly transcribe: (
       audioBytes: Uint8Array,
@@ -250,6 +251,7 @@ const make = Effect.gen(function* () {
   let loadedAcceleration: string | undefined;
   let autoCpuModel: string | undefined;
   let loading: Promise<LoadedModel> | undefined;
+  const preparedForCalls = new WeakSet<LoadedModel>();
   const discoverGpuDevices = yield* Effect.tryPromise({
     try: () => nativeRuntime.listNativeSpeechGpuDevices(),
     catch: (cause) => new SpeechOperationError({ operation: "discover GPU devices", cause }),
@@ -433,6 +435,7 @@ const make = Effect.gen(function* () {
     requestedAcceleration = "auto",
     vadPath?: string,
     prewarmTimeout?: SpeechModelUnloadTimeout,
+    call = false,
   ) => {
     const acceleration =
       requestedAcceleration === "auto" && autoCpuModel === definition.id
@@ -450,37 +453,68 @@ const make = Effect.gen(function* () {
     // A prewarm may be loading another model or acceleration; wait for it, then check again.
     for (let pending = loading; pending; pending = loading) await pending.catch(() => undefined);
     signal.throwIfAborted();
-    if (model && loadedModelId === definition.id && loadedAcceleration === acceleration) {
+    const cached =
+      loadedModelId === definition.id && loadedAcceleration === acceleration ? model : undefined;
+    if (cached && (!call || preparedForCalls.has(cached))) {
       scheduleAfterLoad();
-      return model;
+      return cached;
     }
     // A prewarm holds no busy slot, so it must not replace the worker a recording is using.
     if (prewarmTimeout !== undefined && (closing || activeOperation))
       throw new SpeechBusyError({ operation: "model preparation" });
     // No await before `loading = pending`: a caller that arrives during disposal joins this load.
-    const pending = disposeModel()
-      .then(() => {
-        signal.throwIfAborted();
-        return nativeRuntime.loadNativeSpeechModel(
-          modelPath,
-          signal,
-          undefined,
-          acceleration,
-          vadPath,
-        );
-      })
-      .then(async (loaded) => {
-        if (closing || signal.aborted) {
-          await loaded.dispose();
+    // A hover can already have loaded the dictation model without running inference.
+    if (cached) {
+      clearUnloadTimer();
+      forgetModel(cached);
+    }
+    const pending = (
+      cached
+        ? Promise.resolve(cached)
+        : disposeModel().then(() => {
+            signal.throwIfAborted();
+            return nativeRuntime.loadNativeSpeechModel(
+              modelPath,
+              signal,
+              undefined,
+              acceleration,
+              vadPath,
+            );
+          })
+    ).then(async (loaded) => {
+      // Vulkan compiles different kernels for short and longer input. Prime both
+      // with a tone, inside the shared load so recordings wait for the same worker.
+      if (call && !signal.aborted && loaded.backend.toLowerCase().startsWith("vulkan")) {
+        // A worker borrowed from dictation still listens to its original load signal.
+        const abortCached = () => {
+          if (cached) void cached.dispose().catch(() => {});
+        };
+        signal.addEventListener("abort", abortCached, { once: true });
+        try {
+          const samples = new Float32Array(38_400);
+          for (let i = 0; i < samples.length; i++) samples[i] = Math.sin(i * 0.09) * 0.05;
+          await loaded.transcribe(samples.subarray(0, 32_000), { timestamps: "none" }, false);
           signal.throwIfAborted();
-          throw new SpeechBusyError({ operation: "model preparation" });
+          await loaded.transcribe(samples, { timestamps: "none" }, false);
+        } catch (error) {
+          if (!signal.aborted) await loaded.dispose();
+          throw error;
+        } finally {
+          signal.removeEventListener("abort", abortCached);
         }
-        model = loaded;
-        loadedModelId = definition.id;
-        loadedAcceleration = acceleration;
-        scheduleAfterLoad();
-        return loaded;
-      });
+      }
+      if (closing || signal.aborted) {
+        await loaded.dispose();
+        signal.throwIfAborted();
+        throw new SpeechBusyError({ operation: "model preparation" });
+      }
+      if (call) preparedForCalls.add(loaded);
+      model = loaded;
+      loadedModelId = definition.id;
+      loadedAcceleration = acceleration;
+      scheduleAfterLoad();
+      return loaded;
+    });
     const release = () => {
       if (loading === pending) loading = undefined;
     };
@@ -673,7 +707,7 @@ const make = Effect.gen(function* () {
 
   // Prewarm: loads the selected model and Silero when installed. It holds no busy slot, so a
   // recording that starts meanwhile joins the same load instead of failing or loading twice.
-  const prepareModel = Effect.gen(function* () {
+  const prepareModel = Effect.fn("SpeechService.prepareModel")(function* (call: boolean) {
     // Selection invalidates the old load before it saves the new model id.
     if (activeOperation) return yield* new SpeechBusyError({ operation: "model preparation" });
     const { signal } = lifetime;
@@ -695,6 +729,7 @@ const make = Effect.gen(function* () {
         settings.speechAcceleration,
         vadPath,
         settings.speechModelUnloadTimeout,
+        call,
       ),
     ).pipe(
       Effect.timeoutOrElse({
@@ -720,7 +755,7 @@ const make = Effect.gen(function* () {
         () => Effect.void,
       ),
     );
-  }).pipe(Effect.withSpan("SpeechService.prepareModel"));
+  });
 
   const silenceModelPath = Effect.fn("SpeechService.silenceModelPath")(function* (
     loaded: LoadedModel,
@@ -1095,7 +1130,8 @@ const make = Effect.gen(function* () {
   return SpeechService.of({
     status: freshStatus("status"),
     models: readModels,
-    prepareModel,
+    prepareModel: prepareModel(false),
+    prepareCall: prepareModel(true),
     unloadModel: Effect.fn("SpeechService.unloadModel")(() =>
       exclusive(
         "model unload",

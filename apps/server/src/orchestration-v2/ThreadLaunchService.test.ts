@@ -1,6 +1,13 @@
 import { assert, it } from "@effect/vitest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as ThreadViewers from "./ThreadViewers.ts";
+import {
+  CommandId,
+  MessageId,
+  ProjectId,
+  ProviderSessionId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -53,6 +60,7 @@ const codexAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
 
 interface LaunchFixtureOptions {
   readonly workspaceRoot: string;
+  readonly adapter?: ProviderAdapter.ProviderAdapter["Service"];
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
@@ -82,7 +90,7 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     prefix: "t3-launch-test-",
     name: "thread-launch",
     baseDir: options.workspaceRoot,
-    adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([codexAdapter]),
+    adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([options.adapter ?? codexAdapter]),
     ...(options.serverSettings === undefined ? {} : { settings: options.serverSettings }),
   });
   const overrides = Layer.mergeAll(
@@ -377,6 +385,51 @@ it.live("opens an empty chat with a spoken turn and keeps the work model in the 
       assert.deepStrictEqual(projection.runs[0]?.modelSelection, front);
       assert.deepStrictEqual(projection.thread.modelSelection, modelSelection);
     }).pipe(Effect.provide(fixture.layer));
+  }),
+);
+
+it.live("the first voice turn reuses the dedicated session prepared for its call model", () =>
+  withGitRepo("launch-dedicated-voice-", ({ repo }) => {
+    const fixture = makeLaunchFixture({
+      workspaceRoot: repo,
+      adapter: {
+        ...codexAdapter,
+        getCapabilities: () =>
+          Effect.succeed({
+            ...CodexProviderCapabilities,
+            sessions: {
+              ...CodexProviderCapabilities.sessions,
+              supportsMultipleProviderThreadsPerSession: false,
+            },
+          }),
+      },
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const viewers = yield* ThreadViewers.ThreadViewers;
+      const threadId = ThreadId.make("thread:voice");
+      const front = { ...modelSelection, model: "conversation" };
+      const providerSessionId = ProviderSessionId.make("session:voice");
+      yield* viewers.call(threadId, {
+        modelSelection: front,
+        runtimeMode: "full-access",
+        providerSessionId,
+      });
+      assert.isUndefined(viewers.callSession(threadId, modelSelection, "full-access"));
+      const input = launchInput({ command: "command:voice:dedicated", message: "Hello" });
+      yield* launches.launch({
+        ...input,
+        threadId,
+        modelSelection: front,
+        initialMessage: {
+          ...input.initialMessage!,
+          context: { version: 1, records: [], voiceCall: { workModel: modelSelection } },
+        },
+      });
+      const projection = yield* threads.getThreadProjection(threadId);
+      assert.equal(projection.providerThreads[0]?.providerSessionId, providerSessionId);
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(fixture.layer, ThreadViewers.layer)));
   }),
 );
 

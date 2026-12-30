@@ -279,6 +279,7 @@ import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
+import * as ThreadViewers from "./ThreadViewers.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
@@ -2192,6 +2193,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerAdapters = yield* ProviderAdapterRegistryV2;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
+  const threadViewers = yield* ThreadViewers.ThreadViewers;
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -10969,6 +10971,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       sessionsToDetach.push(detaching);
     }
 
+    // A dedicated process is for a new native conversation only. An existing
+    // conversation must use its own session, including on a handoff back to it.
+    const preparedSession =
+      !freshContext && command.context?.voiceCall
+        ? threadViewers.callSession(command.threadId, modelSelection, projection.thread.runtimeMode)
+        : undefined;
     if (
       pendingForkTransfer === undefined &&
       pendingMergeBackTransfer === undefined &&
@@ -10987,6 +10995,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       const providerSessionId =
         reusableProviderThread?.providerSessionId ??
+        (reusableProviderThread === undefined ? preparedSession : undefined) ??
         (yield* mapDispatchError(command)(
           providerSessionIdFor({
             adapter,
@@ -11441,6 +11450,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : activeProviderThread;
     const providerSessionId =
       (canResumeAcrossInstances ? undefined : targetProviderThread?.providerSessionId) ??
+      (targetProviderThread === undefined ? preparedSession : undefined) ??
       (yield* mapDispatchError(command)(
         providerSessionIdFor({
           adapter,
@@ -22747,5 +22757,7 @@ export const layer: Layer.Layer<
   | ThreadForkServiceV2
 > = Layer.effect(OrchestratorV2, makeOrchestrator()).pipe(
   // Layers memoize by reference, so this is the tracker ThreadLaunchService holds workspaces in.
-  Layer.provide(Layer.merge(ThreadCommandExecutor.layer, WorktreeSetupTracker.layer)),
+  Layer.provide(
+    Layer.mergeAll(ThreadCommandExecutor.layer, WorktreeSetupTracker.layer, ThreadViewers.layer),
+  ),
 );
