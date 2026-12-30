@@ -7171,12 +7171,25 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const commands = Array.from(tracked?.values() ?? []).filter(
                 (command) => stopped === undefined || stopped.has(command.id),
               );
-              if (commands.length > 0) {
-                const ids = new Set(commands.map((command) => command.id));
+              const cancelled =
+                stopped === undefined
+                  ? yield* Ref.modify(unknownOutcomeCommandItemsByTurn, (current) => {
+                      const items = current.get(context.nativeTurnId);
+                      if (items === undefined) return [items, current] as const;
+                      const updated = new Map(current);
+                      updated.delete(context.nativeTurnId);
+                      return [items, updated] as const;
+                    })
+                  : undefined;
+              const ids = new Set(commands.map((command) => command.id));
+              if (ids.size > 0 || cancelled !== undefined) {
                 context.closedCommandItemIds = new Set([
                   ...(context.closedCommandItemIds ?? []),
                   ...ids,
+                  ...(cancelled ?? []),
                 ]);
+              }
+              if (commands.length > 0) {
                 if (context.subagent === null) yield* reportUnloadedCommands(context, commands);
                 yield* terminalizeRunningCommandItems(
                   context,
@@ -7187,6 +7200,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 );
                 for (const id of ids) yield* clearRunningCommandItem(context.nativeTurnId, id);
               }
+              if (stopped === undefined) yield* clearImageWork(context);
               yield* releaseSettledTurnIfIdle(context.nativeTurnId);
             }
           },
