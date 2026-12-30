@@ -194,6 +194,7 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
           ).pipe(
             Stream.map((config) => ({ version: 1 as const, type: "snapshot" as const, config })),
           ),
+        socketOpened: Effect.void,
         ready: options?.ready?.(attempt) ?? Effect.void,
         probe: options?.probe?.(attempt) ?? Effect.void,
         inboundFrames: options?.inboundFrames ?? Effect.succeed(0),

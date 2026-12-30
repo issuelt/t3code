@@ -56,7 +56,7 @@ Keybindings are stored on the environment's machine at `~/.t3/userdata/keybindin
 ]
 ```
 
-New default bindings are added on startup without overwriting customized commands. Invalid rules are ignored; an unparseable file falls back to defaults.
+New default bindings are added on startup without overwriting customized commands. Invalid rules are ignored and listed at the top of **Settings → Keybindings**, where you can see what is wrong and remove them. An unparseable file falls back to defaults.
 
 ### Rule shape and key syntax
 
@@ -84,7 +84,7 @@ The last matching rule in `keybindings.json` wins, even across different command
 
 ## Commands with special behavior
 
-- `thread.stop` (`Escape`): Interrupts the running turn when no dialog, menu, Find bar, or text input (except an empty composer) has focus.
+- `thread.stop` (`Escape`): Interrupts the running turn when no dialog, menu, Find bar, or text input (except an empty composer) has focus. While the usage limits panel is open, Escape closes it first, even with text in the composer.
 - `thread.popout` (desktop only) opens the thread in its own window or returns it to the main window. Enable **Settings → Labs → Thread pop-out windows** and assign a shortcut to use it.
 - `thread.regenerateTitle`: Regenerates the focused thread's title (unbound by default).
 - `thread.previousTurn` / `thread.nextTurn` (unbound by default): Jumps to the previous or next prompt in the open thread, like the minimap arrows.

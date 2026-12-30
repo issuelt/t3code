@@ -1,3 +1,4 @@
+import * as LaunchNotices from "../mcp/LaunchNotices.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -260,7 +261,12 @@ const boxTools = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
     Layer.provide(NodeCrypto.layer),
     Layer.provide(boxThreads(seen, linkSession)),
     Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
-    Layer.provide(boxLaunches(seen)),
+    Layer.provide(
+      Layer.merge(
+        boxLaunches(seen),
+        Layer.mock(LaunchNotices.LaunchNotices)({ watch: () => Effect.void }),
+      ),
+    ),
     Layer.provide(
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/projects" }),
     ),
@@ -384,7 +390,14 @@ const laptopTools = (
       ),
     ),
     Layer.provide(NodeServices.layer),
+    Layer.provide(Layer.mock(LaunchNotices.LaunchNotices)({ watch: () => Effect.void })),
     Layer.provide(PeerForwarding.layer),
+    Layer.provide(
+      Layer.succeed(ServerEnvironment.ServerEnvironment, {
+        getEnvironmentId: Effect.succeed(laptop.environmentId),
+        getDescriptor: Effect.succeed(laptop),
+      }),
+    ),
     Layer.provide(Layer.succeedContext(linking)),
     Layer.provide(NodeCrypto.layer),
     Layer.provideMerge(

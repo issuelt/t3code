@@ -1,3 +1,4 @@
+import { getThemeColorsForAppearance, T3_CHAT_THEME } from "@t3tools/shared/themePalettes";
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_WIDGET_CONFIGURATION } from "@t3tools/client-runtime/usage-widget-preferences";
@@ -9,6 +10,8 @@ import {
   encodePreferences,
   resolveAppearance,
 } from "./preferences.logic.ts";
+
+const T3_CHAT_DARK = getThemeColorsForAppearance(T3_CHAT_THEME, "dark")!;
 
 describe("decodePreferences", () => {
   it("defaults a missing or unreadable file", () => {
@@ -50,19 +53,24 @@ describe("decodePreferences", () => {
       language: "de",
       theme: "light",
       lightThemeId: "grove",
-      darkThemeId: "material-you",
+      darkThemeId: "custom:mine",
+      customThemes: [
+        { id: "mine", label: "Mine", appearance: "dark", colors: T3_CHAT_DARK, managed: true },
+      ],
       toolCallVisibility: "hideSuccessful",
       fontId: "dm-sans",
       monoFontId: "meslo",
       baseFontSize: 18,
       codeFontSize: 14,
       codeWordBreak: true,
+      diffIgnoreWhitespace: true,
+      diffFilesCollapsed: true,
+      diffColorScheme: "blue-orange",
       terminalFontSize: 12.5,
       followUpBehavior: "queue",
       reviewDefaultSection: "latest-turn",
       composerEnterBehavior: "newline",
       projectGroupingMode: "repository_path",
-      sidebarThreadGroupTint: true,
       threadListFilters: { environmentId: null, projectKey: "repo:github.com/t3/code" },
       threadSearchHistory: ["flaky deploy", "sidebar"],
       pullRequestListFilters: {
@@ -106,7 +114,9 @@ describe("decodePreferences", () => {
       ],
       workingShelfEnabled: false,
       boringSidebarEnabled: true,
+      foldBackgroundUpdates: true,
       labsWarningAccepted: true,
+      hiddenSettingsUnlocked: true,
       useLastProjectForNewThreads: false,
       lastThreadProject: { environmentId: "env-1", projectId: "proj-1" },
       lastModelSelection: {

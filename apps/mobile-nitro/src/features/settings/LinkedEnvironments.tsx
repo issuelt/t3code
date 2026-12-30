@@ -8,40 +8,29 @@ import {
   linkListState,
   runLinkBatch,
 } from "@t3tools/client-runtime/link-batch";
-import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
-import { peerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthAccessReadScope,
-  AuthAccessWriteScope,
-  type AuthMcpClientAccess,
-} from "@t3tools/contracts/auth";
+import { AuthAccessWriteScope, type AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Result from "effect/Result";
 import { msg, part, plural } from "gt-i18n";
 import { useEffect, useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
-import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { useAppForeground } from "../../lib/screenState.ts";
-import { useSecondClock } from "../../lib/useSecondClock.ts";
 import type { SettingsRoutes } from "../../routes.ts";
-import { environmentPresentations } from "../../state/environments.ts";
 import {
   mintPairingCodeOn,
   peerLinkEnvironment,
   useLinkableMachines,
 } from "../../state/peerLinks.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { useEnvironmentScope, useEnvironmentsWithScope } from "../../state/server.ts";
-import { environmentServerConfigsAtom } from "../../state/threadList.ts";
+import { useEnvironmentsWithScope } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
-import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
+import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { LINK_ACCESS_CHOICES } from "../thread/LinkRequestCard.tsx";
@@ -49,7 +38,6 @@ import { ChoiceRow, Note, SettingsPage } from "./controls.tsx";
 
 const NO_MACHINES: ReadonlySet<EnvironmentId> = new Set();
 const NO_OUTCOMES: ReadonlyMap<EnvironmentId, LinkBatchOutcome> = new Map();
-const toMinute = (nowMs: number) => Math.floor(nowMs / 60_000);
 type LinkList = Atom.Type<ReturnType<typeof peerLinkEnvironment.list>>;
 const NO_LINKS: Atom.Atom<LinkList> = Atom.make(AsyncResult.initial(false) as LinkList);
 
@@ -79,96 +67,6 @@ function useLinkList(environmentId: EnvironmentId, enabled: boolean) {
   };
 }
 
-/**
- * apps/mobile's LinkedEnvironmentsSection and LinkSeveralEnvironmentsAction: the machines
- * `environmentId` is linked to, and a way to link several more at once.
- */
-export function LinkedEnvironmentsSection(props: {
-  readonly environmentId: EnvironmentId;
-  readonly environmentLabel: string;
-}) {
-  const m = useMessages();
-  const theme = useTheme();
-  const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
-  const offers = useAtomValue(environmentServerConfigsAtom, (configs) =>
-    offersLinkedEnvironments(configs.get(props.environmentId)),
-  );
-  const canRead = useEnvironmentScope(props.environmentId, AuthAccessReadScope);
-  const canLink = useAtomValue(peerLinkEnvironment.link.permissionAtom(props.environmentId));
-  const otherMachines = useAtomValue(
-    environmentPresentations.presentationsAtom,
-    (presentations) => presentations.size - 1,
-  );
-  const links = useLinkList(props.environmentId, offers && canRead);
-  const listed = links.data?.links ?? [];
-  const minute = useSecondClock(listed.length > 0, toMinute);
-  const offersBatch = offers && canLink && otherMachines >= 2;
-  if (listed.length === 0 && !offersBatch) return null;
-  const now = DateTime.makeUnsafe(Math.max(minute, 1) * 60_000);
-  return (
-    <GroupedSection
-      title={m(msg`Linked from ${{ environment: props.environmentLabel }}`)}
-      {...(links.error === null ? {} : { problem: links.error })}
-    >
-      {listed.map((link) => {
-        const health = peerLinkHealth(link, now);
-        const status =
-          health.kind === "expired"
-            ? m(msg("Expired. Link it again with a new pairing code."))
-            : health.kind === "unreachable"
-              ? (health.detail ?? m(msg("Not answering right now.")))
-              : health.kind === "failing"
-                ? health.detail
-                : health.expiresInDays !== null
-                  ? m(
-                      msg`${plural(
-                        { count: health.expiresInDays },
-                        {
-                          one: part`Expires in ${{ count: health.expiresInDays }} day`,
-                          other: part`Expires in ${{ count: health.expiresInDays }} days`,
-                        },
-                      )}`,
-                    )
-                  : m(msg("Reachable"));
-        const healthy = health.kind === "reachable" && health.expiresInDays === null;
-        return (
-          <View
-            key={link.environmentId}
-            layout={{
-              gap: 2,
-              paddingLeft: 18,
-              paddingRight: 18,
-              paddingTop: 12,
-              paddingBottom: 12,
-            }}
-          >
-            <Text fontSize={17} color={theme.foreground} numberOfLines={1}>
-              {link.label}
-            </Text>
-            <Text fontSize={14} color={healthy ? theme.muted : theme.danger} numberOfLines={2}>
-              {status}
-            </Text>
-          </View>
-        );
-      })}
-      {offersBatch ? (
-        <GroupedRow
-          icon="link"
-          title={m(msg("Link several environments"))}
-          chevron
-          onPress={() =>
-            navigation.push("LinkEnvironments", { environmentId: props.environmentId })
-          }
-        />
-      ) : null}
-    </GroupedSection>
-  );
-}
-
-/**
- * apps/mobile's LinkSeveralSheet. Each pairing code is minted on its machine and passed straight
- * to the linking environment; none is ever held in state, shown, or logged.
- */
 export function LinkEnvironmentsScreen() {
   const m = useMessages();
   const theme = useTheme();
@@ -177,10 +75,7 @@ export function LinkEnvironmentsScreen() {
   const machines = useLinkableMachines(environmentId, true);
   const links = useLinkList(environmentId, true);
   const linksState = linkListState(links);
-  const writable = useEnvironmentsWithScope(
-    machines.map((machine) => machine.environmentId),
-    AuthAccessWriteScope,
-  );
+  const writable = useEnvironmentsWithScope(machines, AuthAccessWriteScope);
   const [selected, setSelected] = useState(NO_MACHINES);
   const [access, setAccess] = useState<AuthMcpClientAccess>("approval-required");
   const [outcomes, setOutcomes] = useState(NO_OUTCOMES);

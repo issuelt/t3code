@@ -455,7 +455,8 @@ export const layer: Layer.Layer<
                 ? {}
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
-              ...(requeueIfUnread(storedMessage) || isCompletionNotice(storedMessage)
+              ...((session.reportsSteerAcceptance && requeueIfUnread(storedMessage)) ||
+              isCompletionNotice(storedMessage)
                 ? { requeuedIfUnread: true }
                 : {}),
               message: {

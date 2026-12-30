@@ -10,6 +10,8 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 
+import { openQuestionsOpening } from "../peer/remoteQuestion.ts";
+
 export function delegatedCompletionText(taskIds: ReadonlyArray<string>): string {
   return taskIds.length === 1
     ? `Delegated task finished. Read the result with task_status ${JSON.stringify({ taskId: taskIds[0] })}`
@@ -73,7 +75,12 @@ export function withMessageReferences<Message extends PromptMessage>(
   }
   if (session.prefersMessageReferences !== true) return message;
   if ("delegatedCompletion" in message && message.delegatedCompletion !== undefined) {
-    return { ...message, text: delegatedCompletionText(message.delegatedCompletion.taskIds) };
+    return {
+      ...message,
+      text:
+        openQuestionsOpening(message.text) +
+        delegatedCompletionText(message.delegatedCompletion.taskIds),
+    };
   }
   if (!isThreadMessage(message, opensThread)) return message;
   const text = threadMessageReference(message);
@@ -123,6 +130,16 @@ export function isCompletionNoticeItem(item: OrchestrationV2TurnItem) {
   return item.type === "notification" && isCompletionSource(item.source);
 }
 
+export function isLaunchCompletion(
+  message: Pick<OrchestrationV2ConversationMessage, "creationSource" | "notification">,
+) {
+  return (
+    message.creationSource === "server" &&
+    message.notification?.source.kind === "system" &&
+    message.notification.source.launchedThreadId !== undefined
+  );
+}
+
 export function isUnreadSteer(item: OrchestrationV2TurnItem) {
   if (item.type === "notification") {
     return isCompletionNoticeItem(item) && item.status === "pending";
@@ -131,6 +148,15 @@ export function isUnreadSteer(item: OrchestrationV2TurnItem) {
     item.type === "user_message" &&
     item.status === "pending" &&
     (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
+  );
+}
+
+/** A question notice shares the source kind, but only it reports `updated`. */
+export function isDelegatedResultItem(item: OrchestrationV2TurnItem) {
+  return (
+    item.type === "notification" &&
+    item.source.kind === "delegated_task" &&
+    item.outcome !== "updated"
   );
 }
 

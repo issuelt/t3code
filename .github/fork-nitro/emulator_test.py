@@ -366,6 +366,16 @@ def environment_id():
         return json.load(reply)["environmentId"]
 
 
+def scroll_to(pattern, tries=8):
+    for _ in range(tries):
+        node = find(pattern)
+        if node is not None:
+            return node
+        adb("shell", "input", "swipe", "540", "1600", "540", "900", "300")
+        time.sleep(1)
+    return find(pattern)
+
+
 def nitro_fork_feature_checks():
     to_thread_list()
     # A thread whose provider hit its usage limit reads Limited in the list.
@@ -403,20 +413,16 @@ def nitro_fork_feature_checks():
     record("discarded", "n3-discarded", gone is not None,
            f"after Discard: message={'still shown' if find(QUEUED_TEXT) is not None else 'gone'}; texts={all_texts()[:25]}")
 
-    # The environment page lists the machines it is linked to.
+    # Each computer has a separate list of linked environments.
     adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW",
         "-d", f"t3nitro://settings/environments/{environment_id()}", NITRO)
-    heading = wait_for(r"^Linked from ", 30)
-    linked = None
-    for _ in range(4):
-        linked = find(re.escape(LINKED_LABEL))
-        if linked is not None:
-            break
-        adb("shell", "input", "swipe", "540", "1600", "540", "700", "300")
-        time.sleep(2)
-    time.sleep(1)
-    record("linked", "n4-linked", heading is not None and linked is not None,
-           f"heading={'shown' if heading is not None else 'missing'}; link={'shown' if linked is not None else 'missing'}; texts={all_texts()[:30]}")
+    wait_for(r"^Routes$", 30)
+    row = scroll_to(r"^Linked environments$")
+    if row is not None:
+        tap(row)
+    linked = wait_for(re.escape(LINKED_LABEL), 30)
+    record("linked", "n4-linked", row is not None and linked is not None,
+           f"row={row is not None}; link={linked is not None}; texts={all_texts()[:30]}")
     to_thread_list()
 
 
@@ -615,59 +621,34 @@ def question_checks():
 
 
 def routing_checks():
-    # The environment page sets which pull request requests this device may route through it.
-    page = f"t3nitro://settings/environments/{environment_id()}"
-
+    # The fixture has one paired computer. Its permission is set in a menu on the routing page.
     def show_routing():
-        adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", page, NITRO)
-        wait_for(r"^Linked from ", 30)
-        for _ in range(5):
-            row = find("Read and act", exact=True)
-            if row is not None and find(r"^Choose environments you trust") is not None:
-                return row
-            adb("shell", "input", "swipe", "540", "1500", "540", "900", "300")
-            time.sleep(1)
-        return find("Read and act", exact=True)
-
-    row = show_routing()
-    if row is not None:
+        open_link("settings/environments")
+        row = scroll_to(r"^Pull request routing$")
+        if row is None:
+            return False
         tap(row)
-        time.sleep(3)
-    # The choice is saved on the device, so it is still there after a force-stop.
+        return wait_for(r"^Only turn on environments you trust", 20) is not None
+
+    changed = False
+    if show_routing():
+        menu = wait_for(r".+ pull request routing$|^Off$", 15)
+        if menu is not None:
+            tap(menu)
+            if tap_option("Read and act"):
+                changed = wait_for("Read and act", 10, exact=True) is not None
     adb("shell", "am", "force-stop", NITRO)
     launch()
     wait_for(THREAD_TITLE, 60)
-    kept = show_routing()
-    time.sleep(1)
-    saved = selected_choice(kept) if kept is not None else False
-    record("pull-request-routing", "g7-pull-request-routing", row is not None and saved,
-           f"Read and act={'shown' if row is not None else 'missing'}; still selected after a restart={saved}; texts={all_texts()[:30]}")
+    saved = show_routing() and wait_for("Read and act", 15, exact=True) is not None
+    record("pull-request-routing", "g7-pull-request-routing", changed and saved,
+           f"Read and act selected={changed}; still selected after a restart={saved}; texts={all_texts()[:30]}")
     to_thread_list()
-
-
-def selected_choice(title):
-    """A choice's checkmark has no label; it is the only other view in the title's row, at its right."""
-    _, top, _, bottom = map(int, re.findall(r"\d+", title.get("bounds")))
-    for node in dump().iter("node"):
-        left, node_top, right, node_bottom = map(int, re.findall(r"\d+", node.get("bounds")))
-        if left > 800 and right - left < 120 and node_top >= top - 80 and node_bottom <= bottom + 160 and not labels(node):
-            return True
-    return False
 
 
 def open_link(path):
     adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", f"t3nitro://{path}", NITRO)
     time.sleep(3)
-
-
-def scroll_to(pattern, tries=8):
-    for _ in range(tries):
-        node = find(pattern)
-        if node is not None:
-            return node
-        adb("shell", "input", "swipe", "540", "1600", "540", "900", "300")
-        time.sleep(1)
-    return find(pattern)
 
 
 def usage_widget_ids():
@@ -1131,7 +1112,6 @@ OLD_FILES = f"/data/data/{FORK}/files"
 OLD_DATABASE = f"{OLD_FILES}/SQLite/t3code-client.db"
 OLD_DRAFTS = f"{OLD_FILES}/composer-drafts/drafts.json"
 OLD_REVIEWS = f"{OLD_FILES}/pull-request-drafts/drafts.json"
-NITRO_FILES = f"/data/data/{FORK}/cache/t3code"
 NEW_CHAT = "Unsent new chat 5823 kept"
 REVIEWS = {"[\"fixture\",\"t3code\",\"\",\"example/repo\",7]": {"summary": "Fixture review 6391", "comment": "", "comments": []}}
 MODEL = {"instanceId": "devReplay", "model": "multi-turn"}
@@ -1187,7 +1167,7 @@ def seed_old_app():
 
 
 def nitro_file(name):
-    raw = read_root(f"{NITRO_FILES}/{name}")
+    raw = read_root(f"/data/data/{NITRO}/files/{name}")
     return json.loads(raw) if raw else {}
 
 
@@ -1354,15 +1334,23 @@ def upgrade_checks():
     # 13. The unsent new chat waits in Nitro's list, also after a restart. The restart fetches the
     # reviews, which can be read now, and says nothing more.
     unread = nitro_file("pull-request-drafts.json")
-    as_root(f"chmod 600 {OLD_REVIEWS}")
     adb("shell", "am", "force-stop", FORK)
+    as_root(f"chmod 600 {OLD_REVIEWS}")
+    # Earlier Nitro builds kept reviews in cache. A retry must save both drafts
+    # in documents even if the user never opens the review screen.
+    cached_reviews = {
+        '["fixture","t3code","","example/repo",8]': {"summary": "Cached review", "comment": "", "comments": []},
+    }
+    write_root(f"/data/data/{FORK}/cache/t3code/pull-request-drafts.json",
+               json.dumps({"version": 1, "drafts": cached_reviews}).encode())
     launch()
     unsent = wait_for(re.escape(NEW_CHAT), 60, package=FORK)
     again = wait_for_notice(6)
     reviews = nitro_file("pull-request-drafts.json").get("drafts")
     # Not a check: whether Android lets the old app back over Nitro without a reinstall.
     back = subprocess.run(["adb", "install", "-r", fork_apk], capture_output=True, text=True, timeout=300)
-    record(13, "13-upgraded-new-chat", unsent is not None and unread == {} and reviews == REVIEWS and again is None,
+    record(13, "13-upgraded-new-chat", unsent is not None and unread == {}
+           and reviews == {**REVIEWS, **cached_reviews} and again is None,
            f"new chat={'listed' if unsent is not None else 'missing'}; reviews before the restart={unread}, after={reviews}; "
            f"notice={'shown again' if again is not None else 'not repeated'}; import log={import_log()}; texts={all_texts()[:20]}; "
            f"old app over Nitro={(back.stdout + back.stderr).strip()[-200:]}")

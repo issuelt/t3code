@@ -158,6 +158,7 @@ export const make = Effect.fn("MobileStorage.make")(function* () {
       return known === undefined ? readOrCreateRandomId(key) : Effect.succeed(known);
     });
   const loadOrCreateAgentAwarenessDeviceId = loadOrCreateRandomId(AGENT_AWARENESS_DEVICE_ID_KEY);
+  const loadOrCreateAnalyticsDeviceId = loadOrCreateRandomId(ANALYTICS_DEVICE_ID_KEY);
 
   const loadAgentAwarenessDeviceId = secureStorage
     .getItem(AGENT_AWARENESS_DEVICE_ID_KEY)
@@ -205,7 +206,7 @@ export const make = Effect.fn("MobileStorage.make")(function* () {
 
   return MobileStorage.of({
     loadOrCreateAgentAwarenessDeviceId,
-    loadOrCreateAnalyticsDeviceId: loadOrCreateRandomId(ANALYTICS_DEVICE_ID_KEY),
+    loadOrCreateAnalyticsDeviceId,
     loadAgentAwarenessDeviceId,
     loadAgentAwarenessRegistrationRecord,
     saveAgentAwarenessRegistrationRecord: Effect.fn(
