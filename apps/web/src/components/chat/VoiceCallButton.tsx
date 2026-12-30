@@ -28,6 +28,7 @@ import type { SendVoiceDraft } from "./useComposerSend";
 
 type CallProps = {
   sendVoiceDraft: SendVoiceDraft | undefined;
+  onActiveChange: ((active: boolean) => void) | undefined;
   threadRef: ScopedThreadRef;
   selection: ModelSelection;
   models: readonly ServerProviderModel[];
@@ -68,7 +69,7 @@ function CallControls(
   const [open, setOpen] = useState(false);
   const [call, setCall] = useState<ReturnType<typeof startVoiceCall> | null>(null);
   const [phase, setPhase] = useState<CallPhase>("starting");
-  const { destination } = props;
+  const { destination, onActiveChange } = props;
   const voice = useClientSettings((settings) => settings.readAloud);
   const projection = useThreadProjection(
     call && !props.sendVoiceDraft ? props.threadRef : null,
@@ -85,7 +86,14 @@ function CallControls(
     setCall(null);
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release the microphone and audio queue when the thread or its recording grant goes away
-  useLayoutEffect(() => () => call?.stop(), [call]);
+  useLayoutEffect(() => {
+    if (!call) return;
+    onActiveChange?.(true);
+    return () => {
+      call.stop();
+      onActiveChange?.(false);
+    };
+  }, [call, onActiveChange]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feed the active audio player the provider's streamed messages
   useEffect(() => {
     if (call && projection) call.replies.update(projection);

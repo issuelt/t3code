@@ -1614,7 +1614,8 @@ export default function ChatView(props: ChatViewProps) {
       hasRuntime: activeRuntime !== null,
       activeProviderThreadId: serverThread?.activeProviderThreadId ?? null,
     });
-  const machineLocked = workspaceLocked || hasSecuredKeys;
+  const [voiceCallActive, setVoiceCallActive] = useState(false);
+  const machineLocked = workspaceLocked || hasSecuredKeys || voiceCallActive;
   // onEnvironmentChange only retargets an unsent draft. machineLocked alone does not
   // rule out a started thread: one whose machine is offline never loads its
   // messages, so it would otherwise be offered a machine picker that does nothing.
@@ -4584,7 +4585,9 @@ export default function ChatView(props: ChatViewProps) {
                                   worktreeSetupBlocksSend ||
                                   (threadDetailLoading && !threadLoadError)
                                 }
+                                onVoiceCallActiveChange={setVoiceCallActive}
                                 voiceCallReady={
+                                  !needsLoadBalancing &&
                                   (isLocalDraftThread ||
                                     (!serverThread && threadDetailLoading && !threadLoadError) ||
                                     (serverThread?.runtimeMode === runtimeMode &&

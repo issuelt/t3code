@@ -543,6 +543,7 @@ export interface ChatComposerProps {
   activeThread: Thread | undefined;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
   voiceCallReady?: boolean;
+  onVoiceCallActiveChange?: (active: boolean) => void;
   voiceCallPreparing?: boolean;
   sendVoiceDraft?: SendVoiceDraft | undefined;
   readPromptHistory: () => ComposerPromptHistory;
@@ -5578,6 +5579,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         models={selectedProviderModels}
                         runtimeMode={runtimeMode}
                         busy={phase === "running" || phase === "connecting" || isSendBusy}
+                        onActiveChange={props.onVoiceCallActiveChange}
                         sendVoiceDraft={props.sendVoiceDraft}
                         disabled={
                           dictationDisabled ||
