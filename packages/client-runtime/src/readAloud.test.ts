@@ -73,14 +73,19 @@ it("uses the call fallback only after applying the active math and code settings
     provider: "system" as const,
     skipCodeBlocks: true,
   };
-  const fallback = { ifEmpty: "Check the chat." };
-  await controller.start("call", "~~~math\nx^2\n~~~", settings, fallback);
-  await controller.start("call", "    56.", settings, fallback);
+  await controller.start("call", "~~~math\nx^2\n~~~", settings, "call");
+  await controller.start("call", "    56.", settings, "call");
   await controller.start("normal", "    56.", settings);
-  const next = controller.start("call", "Cancel the job. All done.", settings, { after: 15 });
-  expect(controller.getReadingText("call")?.trim()).toBe("All done.");
+  const next = controller.start("call", "Cancel the job. All done.", settings, "call");
+  expect(controller.getReadingText("call")?.trim()).toBe("Cancel the job.");
   await next;
-  expect(heard).toEqual(["x squared.", "Check the chat.", "All done."]);
+  await controller.start("normal", "Cancel the job. All done.", settings);
+  expect(heard).toEqual([
+    "x squared.",
+    "I can't read this reply aloud. Please check the chat.",
+    "Cancel the job.",
+    "Cancel the job. All done.",
+  ]);
 });
 
 it("keeps the newest reply playing when an older reply's math finishes loading", async () => {

@@ -3,6 +3,7 @@ import {
   callTurns,
   isPlaybackEcho,
   prepareCallTranscription,
+  requestsBackgroundWork,
 } from "@t3tools/client-runtime/voice-input";
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
@@ -87,7 +88,7 @@ export function createVoiceCall(
         phase("thinking");
       });
   };
-  const say: Parameters<typeof callReplies>[0] = (text, started, range) => {
+  const say: Parameters<typeof callReplies>[0] = (text, started) => {
     const current = generation;
     window.clearTimeout(reminder);
     if (waiting) {
@@ -106,7 +107,7 @@ export function createVoiceCall(
             if (state.id === playbackId && state.status === "playing") started();
           });
         try {
-          await readAloudController.start(playbackId, text, voice, range);
+          await readAloudController.start(playbackId, text, voice, "call");
         } finally {
           unsubscribe?.();
         }
@@ -157,10 +158,7 @@ export function createVoiceCall(
       if (current === generation && !waiting) phase("thinking");
       const initial = first;
       first = false;
-      const job =
-        /^(?:please )?(?:start|run|launch|create) (?:a |the )?background (?:job|task)\b/iu.test(
-          text,
-        );
+      const job = requestsBackgroundWork(text);
       if (!job && !acknowledged && current === generation) {
         reminder = window.setTimeout(
           () =>
@@ -175,7 +173,7 @@ export function createVoiceCall(
       if (signal.aborted || !hasAudioConsent()) return;
       await send(id, text, signal);
       if (job && current === generation) {
-        say("Request sent.");
+        say("Yep, I'll get on that.");
       }
     } finally {
       if (!signal.aborted && current === generation) replies.resume();

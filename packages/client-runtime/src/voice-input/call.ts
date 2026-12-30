@@ -4,7 +4,6 @@ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchest
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { createModelSelection, getProviderOptionDescriptors } from "@t3tools/shared/model";
 import { isReasoningSelect, selectableProviderOptionChoices } from "../modelTraits.ts";
-import type { ReadAloudCall } from "../readAloud.ts";
 
 export function callModel(work: ModelSelection, model: ServerProviderModel | undefined) {
   if (!model) return work;
@@ -77,31 +76,66 @@ export function isPlaybackEcho(transcript: string, playback: string) {
   );
 }
 
+export function requestsBackgroundWork(text: string) {
+  const request = text.replace(/^(?:(?:hey|okay|please|can you|could you|would you)[, ]+)+/iu, "");
+  return (
+    /^(?:start|run|launch|create|kick off|queue|send|delegate) (?:a |the |this |that )?(?:[\w-]+[ -](?:seconds?|minutes?|hours?) )?background (?:job|task)\b/iu.test(
+      request,
+    ) ||
+    (/^(?:check|do|run|start|work|look|find|fix|build|test|put|send|review|read|research)\b/iu.test(
+      request,
+    ) &&
+      /\b(?:in|to) the background\b/iu.test(request))
+  );
+}
+
+export function callSummary(text: string, streaming = false) {
+  const limit = 200;
+  const lead = text.slice(0, limit);
+  for (const match of lead.matchAll(/[.!?]["'”’)\]]*(?=\s|$)|\n/gu)) {
+    const sentence = lead.slice(0, match.index + match[0].length).trimEnd();
+    if (/\b(?:Mr|Mrs|Ms|Dr|Prof|e\.g|i\.e)\.$/u.test(sentence)) continue;
+    if (sentence === lead && (text.length > lead.length || (streaming && /\d\.$/u.test(sentence))))
+      break;
+    return sentence;
+  }
+  if (!streaming) return text.length <= limit ? text : "I've put the full answer in chat.";
+}
+
 type TurnItem = OrchestrationV2ThreadProjection["turnItems"][number];
+type AnswerItem = Pick<
+  Extract<TurnItem, { type: "assistant_message" }>,
+  | "type"
+  | "nativeItemRef"
+  | "messageId"
+  | "runId"
+  | "text"
+  | "streaming"
+  | "status"
+  | "phase"
+  | "delivery"
+>;
 type CallProjection = {
   turnItems?: readonly (
-    | Pick<
-        Extract<TurnItem, { type: "assistant_message" }>,
-        "type" | "messageId" | "runId" | "text" | "streaming" | "status"
-      >
+    | AnswerItem
     | Pick<Exclude<TurnItem, { type: "assistant_message" }>, "type">
   )[];
   messages: readonly Pick<
     OrchestrationV2ThreadProjection["messages"][number],
     "runId" | "id" | "role" | "text" | "streaming" | "delegatedCompletion" | "context"
   >[];
-  runs: readonly Pick<OrchestrationV2ThreadProjection["runs"][number], "id" | "userMessageId">[];
+  runs: readonly Pick<
+    OrchestrationV2ThreadProjection["runs"][number],
+    "id" | "userMessageId" | "status"
+  >[];
 };
 
-export function callReplies(
-  say: (text: string, started?: () => void, range?: ReadAloudCall) => void,
-) {
+export function callReplies(say: (text: string, started?: () => void) => void) {
   const sent = new Set<MessageId>();
   const callRuns = new Set<RunId>();
   const mixedRuns = new Set<RunId>();
-  const offsets = new Map<MessageId, number>();
-  const interrupted = new Set<MessageId>();
-  const pendingSummaries = new Set<MessageId>();
+  const spoken = new Set<RunId>();
+  const pendingSummaries = new Set<RunId>();
   let latest: MessageId | undefined;
   let paused = false;
   let snapshot: CallProjection | undefined;
@@ -113,10 +147,8 @@ export function callReplies(
     interrupt() {
       paused = true;
       // A summary queued behind another answer has not necessarily reached the player.
-      for (const id of offsets.keys()) {
-        if (pendingSummaries.delete(id)) offsets.delete(id);
-        else interrupted.add(id);
-      }
+      for (const run of pendingSummaries) spoken.delete(run);
+      pendingSummaries.clear();
     },
     resume() {
       paused = false;
@@ -153,54 +185,76 @@ export function callReplies(
           mixedRuns.add(run);
         }
       }
-      const read = (run: RunId | null, id: MessageId, content: string, streaming: boolean) => {
-        if (!run || interrupted.has(id) || mixedRuns.has(run)) return;
-        const parent = results.get(run);
-        // Keep ownership of older jobs, but never start a superseded spoken reply.
-        if (parent ? !callRuns.has(parent) : !callRuns.has(run) || roots.get(run) !== latest)
-          return;
-        const offset = offsets.get(id) ?? 0;
-        const tail = content.slice(offset);
-        const end = streaming
-          ? (tail.match(/^.*?(?:[.!?]["')\]]*(?=\s|$)|(?<=.{28})[,;:](?=\s))/su)?.[0].length ?? 0)
-          : tail.length;
-        if (end === 0) return;
-        const part = tail.slice(0, end);
-        const text = offset === 0 ? part : part.replace(/^[ \t]+/u, "");
-        // Only split plain speech. A list marker may still grow a body, and a
-        // Markdown fragment can lose the fence or indentation that hides code.
+      const eligible = (run: RunId | null): run is RunId =>
+        !!run &&
+        !spoken.has(run) &&
+        !mixedRuns.has(run) &&
+        (results.has(run) || (callRuns.has(run) && roots.get(run) === latest));
+      const items = new Map<MessageId, AnswerItem>();
+      const streams = new Map<RunId, string>();
+      for (const item of projection.turnItems ?? []) {
+        if (item.type !== "assistant_message" || !eligible(item.runId)) continue;
+        items.set(item.messageId, item);
+        // A streamed final answer can precede its conversation message.
         if (
-          streaming &&
-          (!/^[\p{L}\p{N}][\p{L}\p{N} ,.!?;:'"’()-]*$/u.test(text) ||
-            /^\d+[.)](?:\s|$)/u.test(text))
+          item.status === "running" &&
+          item.streaming &&
+          item.phase === "final_answer" &&
+          !item.delivery
         )
-          return;
-        offsets.set(id, offset + end);
-        if (!text.trim()) return;
-        if (parent && offset === 0) pendingSummaries.add(id);
-        // Keep the original Markdown context. Cutting off a prefix can turn
-        // inline text into a list that absorbs a following indented code block.
-        say(
-          content.slice(0, offset + end),
-          parent ? () => pendingSummaries.delete(id) : undefined,
-          offset > 0
-            ? { after: offset }
-            : streaming
-              ? undefined
-              : { ifEmpty: "I can't read this reply aloud. Please check the chat." },
-        );
-      };
+          streams.set(item.runId, item.text);
+      }
+      const answers = new Map<RunId, { text: string; sentByTool: boolean }>();
       for (const message of projection.messages) {
-        if (message.role === "assistant") {
-          read(message.runId, message.id, message.text, message.streaming);
+        const run = message.runId;
+        if (message.role !== "assistant" || !eligible(run) || !message.text.trim()) continue;
+        const item = items.get(message.id);
+        if (
+          item?.delivery === "async" ||
+          item?.phase === "commentary" ||
+          item?.phase === "partial_answer" ||
+          (item && item.status !== "completed" && item.status !== "running")
+        )
+          continue;
+        if (message.streaming && item?.phase === "final_answer" && item.status === "running")
+          streams.set(run, message.text);
+        else if (!message.streaming) {
+          // SendUserMessage assigns the tool result a :message ID and closes
+          // with a reference. Other final_answer segments can be superseded.
+          const sentByTool =
+            item?.phase === "final_answer" &&
+            item.nativeItemRef?.nativeId?.endsWith(":message") === true;
+          if (item?.phase === "final_answer" || !answers.get(run)?.sentByTool)
+            answers.set(run, { text: message.text, sentByTool });
         }
       }
-      // Some adapters publish only the turn item until the message settles.
-      // Both representations share the same playback offset.
-      for (const item of projection.turnItems ?? []) {
-        if (item.type === "assistant_message" && item.streaming && item.status === "running") {
-          read(item.runId, item.messageId, item.text, true);
+      for (const { id: run, status } of projection.runs) {
+        if (!eligible(run)) continue;
+        const parent = results.get(run);
+        if (parent && !callRuns.has(parent)) continue;
+        let text: string | undefined;
+        if (status === "failed") {
+          text = parent
+            ? "I couldn't get the task result, please check the chat."
+            : "I couldn't finish that request, please check the chat.";
+        } else if (status === "completed") {
+          text = answers.get(run)?.text;
+        } else if (status === "running") {
+          const stream = streams.get(run);
+          if (!stream) continue;
+          text = callSummary(stream, true);
+          // Leave Markdown intact until the reader can apply code and math settings.
+          if (
+            text &&
+            (!/^[\p{L}\p{N}][\p{L}\p{N} ,.!?;:'"’()-]*$/u.test(text) ||
+              /^\d+[.)](?:\s|$)/u.test(text))
+          )
+            continue;
         }
+        if (!text) continue;
+        spoken.add(run);
+        if (parent) pendingSummaries.add(run);
+        say(text, parent ? () => pendingSummaries.delete(run) : undefined);
       }
     },
     owns(run: RunId | null) {

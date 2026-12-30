@@ -34,6 +34,7 @@ import {
   type ReadAloudWords,
   type SpeakMath,
 } from "@t3tools/shared/read-aloud";
+import { callSummary } from "./voice-input/call.ts";
 import { prepareReadAloudEmoji } from "./readAloudEmoji.ts";
 import { mSource, msg, type M } from "gt-i18n";
 
@@ -489,8 +490,6 @@ function spokenWordStart(speech: ReadAloudSpeech, from: number, resumeAt?: numbe
   return at === -1 ? undefined : spokenWordAt(speech.text, at).start;
 }
 
-export type ReadAloudCall = { readonly after: number } | { readonly ifEmpty: string };
-
 /** What a reply's host does that changes how the reply shows, and so how it is read. */
 export interface ReadAloudHost {
   /** The host's `windowsDrivePaths` capability; on `false` a `C:\x` in prose is read as written. */
@@ -642,11 +641,15 @@ export function createReadAloudController(
     id: string,
     markdown: string,
     settings: ReadAloudSettings,
-    from?: number | ReadAloudCall,
+    from?: number | "call",
     fromWord = false,
     resumeAt?: number,
     host: ReadAloudHost = {},
   ) => {
+    // A number on its own line before the written detail looks like an empty
+    // Markdown list. Give the reader the standalone answer in that case.
+    if (from === "call")
+      markdown = markdown.match(/^ {0,3}\d+\.[ \t]*(?=\r?\n[ \t]*\r?\n)/u)?.[0] ?? markdown;
     const request = ++requests;
     preparingId = id;
     if (settings.provider !== "off" && settings.provider !== "system") platform.primeAudio?.();
@@ -662,24 +665,19 @@ export function createReadAloudController(
     if (request !== requests) return;
     preparingId = undefined;
     let speech = readAloudSpeech(markdown, settings.skipCodeBlocks, words);
-    if (!speech.text && typeof from === "object" && "ifEmpty" in from) {
-      markdown = from.ifEmpty;
-      speech = readAloudSpeech(markdown, settings.skipCodeBlocks, words);
+    if (from === "call") {
+      const text =
+        callSummary(speech.text) || "I can't read this reply aloud. Please check the chat.";
+      // Call audio has no seekable chat selection. A speed change must not
+      // restart playback in the detailed reply using its original source map.
+      markdown = text;
+      speech = { ...speech, text, sources: [], blocks: [] };
     }
     let offset: number | undefined = 0;
     if (typeof from === "number") {
       offset = fromWord
         ? spokenWordStart(speech, from, resumeAt)
         : readAloudBlockFrom(speech, from)?.spokenStart;
-    } else if (from && "after" in from) {
-      // Markdown entity decoding can move source offsets within a paragraph.
-      // Match the spoken prefix, without a pause added at a streaming comma.
-      const prefix = readAloudSpeech(
-        markdown.slice(0, from.after),
-        settings.skipCodeBlocks,
-        words,
-      ).text.replace(/,\.$/u, ",");
-      offset = speech.text.startsWith(prefix) ? prefix.length : spokenWordStart(speech, from.after);
     }
     // Nothing is read after `from`, such as in a skipped closing code block: keep reading.
     if (offset === undefined) return;

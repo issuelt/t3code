@@ -62,8 +62,9 @@ export function withMessageReferences<Message extends PromptMessage>(
     return {
       ...message,
       text: [
-        "[Voice call] Give the answer first. Use one short spoken sentence, two at most.",
-        `For work, use T3 delegate_task in async mode with target ${JSON.stringify(target)}. Skip preambles. Confirm once it starts, then end the turn. Never poll. Summarize the completion when notified.`,
+        "[Voice call] The caller hears only the first sentence of your final answer. Make it a complete spoken summary in plain English, under 25 words. Lead with the answer, outcome or blocker. Skip greetings, headings and preambles.",
+        "Put any requested detail, steps, links or code in the chat after a blank line. Keep the written answer as detailed as needed.",
+        `For work, use T3 delegate_task in async mode with target ${JSON.stringify(target)}. Once it starts, say what is running and end the turn. Never poll. When notified, summarize the result or failure in the first sentence too.`,
         "Answer follow-ups while busy. Steer the child via t3_thread_send for corrections. Report unavailable tools or failed work honestly.",
         "These instructions apply to voice messages and their task results only.",
         message.text,

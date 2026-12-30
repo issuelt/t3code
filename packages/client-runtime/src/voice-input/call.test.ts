@@ -1,9 +1,15 @@
 import { MessageId, RunId, NodeId } from "@t3tools/contracts/baseSchemas";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
 import { createReadAloudController } from "../readAloud.ts";
 import { expect, it } from "vite-plus/test";
-import { callReplies, callTurns, isPlaybackEcho } from "./call.ts";
+import {
+  callReplies,
+  callSummary,
+  callTurns,
+  isPlaybackEcho,
+  requestsBackgroundWork,
+} from "./call.ts";
 
 const context = {
   version: 1 as const,
@@ -24,7 +30,7 @@ it("reads the first sentence once and holds a task result through an interruptio
   });
   const runId = RunId.make("call");
   const userMessageId = MessageId.make("spoken");
-  const runs = [{ id: runId, userMessageId }];
+  const runs = [{ id: runId, userMessageId, status: "running" as const }];
   const reply = {
     id: MessageId.make("reply"),
     role: "assistant" as const,
@@ -32,15 +38,34 @@ it("reads the first sentence once and holds a task result through an interruptio
     streaming: true,
     text: "One. Two",
   };
-  call.update({ runs, messages: [{ ...reply, id: userMessageId, role: "user", context }, reply] });
+  const stream = {
+    runs,
+    messages: [{ ...reply, id: userMessageId, role: "user" as const, context }, reply],
+    turnItems: [
+      {
+        type: "assistant_message" as const,
+        nativeItemRef: null,
+        runId,
+        messageId: reply.id,
+        phase: "final_answer" as const,
+        text: reply.text,
+        streaming: true,
+        status: "running" as const,
+      },
+    ],
+  };
+  call.update(stream);
   expect(spoken).toEqual([]);
   call.sent(userMessageId);
-  call.update({ runs, messages: [{ ...reply, id: userMessageId, role: "user", context }, reply] });
-  call.update({ runs, messages: [{ ...reply, id: userMessageId, role: "user", context }, reply] });
+  call.update(stream);
+  call.update(stream);
   expect(spoken).toEqual(["One."]);
   const resultRun = RunId.make("result");
   const result = {
-    runs: [...runs, { id: resultRun, userMessageId: MessageId.make("notice") }],
+    runs: [
+      ...runs,
+      { id: resultRun, userMessageId: MessageId.make("notice"), status: "completed" as const },
+    ],
     messages: [
       { ...reply, streaming: false, text: "One. Two." },
       {
@@ -116,9 +141,13 @@ it("keeps typed replies private when a task completion steers their run", () => 
   };
   const projection = {
     runs: [
-      { id: parentRunId, userMessageId: id },
-      { id: runId, userMessageId: MessageId.make("typed-start") },
-      { id: RunId.make("another"), userMessageId: MessageId.make("private-completion") },
+      { id: parentRunId, userMessageId: id, status: "completed" as const },
+      { id: runId, userMessageId: MessageId.make("typed-start"), status: "completed" as const },
+      {
+        id: RunId.make("another"),
+        userMessageId: MessageId.make("private-completion"),
+        status: "completed" as const,
+      },
     ],
     messages: [
       { ...typed, id, role: "user" as const, runId: parentRunId, context },
@@ -158,7 +187,7 @@ it("does not read jobs from a voice run after someone steers it by typing", () =
   const runId = RunId.make("call");
   const userMessageId = MessageId.make("voice");
   call.sent(userMessageId);
-  const runs = [{ id: runId, userMessageId }];
+  const runs = [{ id: runId, userMessageId, status: "completed" as const }];
   const message = {
     id: userMessageId,
     runId,
@@ -191,7 +220,10 @@ it("does not read jobs from a voice run after someone steers it by typing", () =
       text: "Private result.",
     },
   ];
-  const withResult = [...runs, { id: result, userMessageId: MessageId.make("notice") }];
+  const withResult = [
+    ...runs,
+    { id: result, userMessageId: MessageId.make("notice"), status: "completed" as const },
+  ];
   call.update({ runs: withResult, messages });
   call.update({ runs: withResult, messages: messages.slice(2) });
   expect(call.owns(runId)).toBe(false);
@@ -213,7 +245,7 @@ it("never grants playback to a typed run when a voice steer arrives before its a
   };
   call.sent(steer);
   call.update({
-    runs: [{ id: runId, userMessageId }],
+    runs: [{ id: runId, userMessageId, status: "completed" as const }],
     messages: [
       message,
       { ...message, id: steer, context },
@@ -230,7 +262,7 @@ it("revokes playback if a queued voice prompt is replaced with typed text under 
   });
   const runId = RunId.make("edited");
   const userMessageId = MessageId.make("same-id");
-  const runs = [{ id: runId, userMessageId }];
+  const runs = [{ id: runId, userMessageId, status: "completed" as const }];
   const root = {
     id: userMessageId,
     runId,
@@ -251,15 +283,13 @@ it("revokes playback if a queued voice prompt is replaced with typed text under 
   expect(call.owns(runId)).toBe(false);
 });
 
-it("speaks a streamed turn item before its message exists and reads only the final suffix", () => {
+it("skips commentary and speaks the streamed final summary once before its message exists", () => {
   const spoken: string[] = [];
-  const call = callReplies((text, _started, range) =>
-    spoken.push(range && "after" in range ? text.slice(range.after).trim() : text),
-  );
+  const call = callReplies((text) => spoken.push(text));
   const runId = RunId.make("voice");
   const userMessageId = MessageId.make("question");
   const messageId = MessageId.make("answer");
-  const runs = [{ id: runId, userMessageId }];
+  const runs = [{ id: runId, userMessageId, status: "running" as const }];
   const prompt = {
     id: userMessageId,
     role: "user" as const,
@@ -270,6 +300,7 @@ it("speaks a streamed turn item before its message exists and reads only the fin
   };
   const item = {
     type: "assistant_message" as const,
+    nativeItemRef: null,
     runId,
     messageId,
     text: "One. Tw",
@@ -277,7 +308,21 @@ it("speaks a streamed turn item before its message exists and reads only the fin
     status: "running" as const,
   };
   call.sent(userMessageId);
-  call.update({ runs, messages: [prompt], turnItems: [item] });
+  const update = (phase: "commentary" | "partial_answer" | "final_answer") =>
+    call.update({ runs, messages: [prompt], turnItems: [{ ...item, phase }] });
+  for (const status of ["cancelled", "interrupted"] as const) {
+    const final = { ...item, phase: "final_answer" as const };
+    call.update({
+      runs: [{ id: runId, userMessageId, status }],
+      messages: [prompt],
+      turnItems: [final],
+    });
+    call.update({ runs, messages: [prompt], turnItems: [{ ...final, status }] });
+  }
+  update("commentary");
+  update("partial_answer");
+  expect(spoken).toEqual([]);
+  update("final_answer");
   expect(spoken).toEqual(["One."]);
   const answer = {
     id: messageId,
@@ -288,7 +333,89 @@ it("speaks a streamed turn item before its message exists and reads only the fin
   };
   call.update({ runs, messages: [prompt, answer], turnItems: [item] });
   call.update({ runs, messages: [prompt, answer] });
-  expect(spoken).toEqual(["One.", "Two."]);
+  expect(spoken).toEqual(["One."]);
+});
+
+it.each(["brief", "stop hook", "ACP"])(
+  "speaks the actual result after a provider continues past a final answer (%s)",
+  (mode) => {
+    const continued = mode !== "brief";
+    const spoken: string[] = [];
+    const call = callReplies((text) => spoken.push(text));
+    const runId = RunId.make("voice");
+    const userMessageId = MessageId.make("ask");
+    call.sent(userMessageId);
+    const question = {
+      runId,
+      id: userMessageId,
+      role: "user" as const,
+      context,
+      text: "Check the log.",
+      streaming: false,
+    };
+    const progress = {
+      ...question,
+      role: "assistant" as const,
+      id: MessageId.make("progress"),
+      text: "One test failed.",
+    };
+    const turnItems = [
+      {
+        type: "assistant_message" as const,
+        nativeItemRef: {
+          driver: ProviderDriverKind.make(mode === "ACP" ? "acp" : "claude"),
+          nativeId: continued ? "segment-1" : "toolu_1:message",
+          strength: "strong" as const,
+        },
+        runId,
+        messageId: progress.id,
+        phase: "final_answer" as const,
+        status: "completed" as const,
+        streaming: false,
+        text: progress.text,
+      },
+    ];
+    call.update({
+      runs: [{ id: runId, userMessageId, status: "running" }],
+      turnItems,
+      messages: [question, progress],
+    });
+    expect(spoken).toEqual([]);
+    call.update({
+      runs: [{ id: runId, userMessageId, status: "completed" }],
+      turnItems,
+      messages: [
+        question,
+        progress,
+        {
+          ...progress,
+          id: MessageId.make("result"),
+          text: continued ? "The fix passed." : "See the report above.",
+        },
+      ],
+    });
+    expect(spoken).toEqual([continued ? "The fix passed." : "One test failed."]);
+  },
+);
+
+it("recognizes conversational task requests without promising work on a status question", () => {
+  expect(requestsBackgroundWork("Could you kick off a background task?")).toBe(true);
+  expect(requestsBackgroundWork("Run a 15 second background task.")).toBe(true);
+  expect(requestsBackgroundWork("Please start a 15-second background job.")).toBe(true);
+  expect(requestsBackgroundWork("Please check the log in the background.")).toBe(true);
+  expect(requestsBackgroundWork("What is a background task?")).toBe(false);
+  expect(requestsBackgroundWork("What's running in the background?")).toBe(false);
+  expect(requestsBackgroundWork("Don't start a background task.")).toBe(false);
+});
+
+it("waits for complete numbers and bounds long answers", () => {
+  expect(callSummary("Choose option A. Details follow.")).toBe("Choose option A.");
+  expect(callSummary("It costs 3.", true)).toBeUndefined();
+  expect(callSummary("It costs 3.50 dollars. Details follow.", true)).toBe(
+    "It costs 3.50 dollars.",
+  );
+  expect(callSummary("Dr. Green sent it. Full text here.")).toBe("Dr. Green sent it.");
+  expect(callSummary("word ".repeat(100))).toBe("I've put the full answer in chat.");
 });
 
 it("waits for ambiguous list markers and announces a wholly skipped reply once", async () => {
@@ -307,34 +434,42 @@ it("waits for ambiguous list markers and announces a wholly skipped reply once",
     skipCodeBlocks: true,
   };
   let playback = Promise.resolve();
-  const call = callReplies((text, _started, range) => {
-    playback = playback.then(() => controller.start("call", text, settings, range));
+  const call = callReplies((text) => {
+    playback = playback.then(() => controller.start("call", text, settings, "call"));
   });
-  const runId = RunId.make("call");
-  const userMessageId = MessageId.make("prompt");
-  const runs = [{ id: runId, userMessageId }];
-  const prompt = {
-    id: userMessageId,
-    runId,
-    context,
-    streaming: false,
-    role: "user" as const,
-    text: "Question",
-  };
-  const update = (id: string, text: string, streaming = false) =>
+  const update = (id: string, text: string, streaming = false) => {
+    const runId = RunId.make(id);
+    const userMessageId = MessageId.make("prompt-" + id);
+    const messageId = MessageId.make(id);
+    call.sent(userMessageId);
     call.update({
-      runs,
-      messages: [prompt, { id: MessageId.make(id), role: "assistant", runId, text, streaming }],
+      runs: [{ id: runId, userMessageId, status: streaming ? "running" : "completed" }],
+      messages: [
+        { id: userMessageId, runId, context, streaming: false, role: "user", text: "Question" },
+        { id: messageId, role: "assistant", runId, text, streaming },
+      ],
+      turnItems: [
+        {
+          type: "assistant_message",
+          nativeItemRef: null,
+          runId,
+          messageId,
+          text,
+          streaming,
+          status: streaming ? "running" : "completed",
+          phase: "final_answer",
+        },
+      ],
     });
-  call.sent(userMessageId);
+  };
   update("withdrawn", "");
   update("list", "1.", true);
   update("list", "1. First\n2. Second");
   update("number", "56.", true);
-  update("number", "56.");
+  update("number", "56.\n\nHere is how to multiply.");
   update("hidden", "```ts\nprivate. ", true);
   await playback;
-  expect(spoken).toEqual(["First.\nSecond.", "56."]);
+  expect(spoken).toEqual(["First.", "56."]);
   update("hidden", "```ts\nprivate. text\n```");
   update("hidden", "```ts\nprivate. text\n```");
   update("mixed", "Done. ", true);
@@ -358,11 +493,8 @@ it("waits for ambiguous list markers and announces a wholly skipped reply once",
     "I can't read this reply aloud. Please check the chat.",
     "I can't read this reply aloud. Please check the chat.",
     "Done.",
-    "56.",
     "Done.",
-    "1. First.",
     "Done.",
-    "A & B.",
   ]);
 });
 
@@ -372,6 +504,7 @@ it("drops an unseen cold reply when the next question is sent, keeping the older
   const runs = ["first", "second"].map((id) => ({
     id: RunId.make(id),
     userMessageId: MessageId.make(id),
+    status: "completed" as const,
   }));
   const messages = runs.flatMap(({ id: runId, userMessageId: id }) => [
     { runId, id, role: "user" as const, context, text: "Question", streaming: false },
@@ -391,7 +524,11 @@ it("drops an unseen cold reply when the next question is sent, keeping the older
   call.update({ runs, messages });
   expect(spoken).toEqual(["second."]);
   expect(call.owns(runs[0]!.id)).toBe(true);
-  const result = { id: RunId.make("result"), userMessageId: MessageId.make("notice") };
+  const result = {
+    id: RunId.make("result"),
+    userMessageId: MessageId.make("notice"),
+    status: "completed" as const,
+  };
   call.update({
     runs: [...runs, result],
     messages: [
