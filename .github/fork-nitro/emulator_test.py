@@ -1334,15 +1334,23 @@ def upgrade_checks():
     # 13. The unsent new chat waits in Nitro's list, also after a restart. The restart fetches the
     # reviews, which can be read now, and says nothing more.
     unread = nitro_file("pull-request-drafts.json")
-    as_root(f"chmod 600 {OLD_REVIEWS}")
     adb("shell", "am", "force-stop", FORK)
+    as_root(f"chmod 600 {OLD_REVIEWS}")
+    # Earlier Nitro builds kept reviews in cache. A retry must save both drafts
+    # in documents even if the user never opens the review screen.
+    cached_reviews = {
+        '["fixture","t3code","","example/repo",8]': {"summary": "Cached review", "comment": "", "comments": []},
+    }
+    write_root(f"/data/data/{FORK}/cache/t3code/pull-request-drafts.json",
+               json.dumps({"version": 1, "drafts": cached_reviews}).encode())
     launch()
     unsent = wait_for(re.escape(NEW_CHAT), 60, package=FORK)
     again = wait_for_notice(6)
     reviews = nitro_file("pull-request-drafts.json").get("drafts")
     # Not a check: whether Android lets the old app back over Nitro without a reinstall.
     back = subprocess.run(["adb", "install", "-r", fork_apk], capture_output=True, text=True, timeout=300)
-    record(13, "13-upgraded-new-chat", unsent is not None and unread == {} and reviews == REVIEWS and again is None,
+    record(13, "13-upgraded-new-chat", unsent is not None and unread == {}
+           and reviews == {**REVIEWS, **cached_reviews} and again is None,
            f"new chat={'listed' if unsent is not None else 'missing'}; reviews before the restart={unread}, after={reviews}; "
            f"notice={'shown again' if again is not None else 'not repeated'}; import log={import_log()}; texts={all_texts()[:20]}; "
            f"old app over Nitro={(back.stdout + back.stderr).strip()[-200:]}")

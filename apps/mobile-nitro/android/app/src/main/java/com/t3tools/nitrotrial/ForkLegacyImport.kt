@@ -375,10 +375,13 @@ internal object ForkLegacyImport {
 
   private fun nitroFile(context: Context, name: String): File {
     val document = File(context.filesDir, name)
-    // A retry can precede Nitro moving an earlier build's file out of cache.
-    // Merge into the same file readDocumentFileMovedFromCache will read.
+    // Review drafts otherwise stay in cache until the first review screen opens.
+    // Move them before a retry merges more drafts and marks the import complete.
     val cached = File(File(context.cacheDir, "t3code"), name)
-    return if (!document.exists() && cached.isFile) cached else document
+    if (!document.exists() && cached.isFile) {
+      check(cached.renameTo(document)) { "Could not move cached document" }
+    }
+    return document
   }
 
   private fun write(target: File, document: JSONObject) {
