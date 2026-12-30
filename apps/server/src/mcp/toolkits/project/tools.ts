@@ -52,6 +52,7 @@ import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.t
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as SourceControlRepositoryService from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import * as LaunchNotices from "../../LaunchNotices.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { FleetProjectListInput, FleetThreadLaunchResult } from "@t3tools/contracts/home";
 import { homeRoutingDependencies } from "../../homeRouting.ts";
@@ -152,7 +153,7 @@ const ProjectDeleteTool = Tool.make("t3_project_delete", {
 const ProjectCloneTool = Tool.make("t3_project_clone", {
   ...shared,
   description:
-    "Clone a repository (`destinationPath` new or empty). Register after with `t3_project_create`, with the same `environmentId`.",
+    "Clone to new or empty `destinationPath`, then `t3_project_create` with the same `environmentId`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...SourceControlCloneRepositoryInput.fields,
@@ -229,7 +230,11 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
         description: "First prompt. Omit it and `attachments` for idle.",
       }),
     ),
-    attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),
+    attachments: Schema.optional(
+      Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8)).annotate({
+        description: "Fresh t3_attachment_prepare_upload ids, not sent ones.",
+      }),
+    ),
     outputSchema: Schema.optional(
       Schema.Record(Schema.String, Schema.Json).annotate({
         description: "As in `t3_thread_send`. Needs `message`.",
@@ -247,10 +252,14 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   }),
-  success: FleetThreadLaunchResult,
+  success: Schema.Struct({
+    ...FleetThreadLaunchResult.fields,
+    next: Schema.optional(Schema.String),
+  }),
   dependencies: [
     ...shared.dependencies,
     ThreadLaunchService.ThreadLaunchService,
+    LaunchNotices.LaunchNotices,
     ManagedProjectFolders.ManagedProjectFolders,
     GitVcsDriver.GitVcsDriver,
     FileSystem.FileSystem,

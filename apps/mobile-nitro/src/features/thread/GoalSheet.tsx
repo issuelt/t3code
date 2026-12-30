@@ -158,6 +158,7 @@ function openGoalSheet(target: ScopedThreadRef): void {
     // A native sheet keeps the title it opened with, so the goal's changing state is a row inside.
     mNow(msg({ context: "title of a thread's goal sheet" })`Goal`),
     "",
+    true,
     () => {},
     () => appAtomRegistry.set(targetAtom, null),
   );

@@ -1,3 +1,5 @@
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import * as Schema from "effect/Schema";
 /**
  * Project and search operations that both the MCP tools and Home's fleet operations run, so a
  * call reaching another environment through Home behaves like the same tool called there.
@@ -24,8 +26,13 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as Repositories from "../sourceControl/SourceControlRepositoryService.ts";
 import { newCommandId, unavailable } from "./threadAccess.ts";
 
+const isMissingFolderError = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
+const isNotFolderError = Schema.is(WorkspacePaths.WorkspaceRootNotDirectoryError);
 export function projectFailure(error: Project.ProjectServiceError) {
-  if (error._tag === "ProjectOperationError") return unavailable();
+  if (error._tag === "ProjectOperationError")
+    return isMissingFolderError(error.cause) || isNotFolderError(error.cause)
+      ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.cause.message })
+      : unavailable();
   const message =
     error._tag === "ProjectInvalidError"
       ? error.detail
@@ -50,6 +57,10 @@ export const withSavedProjectSettings = Effect.gen(function* () {
       defaultModelSelection:
         resolved.sources.defaultModelSelection === "project"
           ? resolved.settings.defaultModelSelection
+          : null,
+      defaultThreadEnvMode:
+        resolved.sources.defaultThreadEnvMode === "project"
+          ? resolved.settings.defaultThreadEnvMode
           : null,
       scripts: resolveProjectScripts(settings, project),
       autoPull: resolved.settings.defaultAutoPull,

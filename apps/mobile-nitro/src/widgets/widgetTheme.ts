@@ -1,3 +1,4 @@
+import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import {
   flattenThemeColor,
   themeColorWithAlpha,
@@ -27,6 +28,7 @@ export function createWidgetTheme(preferences: {
   readonly theme: ThemePreference;
   readonly lightThemeId: ThemeId;
   readonly darkThemeId: ThemeId;
+  readonly customThemes?: ReadonlyArray<ThemeDefinition>;
 }): WidgetTheme {
   const palette = (variables: MobileThemeVariables): WidgetPalette => ({
     background: variables["--color-card"],
@@ -41,7 +43,11 @@ export function createWidgetTheme(preferences: {
   });
   return {
     mode: preferences.theme,
-    light: palette(themeFor(preferences.lightThemeId, "light").variables),
-    dark: palette(themeFor(preferences.darkThemeId, "dark").variables),
+    light: palette(
+      themeFor(preferences.lightThemeId, "light", preferences.customThemes ?? []).variables,
+    ),
+    dark: palette(
+      themeFor(preferences.darkThemeId, "dark", preferences.customThemes ?? []).variables,
+    ),
   };
 }

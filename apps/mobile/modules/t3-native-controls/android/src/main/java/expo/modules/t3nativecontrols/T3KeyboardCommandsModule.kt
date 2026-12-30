@@ -153,6 +153,7 @@ private fun hardwareKeyboardCommand(event: KeyEvent, largeScreen: Boolean): Stri
     }
     event.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON) ->
       CTRL_SHIFT_COMMANDS[keyCode]
+    event.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON) && keyCode == KeyEvent.KEYCODE_O -> "arrangeThreads"
     else -> null
   }
 }

@@ -306,18 +306,29 @@ const wrapBoxLaunches = (seen: Ref.Ref<Seen>) =>
           })).pipe(
             Effect.as({
               threadId: input.threadId!,
-              projection: idleThreadProjection({
-                ...liveThreadShell(input.threadId!, {
-                  runtimeMode: input.runtimeMode,
-                  interactionMode: input.interactionMode,
+              projection: {
+                ...idleThreadProjection({
+                  ...liveThreadShell(input.threadId!, {
+                    runtimeMode: input.runtimeMode,
+                    interactionMode: input.interactionMode,
+                  }),
+                  projectId: input.projectId,
+                  title: input.title,
+                  modelSelection: input.modelSelection ?? {
+                    instanceId: ProviderInstanceId.make("codex"),
+                    model: "gpt-5.4",
+                  },
                 }),
-                projectId: input.projectId,
-                title: input.title,
-                modelSelection: input.modelSelection ?? {
-                  instanceId: ProviderInstanceId.make("codex"),
-                  model: "gpt-5.4",
-                },
-              }),
+                runs:
+                  input.initialMessage === undefined
+                    ? []
+                    : [
+                        {
+                          ...makeRun(input.threadId!, "running"),
+                          userMessageId: input.initialMessage.messageId!,
+                        },
+                      ],
+              },
               resumed: false,
             }),
           ),
@@ -600,13 +611,17 @@ const makeLaptop = Effect.gen(function* () {
         ),
         Effect.provideService(McpSchema.McpServerClient, mcpClient),
       );
-  const callAsClient = (name: string, args: Record<string, unknown>) =>
+  const callAsClient = (
+    name: string,
+    args: Record<string, unknown>,
+    access: AuthMcpClientAccess = "read-only",
+  ) =>
     server.callTool({ name, arguments: args }).pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, {
         ...scopeOf("outside-client"),
         requestNamespace: "client:session-1",
         thread: undefined,
-        client: { sessionId: "session-1", label: "claude.ai", access: "read-only" },
+        client: { sessionId: "session-1", label: "claude.ai", access },
       }),
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
     );
@@ -633,6 +648,21 @@ const failureOf = (result: McpSchema.CallToolResult) => {
   const text = result.content[0];
   return result.isError === true && text?.type === "text" ? JSON.parse(text.text) : undefined;
 };
+
+it.effect("the links list says the machine it runs on is left out, not unlinked", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a } = yield* setupLinked("full-access");
+
+      const listed = yield* a.call("thread:laptop-full", "t3_environment_links", {});
+      expect(listed.structuredContent).toMatchObject({
+        environmentId: laptop.environmentId,
+        links: [{ environmentId: box.environmentId }],
+        notListed: expect.stringMatching(/\b(this|current|own) (machine|environment)\b/i),
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("an agent here works on a linked environment's threads within its own modes", () =>
   Effect.scoped(
@@ -692,7 +722,9 @@ it.effect("an agent here works on a linked environment's threads within its own 
         "t3_thread_list",
         Schema.Struct({ threads: Schema.Array(OrchestratorMcpThreadListItem) }),
       );
-      expect(full.threads).toMatchObject([{ threadId: boxThread, snoozed: false, pinned: false }]);
+      expect(full.threads).toMatchObject([
+        { threadId: boxThread, snoozed: false, pinned: false, settledAt: null, snoozedUntil: null },
+      ]);
       const expanded = yield* a.call("thread:laptop-full", "t3_thread_list", {
         environmentId: box.environmentId,
         projectId: boxProject,
@@ -716,6 +748,7 @@ it.effect("an agent here works on a linked environment's threads within its own 
         environmentId: laptop.environmentId,
         threadId: "thread:laptop-full",
         title: "thread:laptop-full",
+        receiverLabel: "Box",
       });
 
       // A plan-mode agent here may not steer that thread there: the box
@@ -898,6 +931,7 @@ it.effect("launches in a linked environment with the caller's modes, retry-safe"
       expect(launched).toMatchObject({ runtimeMode: "full-access", interactionMode: "plan" });
       expect(relaunched?.threadId).toBe(launched?.threadId);
       expect(retried.structuredContent).toEqual(first.structuredContent);
+      expect(first.structuredContent).not.toHaveProperty("next");
 
       // An escalation past the caller's own modes is refused here.
       const escalated = yield* launch("thread:laptop-plan", { interactionMode: "default" });
@@ -913,6 +947,28 @@ it.effect("launches in a linked environment with the caller's modes, retry-safe"
       expect(failureOf(withUpload)).toMatchObject({ code: "invalid_request" });
       expect(yield* Ref.get(b.bearers)).toEqual([]);
       expect((yield* Ref.get(seen)).launches).toHaveLength(2);
+
+      // An outside client here has no thread to wake, so it is told how to follow the run there.
+      const outside = yield* a.callAsClient(
+        "t3_thread_launch",
+        {
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          title: "Run the suite there",
+          modelSelection: codex,
+          message: "Run the suite.",
+        },
+        "full-access",
+      );
+      const { threadId, runId, next } = outside.structuredContent as Record<string, string>;
+      expect(next).toContain(
+        JSON.stringify({
+          environmentId: box.environmentId,
+          threadId,
+          runId,
+          untilDelegatedWorkSettled: true,
+        }),
+      );
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

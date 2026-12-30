@@ -4,8 +4,8 @@ import type { OrchestrationThreadSearchMatch } from "@t3tools/contracts/threadSe
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   findMessagePhrase,
-  findMessageWordRanges,
   findSearchTokenRanges,
+  findMessageWordRanges,
   isMessagePhraseMatch,
   isMessageWordAt,
   isMessageWordStartAt,
@@ -238,7 +238,8 @@ export function useThreadFindOpen(thread: ScopedThreadRef | null, enabled: boole
 /**
  * The find a message search result opens, on the snippet's hit: the whole query
  * when the snippet holds it as typed ("vp run dev"), else its longest word in the snippet
- * ("sidebar" in "fix sidebar"), written as the snippet writes it ("Café").
+ * ("sidebar" in "fix sidebar"), written as the snippet writes it ("Café"). Find reads the
+ * rendered text, so a phrase the snippet shows with Markdown marks opens on a word too.
  */
 export function findForMessageMatch(
   match: Pick<OrchestrationThreadSearchMatch, "snippet" | "messageId" | "quality">,
@@ -248,14 +249,21 @@ export function findForMessageMatch(
   // The snippet collapses paragraph breaks, which find does not search across.
   const together = quality === undefined || isMessagePhraseMatch(quality);
   const tokens = messageSearchTokens(query);
-  const wordsByLength = tokens.words.toSorted((a, b) => b.length - a.length);
-  const word =
-    wordsByLength.find((token) => findMessageWordRanges(snippet, token)[0]) ??
-    wordsByLength[0] ??
-    query;
+  const long = tokens.words.toSorted((a, b) => b.length - a.length);
+  const word = long.find((token) => findMessageWordRanges(snippet, token)[0]) ?? long[0] ?? query;
   const words = findMessageWordRanges(snippet, word);
+  const exactRange = tokens.exact ? findSearchTokenRanges(snippet, query)[0] : undefined;
+  // An unquoted query's words have only whitespace between them.
+  const formatted =
+    exactRange !== undefined &&
+    tokens.words.length > 1 &&
+    findMessagePhrase(snippet.slice(exactRange.start, exactRange.end), tokens.words.join(" ")) ===
+      null;
   const shown =
-    (tokens.exact ? findSearchTokenRanges(snippet, query)[0] : undefined) ??
+    (formatted
+      ? words.find((range) => range.start >= exactRange.start && range.end <= exactRange.end)
+      : undefined) ??
+    exactRange ??
     (together ? findMessagePhrase(snippet, query) : null) ??
     // As search ranked it: a whole word ("Café"), then a word start ("Cafeteria"), then "decafe".
     words.find((range) => isMessageWordAt(snippet, range)) ??

@@ -43,8 +43,8 @@ type CodeFenceRenderer =
   | { readonly kind: "native" };
 
 export function codeFenceRenderer(fence: string, mathRenderingEnabled: boolean): CodeFenceRenderer {
-  if (fence === "math" && mathRenderingEnabled) return { kind: "math" };
   const name = fence.toLowerCase();
+  if (fence === "math" && mathRenderingEnabled) return { kind: "math" };
   if (NATIVE_HIGHLIGHT_FENCES.has(name)) return { kind: "native" };
   const language = resolveHighlightLanguage({ language: name });
   return language === "text" ? { kind: "native" } : { kind: "highlight", language };

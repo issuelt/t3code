@@ -119,6 +119,8 @@ export const PullRequestCheck = Schema.Struct({
   name: TrimmedNonEmptyString,
   status: PullRequestCheckStatus,
   phase: Schema.optional(PullRequestCheckPhase),
+  /** Stable across reads of the same failed attempt, distinct on retry. */
+  attemptId: Schema.optional(TrimmedNonEmptyString),
   description: Schema.NullOr(Schema.String),
   url: Schema.NullOr(Schema.String),
   required: Schema.optional(Schema.Boolean),
@@ -127,6 +129,8 @@ export const PullRequestCheck = Schema.Struct({
    * approval when that read fails, so nothing waits on it or counts it as passing.
    */
   placeholder: Schema.optional(Schema.Boolean),
+  /** Required but never reported, so the host's overall status leaves it out. */
+  unreported: Schema.optional(Schema.Boolean),
 }).check(Schema.makeFilter((check) => check.phase === undefined || check.status === "pending"));
 export type PullRequestCheck = typeof PullRequestCheck.Type;
 

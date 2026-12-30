@@ -153,6 +153,12 @@ it("advertises the instanceId and provider alternatives wherever an agent picks 
   }
 });
 
+it("tells agents which attachment ids t3_thread_launch accepts", () => {
+  expect(advertisedOptions(ProjectToolkit.tools.t3_thread_launch, ["attachments"])).toMatchObject({
+    description: expect.stringContaining("t3_attachment_prepare_upload"),
+  });
+});
+
 it("advertises null for t3_queue beforeRunId, which moves a queued message to the end", () => {
   const schema = advertisedJsonSchema(ThreadToolkit.tools.t3_queue) as {
     properties: Record<string, unknown>;

@@ -1,3 +1,4 @@
+import * as LaunchNotices from "../../LaunchNotices.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId, ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -109,6 +110,7 @@ it.effect("makes Home name a project and watches the thread before launching it"
       Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadShell: () => Effect.succeed(caller),
       }),
+      Layer.mock(LaunchNotices.LaunchNotices)({ watch: () => Effect.void }),
       Layer.mock(ThreadLaunch.ThreadLaunchService)({
         launch: (input) => {
           launched.push(input);
@@ -238,6 +240,7 @@ it.effect("launches for Home on a linked environment under a Home id, watched th
         capabilities: new Set(["orchestration" as const]),
       }),
       Layer.mock(ThreadManagement.ThreadManagementService)({}),
+      Layer.mock(LaunchNotices.LaunchNotices)({ watch: () => Effect.void }),
       Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
       Layer.mock(Project.ProjectService)({
         getById: (projectId) =>
@@ -384,6 +387,7 @@ const clientLaunchHarness = (input: {
         );
       },
     }),
+    Layer.mock(LaunchNotices.LaunchNotices)({ watch: () => Effect.void }),
     Layer.mock(ThreadLaunch.ThreadLaunchService)({
       checkWorktreeBase: input.checkWorktreeBase ?? (() => Effect.void),
       launch: (launch) => {

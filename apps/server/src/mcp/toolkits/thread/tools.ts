@@ -3,6 +3,7 @@ import {
   TrimmedNonEmptyString,
   RuntimeRequestId,
   ThreadId,
+  NodeId,
   RunId,
   NonNegativeInt,
 } from "@t3tools/contracts/baseSchemas";
@@ -11,6 +12,7 @@ import {
   OrchestrationV2ThreadForkSourcePoint,
   OrchestrationV2ContextTransfer,
   OrchestrationV2DispatchCommandResult,
+  OrchestrationV2RunStatus,
   ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -28,6 +30,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -128,7 +131,6 @@ const QueueTool = Tool.make("t3_queue", {
 
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
-  dependencies: [...commandTool.dependencies, ...homeRoutingDependencies],
   description:
     "Questions for this or another thread. list IDs, read by requestId, respond with answers. Only Home can list, read and decide approvals (decision), across environments.",
   parameters: Schema.Struct({
@@ -142,8 +144,25 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
   success: Schema.Union([
     FleetRequestsListResult,
     FleetRequestReadResult,
-    OrchestrationV2DispatchCommandResult,
+    Schema.Struct({
+      ...OrchestrationV2DispatchCommandResult.fields,
+      /** For a linked caller: the run the answer started or queued, unless a running turn took it. */
+      started: Schema.optional(
+        Schema.Struct({
+          runId: RunId,
+          status: OrchestrationV2RunStatus,
+          message: Schema.String,
+        }),
+      ),
+      /** The follow-up task recorded here for that run. */
+      taskId: Schema.optional(NodeId),
+    }),
   ]),
+  dependencies: [
+    ...commandTool.dependencies,
+    ...homeRoutingDependencies,
+    RemoteDelegation.RemoteDelegation,
+  ],
 })
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
@@ -157,7 +176,7 @@ const threadConfiguration = Schema.Struct({
 const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   ...commandTool,
   description:
-    "Read provider, model and modes for this or another thread. Set provider, model and options via modelSelection from orchestrator_capabilities. Permissions stay.",
+    "Read thread provider, model and modes. Set modelSelection from orchestrator_capabilities, keeping permissions.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -216,7 +235,7 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
 const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   ...commandTool,
   description:
-    "Run one scheduled task now. Needs a full-access or default caller. Returns its thread, or null if not started; success means started, not finished.",
+    "Start a scheduled task now (full-access or default). Returns thread on start, else null.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     taskId: ScheduledTaskId,
