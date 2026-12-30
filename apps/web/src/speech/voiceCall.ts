@@ -56,7 +56,6 @@ export function createVoiceCall(
   const playbackId = newMessageId();
   let playback = Promise.resolve();
   let generation = 0;
-  let lastSpoken = "";
   let echo = "";
   let download: CallDownload | undefined;
   let first = true;
@@ -78,7 +77,6 @@ export function createVoiceCall(
   const acknowledge = (text: string, current: number) => {
     if (current !== generation || signal.aborted || !hasAudioConsent()) return;
     waiting = true;
-    lastSpoken = text;
     phase("speaking");
     void readAloudController
       .start(playbackId, text, voice)
@@ -89,7 +87,7 @@ export function createVoiceCall(
         phase("thinking");
       });
   };
-  const say = (text: string, started?: () => void) => {
+  const say: Parameters<typeof callReplies>[0] = (text, started, range) => {
     const current = generation;
     window.clearTimeout(reminder);
     if (waiting) {
@@ -101,7 +99,6 @@ export function createVoiceCall(
       .then(async () => {
         if (signal.aborted || current !== generation) return;
         phase("speaking");
-        lastSpoken = text;
         const unsubscribe =
           started &&
           readAloudController.subscribe(() => {
@@ -109,7 +106,7 @@ export function createVoiceCall(
             if (state.id === playbackId && state.status === "playing") started();
           });
         try {
-          await readAloudController.start(playbackId, text, voice);
+          await readAloudController.start(playbackId, text, voice, range);
         } finally {
           unsubscribe?.();
         }
@@ -188,7 +185,7 @@ export function createVoiceCall(
   let preview: { last: Float32Array | undefined; text: Promise<string> } | undefined;
   const onPcm = callTurns(
     () => {
-      echo = readAloudController.getSnapshot().id === playbackId ? lastSpoken : "";
+      echo = readAloudController.getReadingText(playbackId) ?? "";
       replies.interrupt();
       silence();
       phase("recording");
