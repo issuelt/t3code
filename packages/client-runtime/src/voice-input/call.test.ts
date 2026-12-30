@@ -11,7 +11,15 @@ const context = {
 
 it("reads the first sentence once and holds a task result through an interruption", () => {
   const spoken: string[] = [];
-  const call = callReplies((text) => spoken.push(text));
+  const pending: Array<() => void> = [];
+  const call = callReplies((text, started) => {
+    if (started)
+      pending.push(() => {
+        started();
+        spoken.push(text);
+      });
+    else spoken.push(text);
+  });
   const runId = RunId.make("call");
   const userMessageId = MessageId.make("spoken");
   const runs = [{ id: runId, userMessageId }];
@@ -63,7 +71,16 @@ it("reads the first sentence once and holds a task result through an interruptio
   call.update(result);
   expect(spoken).toEqual(["One."]);
   call.resume();
+  expect(pending).toHaveLength(1);
+  pending.length = 0;
+  call.interrupt();
+  call.resume();
+  expect(pending).toHaveLength(1);
+  pending[0]!();
+  call.interrupt();
+  call.resume();
   call.update(result);
+  expect(pending).toHaveLength(1);
   expect(spoken).toEqual(["One.", "Tests passed."]);
 });
 

@@ -25,6 +25,7 @@ function systemPlayback(
   const systemVoice = speechSynthesis.getVoices().find((entry) => entry.voiceURI === voice) ?? null;
   // Chrome drops the events of an utterance nothing refers to.
   const utterances: SpeechSynthesisUtterance[] = [];
+  const ready = Promise.withResolvers<void>();
   const speech = createSystemSpeech({
     text,
     voice: JSON.stringify([voice, language]),
@@ -33,6 +34,7 @@ function systemPlayback(
       utterance.rate = isAppleWebKit(navigator.userAgent) ? appleSystemSpeechRate(speed) : speed;
       if (language !== "auto") utterance.lang = language;
       utterance.voice = systemVoice;
+      utterance.onstart = () => ready.resolve();
       utterance.onend = onDone;
       utterance.onerror = () =>
         onError(new Error("The system voice could not read this response."));
@@ -51,6 +53,7 @@ function systemPlayback(
       if (started) return;
       started = true;
       speech.speak();
+      await Promise.race([ready.promise, speech.finished]);
     },
     pause: () => speechSynthesis.pause(),
     stop: () => {

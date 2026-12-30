@@ -53,7 +53,7 @@ export function startVoiceCall(
     generation++;
     readAloudController.stopMessage(playbackId);
   };
-  const say = (text: string) => {
+  const say = (text: string, started?: () => void) => {
     const current = generation;
 
     playback = playback
@@ -61,7 +61,17 @@ export function startVoiceCall(
         if (signal.aborted || current !== generation) return;
         phase("speaking");
         lastSpoken = text;
-        await readAloudController.start(playbackId, text, voice);
+        const unsubscribe =
+          started &&
+          readAloudController.subscribe(() => {
+            const state = readAloudController.getSnapshot();
+            if (state.id === playbackId && state.status === "playing") started();
+          });
+        try {
+          await readAloudController.start(playbackId, text, voice);
+        } finally {
+          unsubscribe?.();
+        }
         if (signal.aborted || current !== generation) return;
         const result = readAloudController.getSnapshot();
         if (result.id === playbackId && result.status === "error") throw new Error(result.error);

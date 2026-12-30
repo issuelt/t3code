@@ -18,6 +18,7 @@ export async function callPlayback(
   }
   const reader = response.body.getReader();
   const playing = new Set<AudioBufferSourceNode>();
+  const ready = Promise.withResolvers<void>();
   const done = Promise.withResolvers<void>();
   let ended = false;
   let stopped = false;
@@ -58,8 +59,10 @@ export async function callPlayback(
       };
       next = Math.max(context.currentTime, next);
       source.start(next);
+      ready.resolve();
       next += buffer.duration;
     }
+    ready.resolve();
     ended = true;
     if (!playing.size) done.resolve();
   };
@@ -68,11 +71,16 @@ export async function callPlayback(
       await context.resume();
       if (started || stopped) return;
       started = true;
-      void pump().catch(done.reject);
+      void pump().catch((error) => {
+        ready.resolve();
+        done.reject(error);
+      });
+      await ready.promise;
     },
     pause: () => void context.suspend(),
     stop: () => {
       stopped = true;
+      ready.resolve();
       for (const source of playing) source.stop();
       void reader.cancel().catch(() => {});
       done.resolve();
