@@ -14,7 +14,9 @@ On web or desktop, a call sends your words as messages automatically. Other peop
 
 Starting a call in a new project chat creates a thread even if you hang up without speaking. If the chat needs a new worktree or a workspace choice, your first message starts the thread instead. The call prepares local speech models while you speak. You may hear a short wait message before the first answer.
 
-Speak over a reply to stop playback. If you ask another question before a reply arrives, the earlier reply stays in the chat without playing aloud. You can ask another question while a task runs. Providers with T3 delegation tools can start background tasks and report results in the chat. Open **Tasks** to see their status.
+You hear a short summary. The full reply stays in chat. Use **Read aloud** on the reply to hear the details. Speak over a reply to stop playback. If you ask another question before a reply arrives, the earlier reply stays in chat without playing aloud.
+
+With a provider that supports T3 delegation, try saying "Start a background task to check the build log." The call acknowledges your request before the model confirms whether the task started. Keep talking while it runs. You will hear a summary when the result arrives. Open **Tasks** to check progress.
 
 Click **End call** or leave the thread to stop the microphone and playback. A request for approval, input or a secret also ends the call. Enter secrets only in the secure prompt. Background tasks keep running. You can stop them in the thread.
 
