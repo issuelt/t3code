@@ -281,6 +281,7 @@ export const make = (input: {
             model: turn.modelSelection.model,
             cwd: turn.runtimePolicy.cwd,
             providerThreadId: turn.providerThread.id,
+            voiceCall: turn.message.voiceCall === true,
             pendingBackgroundTaskIds: (turn.providerThread.pendingBackgroundTasks ?? []).map(
               (task) => task.taskId,
             ),

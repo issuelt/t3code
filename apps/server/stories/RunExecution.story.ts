@@ -97,12 +97,26 @@ describe("Spec: Run Execution", () => {
         Story.emit(Provider.turnCompleted(child)),
         Story.runs(thread, ["completed", "running", "queued"]),
         Story.emit(Provider.turnCompleted(thread)),
-        Story.turnStarts(thread, /JOB_RESULT/u, { model: model === "work" ? "quick" : model }),
+        Story.call(Provider.startTurn, {
+          threadId: thread,
+          text: /JOB_RESULT/u,
+          model: model === "work" ? "quick" : model,
+          voiceCall: true,
+        }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
         Story.emit(Provider.assistantMessage(typedChild, "TYPED_RESULT")),
         Story.emit(Provider.turnCompleted(typedChild)),
         Story.runs(thread, ["completed", "completed", "running", "queued"]),
         Story.emit(Provider.turnCompleted(thread)),
-        Story.turnStarts(thread, /TYPED_RESULT/u, { model }),
+        Story.call(Provider.startTurn, {
+          threadId: thread,
+          text: /TYPED_RESULT/u,
+          model,
+          voiceCall: false,
+        }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
         Story.emit(Provider.turnCompleted(thread)),
         Story.projection(thread, (projection) => {
           assert.deepEqual(projection.thread.modelSelection, selected);

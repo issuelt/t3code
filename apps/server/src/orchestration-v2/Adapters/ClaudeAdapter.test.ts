@@ -7873,6 +7873,17 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       yield* h.claude.emitAndWait(wakeTaskStarted);
       yield* h.finishTurn();
 
+      const result = yield* h.buildTurnInput("Task complete.", {
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      yield* h.harness.session.startTurn({
+        ...result,
+        message: { ...result.message, voiceCall: true },
+      });
+      assert.strictEqual(h.claude.latestOptions(), reenabled);
+      yield* h.finishTurn();
+
       yield* Ref.set(promptSuggestions, false);
       yield* h.startTurn("Check again.");
       assert.strictEqual(h.claude.latestOptions(), reenabled);
