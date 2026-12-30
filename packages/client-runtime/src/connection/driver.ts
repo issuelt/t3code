@@ -93,6 +93,7 @@ const ROUTE_CHECK_HEAD_START_MS = 500;
 // even the one used last: a better-route check moves back to it if it answers.
 const NEARBY_ROUTE_GRACE_MS = 100;
 
+const OTHER_PAIRINGS_NANOS = Duration.toNanosUnsafe("5 seconds");
 const TICKET_ADDRESS_TTL_NANOS = Duration.toNanosUnsafe("1 hour");
 // How long a socket with headers has to open, and then to become ready, before a socket with a
 // ticket opens beside it. This is the most that a host which cannot handle one adds to a connect.
@@ -681,7 +682,10 @@ export const make = Effect.gen(function* () {
       Effect.catchIf(isEndedSignIn, (refusal) =>
         Effect.gen(function* () {
           const others = yield* otherPairings(entry, route).pipe(Effect.orElseSucceed(() => []));
+          const startedAt = yield* Clock.monotonicTimeNanos;
           for (const { id } of others) {
+            // Slow refusals must leave the setup time for the routes that follow.
+            if ((yield* Clock.monotonicTimeNanos) - startedAt > OTHER_PAIRINGS_NANOS) break;
             const result = yield* Effect.result(attempt(id));
             if (result._tag === "Success") return result.success;
             if (!isHostCredentialRefusal(result.failure)) return yield* result.failure;

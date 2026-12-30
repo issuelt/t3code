@@ -24,6 +24,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
@@ -556,6 +557,10 @@ export const make = Effect.gen(function* () {
     return Option.some(encoded);
   });
 
+  // Set while the last read could not show the saved catalog. A save would then start from an
+  // empty one, so it is refused until a read has seen what is there.
+  const hidden = yield* Ref.make(false);
+
   return DesktopConnectionCatalogStore.of({
     get: Effect.gen(function* () {
       const document = yield* readDocument(fileSystem, catalogPath);
@@ -563,12 +568,14 @@ export const make = Effect.gen(function* () {
         return yield* migrateLegacyCatalog;
       }
       if (!(yield* encryptionAvailable)) {
+        yield* Ref.set(hidden, true);
         return Option.none<string>();
       }
+      yield* Ref.set(hidden, false);
       return yield* decryptDocument(document.value);
     }).pipe(Effect.withSpan("desktop.connectionCatalogStore.get")),
     set: Effect.fn("desktop.connectionCatalogStore.set")(function* (catalog) {
-      if (!(yield* encryptionAvailable)) {
+      if ((yield* Ref.get(hidden)) || !(yield* encryptionAvailable)) {
         return false;
       }
       yield* keepUnreadableCatalog;

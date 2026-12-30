@@ -1496,6 +1496,7 @@ def pairing_checks():
     # Without its Keystore the app cannot read a sign-in, so a connection means nothing was tested.
     out_of_reach = not connects(since, seconds=8) and adb("shell", "getprop", "init.svc.keystore2").strip() == "stopped"
     shot("p3a-keystore-off")
+    since = utc_now()
     as_root("start keystore2")
     recovered = connects(since)
     listed = still_paired()

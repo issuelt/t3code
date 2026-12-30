@@ -877,6 +877,14 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           accessToken: access.access_token,
           expiresAtEpochMs: (yield* Clock.currentTimeMillis) + access.expires_in * 1_000,
         });
+        // Pairing again or removing the machine can finish while the host answers, and wins.
+        const latest = Option.getOrUndefined(yield* credentials.get(connection.connectionId));
+        if (
+          latest?._tag !== "DpopConnectionCredential" ||
+          latest.accessToken !== current.accessToken
+        ) {
+          return latest?._tag === "DpopConnectionCredential" ? latest : renewed;
+        }
         yield* credentials.put(connection.connectionId, renewed);
         return renewed;
       }),

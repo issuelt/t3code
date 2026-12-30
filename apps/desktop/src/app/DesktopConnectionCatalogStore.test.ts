@@ -134,6 +134,26 @@ describe("DesktopConnectionCatalogStore", () => {
     ),
   );
 
+  it.effect("does not save over a catalog that a locked keyring hid from the last read", () =>
+    Effect.gen(function* () {
+      const available = yield* Ref.make(true);
+      yield* withStore(
+        Effect.gen(function* () {
+          const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
+          const catalog = '{"schemaVersion":1,"targets":[]}';
+          assert.isTrue(yield* store.set(catalog));
+          yield* Ref.set(available, false);
+          assert.deepStrictEqual(yield* store.get, Option.none());
+          yield* Ref.set(available, true);
+          assert.isFalse(yield* store.set(emptyCatalog));
+          assert.deepStrictEqual(yield* store.get, Option.some(catalog));
+          assert.isTrue(yield* store.set(emptyCatalog));
+        }),
+        Ref.get(available),
+      );
+    }),
+  );
+
   it.effect("does not persist when secure storage is unavailable", () =>
     withStore(
       Effect.gen(function* () {
