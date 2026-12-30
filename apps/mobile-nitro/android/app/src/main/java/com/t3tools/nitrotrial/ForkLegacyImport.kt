@@ -373,7 +373,13 @@ internal object ForkLegacyImport {
     return true
   }
 
-  private fun nitroFile(context: Context, name: String) = File(File(context.cacheDir, "t3code"), name)
+  private fun nitroFile(context: Context, name: String): File {
+    val document = File(context.filesDir, name)
+    // A retry can precede Nitro moving an earlier build's file out of cache.
+    // Merge into the same file readDocumentFileMovedFromCache will read.
+    val cached = File(File(context.cacheDir, "t3code"), name)
+    return if (!document.exists() && cached.isFile) cached else document
+  }
 
   private fun write(target: File, document: JSONObject) {
     target.parentFile?.mkdirs()

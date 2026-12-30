@@ -121,7 +121,7 @@ export function EnvironmentsScreen() {
           </GroupedSection>
         )}
         {signedIn ? <AccountSection key="account" /> : null}
-        {catalog.entries.size < 2 ? null : (
+        {catalog.entries.size === 0 ? null : (
           <GroupedSection
             key="all"
             title={m(msg({ context: "section of settings for every machine" })`All environments`)}

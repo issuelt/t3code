@@ -178,7 +178,7 @@ export function SettingsEnvironmentsRouteScreen() {
               )}
             </SettingsSection>
           )}
-          {catalog.entries.size < 2 ? null : (
+          {catalog.entries.size === 0 ? null : (
             <SettingsSection
               title={gt({ context: "section of settings for every machine" })`All environments`}
             >
