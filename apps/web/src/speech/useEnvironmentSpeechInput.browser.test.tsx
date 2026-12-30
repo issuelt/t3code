@@ -1,5 +1,5 @@
 import { useLayoutEffect } from "react";
-import { expect, it, vi } from "vite-plus/test";
+import { assert, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -17,13 +17,18 @@ import { act, render, stubGlobal } from "../../test/render";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { VoiceInputSetup } from "../components/chat/VoiceInputSetup";
 import type { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
-import { useEnvironmentSpeechInput } from "./useEnvironmentSpeechInput";
+import {
+  useEnvironmentSpeechInput,
+  useVoiceTranscriptionDestination,
+} from "./useEnvironmentSpeechInput";
 import {
   chooseAudioDestination,
+  grantFirstLocalCall,
   chooseTranscriptCleanup,
   bindAudioGrant,
   pendingCloudAudioChoice,
 } from "./voiceConsent";
+import { createVoiceCall } from "./voiceCall";
 import { writeBrowserClientSettings } from "../clientPersistenceStorage";
 
 const mocks = vi.hoisted(() => ({
@@ -35,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   canDictate: new Set<string>(),
   prepared: new Map<string, unknown>(),
   primaryEnvironmentId: "primary-env",
+  local: false,
   statusRequests: [] as string[],
   statusUnavailable: false,
   statusTier: "accelerated" as "cpu" | "accelerated",
@@ -77,7 +83,10 @@ vi.mock("../state/session", () => ({
     return Option.some(prepared);
   },
 }));
-vi.mock("../state/clientHostEnvironment", () => ({ useIsClientHostEnvironment: () => false }));
+vi.mock("../state/clientHostEnvironment", () => ({
+  useIsClientHostEnvironment: (id: string | null) =>
+    mocks.local && id === mocks.primaryEnvironmentId,
+}));
 vi.mock("../state/environments", () => ({
   usePrimaryEnvironmentId: () => mocks.primaryEnvironmentId,
 }));
@@ -250,6 +259,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   if (!options.destination) localStorage.removeItem("t3code:voice-audio-grant:v1");
   chooseTranscriptCleanup(false);
   mocks.primaryEnvironmentId = "primary-env";
+  mocks.local = false;
   mocks.connected = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
   mocks.voiceCapable = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
   mocks.cloudVoiceCapable.clear();
@@ -342,6 +352,43 @@ function expectNoAudioSent() {
   expect(mocks.transcribeCalls).toEqual([]);
   expect(mocks.statusRequests).toEqual([]);
 }
+
+it("offers only the local host for a first call and respects a later opt-out", async () => {
+  setup();
+  let destination: ReturnType<typeof useVoiceTranscriptionDestination>;
+  function CallDestination() {
+    const current = useVoiceTranscriptionDestination("call");
+    useLayoutEffect(() => {
+      destination = current;
+    });
+    const { localDefaultEnvironmentId, prepared, grantId, label } = current;
+    return <output>{prepared && (localDefaultEnvironmentId || grantId) ? label : "Choose"}</output>;
+  }
+  await using screen = await render(<CallDestination />);
+  await expect.element(page.getByText("Choose")).toBeVisible();
+  mocks.local = true;
+  await screen.rerender(<CallDestination />);
+  await expect.element(page.getByText("primary-env")).toBeVisible();
+  expect(localStorage.getItem("t3code:voice-audio-grant:v1")).toBeNull();
+  const id = EnvironmentId.make(mocks.primaryEnvironmentId);
+  const saved = await act(() =>
+    pendingCloudAudioChoice({ kind: "cloud", provider: "openai", environmentId: id }),
+  );
+  const grant = await act(() => grantFirstLocalCall(id));
+  await act(() => saved());
+  expectNoAudioSent();
+  assert.isNotNull(grant);
+  const allowed = bindAudioGrant(grant);
+  expect(allowed()).toBe(true);
+  const call = createVoiceCall({ ...destination!, grantId: grant }, vi.fn(), vi.fn(), vi.fn());
+  expect(mocks.microphoneRequests).toEqual([]);
+  await act(() => setDestination(null));
+  await expect.element(page.getByText("Choose")).toBeVisible();
+  expect(allowed()).toBe(false);
+  expect(grantFirstLocalCall(id)).toBeNull();
+  call.start();
+  expect(mocks.microphoneRequests).toEqual([]);
+});
 
 it.each([["nothing is configured", {}]])(
   "opens destination setup without sending audio when %s",

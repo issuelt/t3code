@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   activeAudioChoice as activeChoice,
   AudioChoice,
@@ -66,6 +67,14 @@ function replaceChoice(choice: AudioChoice, previous = readChoice()) {
 
 export function chooseAudioDestination(destination: AudioDestination | null) {
   replaceChoice(destination ? { id: randomUUID(), destination } : "off");
+}
+
+export function grantFirstLocalCall(environmentId: EnvironmentId) {
+  const choice = readChoice();
+  if (activeChoice(choice, readSaveMarker(pendingGrant(choice)?.id)) !== null) return null;
+  const id = randomUUID();
+  replaceChoice({ id, destination: { kind: "environment", environmentId } });
+  return bindAudioGrant(id)() ? id : null;
 }
 
 export function pendingCloudAudioChoice(

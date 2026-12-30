@@ -27,8 +27,8 @@ export type CallPhase =
   | "thinking"
   | "speaking";
 
-export function startVoiceCall(
-  destination: Destination,
+export function createVoiceCall(
+  destination: Destination & { grantId: string },
   send: (id: MessageId, text: string, signal: AbortSignal) => Promise<void>,
   phase: (value: CallPhase) => void,
   failed: (reason: string) => void,
@@ -38,7 +38,7 @@ export function startVoiceCall(
   const { prepared, grantId, cloudModel, cloudProvider } = destination;
   const settings = getClientSettings();
   const voice = settings.readAloud;
-  const hasAudioConsent = grantId ? bindAudioGrant(grantId) : () => false;
+  const hasAudioConsent = bindAudioGrant(grantId);
   const playbackId = newMessageId();
   let playback = Promise.resolve();
   let generation = 0;
@@ -173,25 +173,29 @@ export function startVoiceCall(
         onText: () => {},
       })
     : createAppleSpeechVoiceInputPlatform(input);
-  if (prepared && !cloudProvider)
-    prewarmEnvironmentSpeech(prepared, runEnvironmentSpeech, hasAudioConsent);
-  readAloudController.stop();
-  if (voice.provider !== "system") primeAudio();
-  warmReadAloud(voice);
-  openCallAudio(playbackId, voice, signal);
   function stop() {
     if (signal.aborted) return;
     abort.abort();
     platform.cancelRecording();
     silence();
   }
-  const ready = platform.transcriber.prepare({ signal });
-  void Promise.all([ready, platform.recorder.prepareToRecordAsync(signal)])
-    .then(() => {
-      if (signal.aborted) return;
-      platform.recorder.record();
-      phase("listening");
-    })
-    .catch(fail);
-  return { stop, replies };
+  let ready: ReturnType<typeof platform.transcriber.prepare>;
+  function start() {
+    if (signal.aborted || !hasAudioConsent()) return;
+    if (prepared && !cloudProvider)
+      prewarmEnvironmentSpeech(prepared, runEnvironmentSpeech, hasAudioConsent);
+    readAloudController.stop();
+    if (voice.provider !== "system") primeAudio();
+    warmReadAloud(voice);
+    openCallAudio(playbackId, voice, signal);
+    ready = platform.transcriber.prepare({ signal });
+    void Promise.all([ready, platform.recorder.prepareToRecordAsync(signal)])
+      .then(() => {
+        if (signal.aborted) return;
+        platform.recorder.record();
+        phase("listening");
+      })
+      .catch(fail);
+  }
+  return { start, stop, replies, grantId };
 }

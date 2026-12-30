@@ -15,7 +15,8 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useVoiceTranscriptionDestination } from "~/speech/useEnvironmentSpeechInput";
-import { startVoiceCall, type CallPhase } from "~/speech/voiceCall";
+import { grantFirstLocalCall } from "~/speech/voiceConsent";
+import { createVoiceCall, type CallPhase } from "~/speech/voiceCall";
 import { useThreadProjection } from "~/state/entities";
 import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
@@ -38,13 +39,13 @@ type CallProps = {
 };
 
 export function VoiceCallButton(props: CallProps) {
-  const destination = useVoiceTranscriptionDestination();
+  const destination = useVoiceTranscriptionDestination("call");
   const voice = useClientSettings((settings) => settings.readAloud);
   return (
     <CallControls
       {...props}
       key={JSON.stringify([
-        destination.grantId,
+        destination.environmentId,
         voice,
         props.runtimeMode,
         props.selection.instanceId,
@@ -67,7 +68,7 @@ function CallControls(
     Schema.String,
   );
   const [open, setOpen] = useState(false);
-  const [call, setCall] = useState<ReturnType<typeof startVoiceCall> | null>(null);
+  const [call, setCall] = useState<ReturnType<typeof createVoiceCall> | null>(null);
   const [phase, setPhase] = useState<CallPhase>("starting");
   const { destination, onActiveChange } = props;
   const voice = useClientSettings((settings) => settings.readAloud);
@@ -77,10 +78,11 @@ function CallControls(
   const start = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const override = props.models.find((entry) => entry.slug === model);
   const ready = Boolean(
-    destination.grantId &&
+    (destination.grantId || destination.localDefaultEnvironmentId) &&
     (destination.prepared || destination.onDevice) &&
     voice.provider !== "off",
   );
+  if (call && call.grantId !== destination.grantId) setCall(null);
   const end = () => {
     call?.stop();
     setCall(null);
@@ -88,6 +90,7 @@ function CallControls(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release the microphone and audio queue when the thread or its recording grant goes away
   useLayoutEffect(() => {
     if (!call) return;
+    call.start();
     onActiveChange?.(true);
     return () => {
       call.stop();
@@ -134,10 +137,18 @@ function CallControls(
     },
   );
   const begin = () => {
+    const grantId =
+      destination.grantId ??
+      (destination.localDefaultEnvironmentId &&
+        grantFirstLocalCall(destination.localDefaultEnvironmentId));
+    if (!grantId) {
+      void navigate({ to: "/settings/voice" });
+      return;
+    }
     setOpen(false);
     setPhase("starting");
     setCall(
-      startVoiceCall(destination, send, setPhase, (description) => {
+      createVoiceCall({ ...destination, grantId }, send, setPhase, (description) => {
         setCall(null);
         toastManager.add({ type: "error", title: gt`Voice call ended`, description });
       }),
