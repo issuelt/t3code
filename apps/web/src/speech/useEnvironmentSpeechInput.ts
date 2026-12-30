@@ -161,28 +161,15 @@ type HookInput = {
  * Dictation audio leaves this device only for the environment the person chose, and the
  * recording is abandoned the moment that choice changes or its connection drops. Apple Speech
  * ("device") and `localDefaultEnvironmentId`, the environment on this same machine, keep audio
- * on the device; the latter becomes a grant only on a mic press.
+ * on the device; the latter becomes a grant only on a mic press or Start call.
  */
-export function useVoiceTranscriptionDestination() {
+export function useVoiceTranscriptionDestination(mode: "call" | "dictation" = "dictation") {
   const gt = useGT();
   const hydrated = useClientSettingsHydrated();
   const choice = useAudioChoice();
   const grant = choice === "off" ? null : choice;
   const appleSpeechAvailable = useAppleSpeechLocales().length > 0;
   const device = hydrated && grant?.destination.kind === "device";
-  const environmentId =
-    hydrated && grant && grant.destination.kind !== "device"
-      ? grant.destination.environmentId
-      : null;
-  const environmentPresentationAtom =
-    environmentId === null
-      ? NULL_PRESENTATION_ATOM
-      : environmentPresentations.presentationAtom(environmentId);
-  const environmentLabel = useAtomValue(
-    environmentPresentationAtom,
-    (presentation) => presentation?.entry.target.label ?? null,
-  );
-  const clientHost = useIsClientHostEnvironment(environmentId);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const primaryIsClientHost = useIsClientHostEnvironment(primaryEnvironmentId);
   const primaryTranscribes = useAtomValue(
@@ -192,6 +179,25 @@ export function useVoiceTranscriptionDestination() {
     (presentation) =>
       presentation?.serverConfig?.environment.capabilities.voiceTranscription === true,
   );
+  const localDefaultEnvironmentId =
+    hydrated && choice === null && primaryIsClientHost && primaryTranscribes
+      ? primaryEnvironmentId
+      : null;
+  const environmentId =
+    hydrated && grant && grant.destination.kind !== "device"
+      ? grant.destination.environmentId
+      : mode === "call"
+        ? localDefaultEnvironmentId
+        : null;
+  const environmentPresentationAtom =
+    environmentId === null
+      ? NULL_PRESENTATION_ATOM
+      : environmentPresentations.presentationAtom(environmentId);
+  const environmentLabel = useAtomValue(
+    environmentPresentationAtom,
+    (presentation) => presentation?.entry.target.label ?? null,
+  );
+  const clientHost = useIsClientHostEnvironment(environmentId);
   const connection = Option.getOrNull(usePreparedConnection(environmentId));
   const canDictate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const cloud = grant?.destination.kind === "cloud" ? grant.destination : undefined;
@@ -206,9 +212,7 @@ export function useVoiceTranscriptionDestination() {
   );
   return {
     ...(hydrated && choice === null ? { offerFirstRunSetup: true } : {}),
-    ...(hydrated && choice === null && primaryIsClientHost && primaryTranscribes
-      ? { localDefaultEnvironmentId: primaryEnvironmentId }
-      : {}),
+    ...(localDefaultEnvironmentId ? { localDefaultEnvironmentId } : {}),
     // The chosen environment runs on this machine.
     ...(clientHost ? { clientHost: true } : {}),
     environmentId,
