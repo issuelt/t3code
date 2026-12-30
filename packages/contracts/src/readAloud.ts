@@ -152,6 +152,7 @@ export type SpeechSynthesisModelInstall = typeof SpeechSynthesisModelInstall.Typ
 export const WORD_TIMING_MODEL_ID = "word-timing";
 /** An empty model loads the environment's default local model. */
 export const SpeechSynthesisPrepareRequest = Schema.Struct({
+  call: Schema.optionalKey(Schema.Literal(true)),
   model: Schema.String.check(Schema.isMaxLength(160)),
 });
 export const SpeechSynthesisModelRequest = Schema.Struct({

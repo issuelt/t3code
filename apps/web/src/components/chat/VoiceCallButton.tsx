@@ -1,4 +1,10 @@
-import { callModel } from "@t3tools/client-runtime/voice-input";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import {
+  callModel,
+  downloadEnvironmentSpeechModel,
+  downloadSpeechSynthesisModel,
+} from "@t3tools/client-runtime/voice-input";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -16,10 +22,14 @@ import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useVoiceTranscriptionDestination } from "~/speech/useEnvironmentSpeechInput";
 import { grantFirstLocalCall } from "~/speech/voiceConsent";
-import { createVoiceCall, type CallPhase } from "~/speech/voiceCall";
-import { useThreadProjection } from "~/state/entities";
+import { runEnvironmentSpeech } from "~/speech/runEnvironmentSpeech";
+import { useEnvironmentScope } from "~/state/session";
+import { createVoiceCall, type CallDownload, type CallPhase } from "~/speech/voiceCall";
+import { environmentPresentations } from "~/state/presentation";
+import { useQuietThreadShellSelector, useThreadProjection } from "~/state/entities";
 import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
+import { useSpeechModelSizeFormatter } from "../settings/SpeechModelComparison";
 import { Button } from "../ui/button";
 import { Popover, PopoverTrigger, PopoverPopup, PopoverTitle } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -46,6 +56,7 @@ export function VoiceCallButton(props: CallProps) {
       {...props}
       key={JSON.stringify([
         destination.environmentId,
+        destination.cloudProvider,
         voice,
         props.runtimeMode,
         props.selection.instanceId,
@@ -53,6 +64,16 @@ export function VoiceCallButton(props: CallProps) {
       destination={destination}
     />
   );
+}
+
+function CallSession({ threadRef, selection }: Pick<CallProps, "threadRef" | "selection">) {
+  useAtomMount(
+    threadEnvironment.voiceCall({
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId, modelSelection: selection },
+    }),
+  );
+  return null;
 }
 
 function CallControls(
@@ -69,6 +90,36 @@ function CallControls(
   );
   const [open, setOpen] = useState(false);
   const [call, setCall] = useState<ReturnType<typeof createVoiceCall> | null>(null);
+  const formatSize = useSpeechModelSizeFormatter();
+  const [missing, setMissing] = useState<CallDownload>();
+  const [downloading, setDownloading] = useState(false);
+  const created = useQuietThreadShellSelector(
+    call ? props.threadRef : null,
+    (shell) => shell !== null,
+  );
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const supportsCallSession = useAtomValue(
+    environmentPresentations.serverConfigsAtom,
+    (configs) => configs.get(environmentId)?.environment.capabilities.voiceCallSession === true,
+  );
+  const canDownload = useEnvironmentScope(
+    missing?.prepared.environmentId ?? null,
+    AuthSettingsWriteScope,
+  );
+  const download = async () => {
+    if (!missing || !canDownload) return;
+    setDownloading(true);
+    try {
+      const { prepared, modelId, kind } = missing;
+      if (kind === "transcription")
+        await runEnvironmentSpeech(downloadEnvironmentSpeechModel(prepared, modelId));
+      else await runEnvironmentSpeech(downloadSpeechSynthesisModel(prepared, modelId));
+      setMissing(undefined);
+    } catch {
+      toastManager.add({ type: "error", title: gt`Could not download the model` });
+    }
+    setDownloading(false);
+  };
   const [phase, setPhase] = useState<CallPhase>("starting");
   const { destination, onActiveChange } = props;
   const voice = useClientSettings((settings) => settings.readAloud);
@@ -101,14 +152,14 @@ function CallControls(
   useEffect(() => {
     if (call && projection) call.replies.update(projection);
   }, [call, projection]);
+  const front = callModel(
+    props.selection,
+    override ?? props.models.find((entry) => entry.slug === props.selection.model),
+  );
   const send = useStableCallback(
     async (messageId: MessageId, text: string, signal: AbortSignal) => {
       if (props.disabled) throw new Error(gt`Failed to send message.`);
       const workModel = props.selection;
-      const front = callModel(
-        workModel,
-        override ?? props.models.find((entry) => entry.slug === workModel.model),
-      );
       if (props.sendVoiceDraft) {
         if (!(await props.sendVoiceDraft({ threadId, messageId, text, front, workModel, signal })))
           throw new Error(gt`Could not start thread`);
@@ -148,10 +199,27 @@ function CallControls(
     setOpen(false);
     setPhase("starting");
     setCall(
-      createVoiceCall({ ...destination, grantId }, send, setPhase, (description) => {
-        setCall(null);
-        toastManager.add({ type: "error", title: gt`Voice call ended`, description });
-      }),
+      createVoiceCall(
+        { ...destination, grantId },
+        send,
+        setPhase,
+        (description, model) => {
+          setCall(null);
+          if (model) {
+            setMissing(model);
+            setOpen(true);
+            return;
+          }
+          toastManager.add({ type: "error", title: gt`Voice call ended`, description });
+        },
+        async (signal) => {
+          if (
+            props.sendVoiceDraft &&
+            !(await props.sendVoiceDraft({ threadId, workModel: props.selection, signal }))
+          )
+            throw new Error(gt`Could not start thread`);
+        },
+      ),
     );
   };
   if (call) {
@@ -166,6 +234,9 @@ function CallControls(
     const jobs = projection?.subagents.filter((job) => call.replies.owns(job.runId)) ?? [];
     return (
       <>
+        {supportsCallSession && canOperate && phase !== "starting" && created && (
+          <CallSession threadRef={props.threadRef} selection={front} />
+        )}
         <span role="status" className="text-xs text-muted-foreground">
           {labels[phase]}
         </span>
@@ -204,7 +275,13 @@ function CallControls(
     );
   }
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(value) => {
+        setOpen(value);
+        if (!value && !downloading) setMissing(undefined);
+      }}
+    >
       <PopoverTrigger
         render={
           <Button
@@ -223,7 +300,30 @@ function CallControls(
           <PopoverTitle>
             <T>Voice call</T>
           </PopoverTitle>
-          {ready ? (
+          {missing ? (
+            <>
+              <div role="alert" className="text-xs text-muted-foreground">
+                <div dir="auto" className="font-medium text-foreground">
+                  {missing.name}
+                </div>
+                <div>{gt`Not downloaded`}</div>
+                <div dir="auto">
+                  {missing.kind === "transcription" ? destination.label : gt`Read aloud`}
+                </div>
+              </div>
+              {canDownload ? (
+                <Button size="sm" disabled={downloading} onClick={() => void download()}>
+                  {downloading
+                    ? gt`Downloading…`
+                    : gt`Download ${{ size: formatSize(missing.size) }}`}
+                </Button>
+              ) : (
+                <Button size="sm" onClick={() => void navigate({ to: "/settings/voice" })}>
+                  <T>Voice settings</T>
+                </Button>
+              )}
+            </>
+          ) : ready ? (
             <>
               <p className="text-xs text-muted-foreground">{gt`When you pause, ${{ destination: destination.label ?? "" }} transcribes your speech and T3 sends the text. Speak to interrupt.`}</p>
               <Select value={override?.slug ?? ""} onValueChange={(value) => setModel(value ?? "")}>

@@ -232,7 +232,8 @@ type VoiceDraft = {
   readonly signal: AbortSignal;
 };
 
-export type SendVoiceDraft = (voice: VoiceDraft) => Promise<boolean>;
+type PrepareVoiceDraft = Pick<VoiceDraft, "threadId" | "workModel" | "signal">;
+export type SendVoiceDraft = (voice: VoiceDraft | PrepareVoiceDraft) => Promise<boolean>;
 
 function draftHasNonPromptContent(target: ComposerThreadTarget) {
   const draft = useComposerDraftStore.getState().getComposerDraft(target);
@@ -434,6 +435,9 @@ export function useComposerSend(input: ComposerSendInput) {
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
+  const prepareVoiceCall = useOrchestrationCommand(threadEnvironment.prepareVoiceCall, {
+    reportFailure: false,
+  });
   const startThreadTurn = useOrchestrationCommand(startComposerTurn, {
     reportFailure: false,
   });
@@ -2156,10 +2160,100 @@ export function useComposerSend(input: ComposerSendInput) {
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
   const captureDetachedSend = useStableCallback(() => onSend);
+  const promotionReady = isServerThread && !threadDetailLoading && !isSendBusy;
+  const pendingPromotion = useRef<(() => void) | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a launch RPC can finish before the thread subscription updates the composer's send handler
+  useLayoutEffect(() => {
+    if (promotionReady) pendingPromotion.current?.();
+  }, [promotionReady]);
+  const waitForPromotion = useStableCallback((signal: AbortSignal) => {
+    if (promotionReady || signal.aborted) return true;
+    return new Promise<boolean>((resolve) => {
+      const finish = (ready: boolean) => {
+        window.clearTimeout(timeout);
+        signal.removeEventListener("abort", cancel);
+        pendingPromotion.current = null;
+        resolve(ready);
+      };
+      const cancel = () => finish(false);
+      const timeout = window.setTimeout(cancel, 30_000);
+      pendingPromotion.current = () => finish(true);
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+  });
   const sendVoiceDraft: SendVoiceDraft = useStableCallback(
-    async (voice: VoiceDraft) =>
-      (await onSendWithRouting(undefined, "queue", "foreground", undefined, undefined, voice)) ===
-      true,
+    async (voice: VoiceDraft | PrepareVoiceDraft) => {
+      if ("messageId" in voice)
+        return (
+          (await onSendWithRouting(
+            undefined,
+            "queue",
+            "foreground",
+            undefined,
+            undefined,
+            voice,
+          )) === true
+        );
+      // Worktrees, managed folders and pending route choices need the normal first-send
+      // checks. A call must never silently select the project root in their place.
+      if (
+        !isLocalDraftThread ||
+        !draftId ||
+        !draftThread ||
+        !activeProject ||
+        activeProjectIsScratch ||
+        sendEnvMode !== "local" ||
+        activeThread?.worktreePath ||
+        readPendingWorkspaceDefault(draftId) ||
+        checkoutPullRequestUrlToLink(draftThread)
+      )
+        return true;
+      const context = composerRef.current?.getSendContext();
+      if (
+        !context ||
+        context.multipleModelSelections !== null ||
+        !modelSelectionsEqual(context.selectedModelSelection, voice.workModel) ||
+        voice.signal.aborted ||
+        activeThread?.id !== voice.threadId ||
+        currentRouteThreadKeyRef.current !== routeThreadKey ||
+        promptRef.current ||
+        composerDraftHasUserContent(
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+        ) ||
+        composerRef.current?.hasPendingAttachments()
+      )
+        return false;
+      const ref = scopeThreadRef(environmentId, voice.threadId);
+      const group = draftSendGroup(draftThread.group, environmentId);
+      markPromotedDraftThreadByRef(ref);
+      const result = await prepareVoiceCall({
+        environmentId,
+        input: {
+          threadId: voice.threadId,
+          projectId: activeProject.id,
+          title: m(msg("Voice call")),
+          modelSelection: voice.workModel,
+          runtimeMode,
+          branch: activeThreadBranch,
+          ...(group && { group }),
+        },
+      });
+      if (result._tag === "Failure") {
+        const error = squashAtomCommandFailure(result);
+        restoreFailedDraftThread(
+          draftId,
+          draftThread,
+          wasLaunchThreadIdTaken(error) ? newThreadId() : voice.threadId,
+        );
+        throw error;
+      }
+      // Moving off the draft route unmounts the microphone. A silent hangup has no
+      // first message to finish the promotion, so finish it when the call closes.
+      const finalize = () => finalizePromotedDraftThreadByRef(ref);
+      if (voice.signal.aborted || currentRouteThreadKeyRef.current !== routeThreadKey) finalize();
+      else voice.signal.addEventListener("abort", finalize, { once: true });
+      return waitForPromotion(voice.signal);
+    },
   );
   return { onSend: onSendWithRouting, captureDetachedSend, sendVoiceDraft };
 }

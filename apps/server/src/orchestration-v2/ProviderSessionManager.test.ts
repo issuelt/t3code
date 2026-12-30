@@ -1968,6 +1968,37 @@ it.effect.each([
     }),
 );
 
+it.effect("keeps a silent call ready before the first turn until its subscription closes", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const viewers = yield* ThreadViewers.ThreadViewers;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadId = ThreadId.make("silent-call");
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+        ],
+      });
+      yield* Effect.gen(function* () {
+        yield* viewers.call(threadId);
+        yield* manager
+          .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+          .pipe(Effect.scoped);
+        yield* viewers.call(threadId).pipe(Effect.scoped);
+        yield* TestClock.adjust("10 minutes");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+      }).pipe(Effect.scoped);
+      yield* TestClock.adjust("2 minutes");
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+    }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 120_000 })));
+  }),
+);
+
 it.effect.each([
   { resume: "native resume", supportsNativeResume: true, minutes: 2 },
   { resume: "native resume and a viewer", supportsNativeResume: true, viewed: true, minutes: 8 },

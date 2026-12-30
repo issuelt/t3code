@@ -336,6 +336,7 @@ export const make = Effect.gen(function* () {
       shellThreadFamilies: true,
       shellOlderSettled: true,
       wrappedHistory: true,
+      voiceCallSession: true,
       htmlPreviewTheme: true,
       agentFeedback: true,
       cloudMintKeyManifests: true,

@@ -433,6 +433,24 @@ export const removeEnvironmentSpeechModel = (prepared: PreparedConnection, model
     },
   });
 
+export const prepareCallTranscription = (prepared: PreparedConnection, canSend: () => boolean) =>
+  prepareTranscription(prepared, canSend, { call: "1" });
+
+const prepareTranscription = (
+  prepared: PreparedConnection,
+  canSend: () => boolean,
+  query: { call?: "1" },
+) =>
+  request({
+    group: "voice",
+    prepared,
+    canSend,
+    method: "POST",
+    timeoutMs: 2 * 60_000,
+    path: (urls) => urls.prepareModel({ query }),
+    run: ({ client, headers }) => client.prepareModel({ headers, query }),
+  });
+
 const prewarmEnvironmentSpeechModel = Effect.fn(
   "clientRuntime.voiceInput.prewarmEnvironmentSpeechModel",
 )(function* (prepared: PreparedConnection, canSend: () => boolean) {
@@ -440,15 +458,7 @@ const prewarmEnvironmentSpeechModel = Effect.fn(
   // An exclusive preparation would reject a recording started while the model loads.
   if (!status.supported || !status.supportsConcurrentPreparation) return true;
   if (status.modelUnloadTimeout === "immediately" || status.state === "missing-model") return false;
-  yield* request({
-    group: "voice",
-    prepared,
-    canSend,
-    method: "POST",
-    timeoutMs: 2 * 60_000,
-    path: (urls) => urls.prepareModel(),
-    run: ({ client, headers }) => client.prepareModel({ headers }),
-  });
+  yield* prepareTranscription(prepared, canSend, {});
   return true;
 });
 
@@ -573,14 +583,18 @@ export const speakSpeechMath = (
   });
 
 /** Loads the environment's local model ahead of playback; an empty model is its default. */
-export const prepareSpeechSynthesis = (prepared: PreparedConnection, model: string) =>
+export const prepareSpeechSynthesis = (prepared: PreparedConnection, model: string, call = false) =>
   request({
     group: "voice",
     prepared,
     method: "POST",
     path: (urls) => urls.prepareSynthesisModel(),
     timeoutMs: INFERENCE_OR_DOWNLOAD_TIMEOUT_MS,
-    run: ({ client, headers }) => client.prepareSynthesisModel({ headers, payload: { model } }),
+    run: ({ client, headers }) =>
+      client.prepareSynthesisModel({
+        headers,
+        payload: { model, ...(call && { call: true as const }) },
+      }),
   });
 
 /** The environment refused because another model's download, link or removal is running. */

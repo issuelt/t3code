@@ -1297,7 +1297,7 @@ export class LocalSpeechSynthesis extends Context.Service<
     ) => Effect.Effect<SpeechSynthesisCatalog, LocalSynthesisInstallError>;
     readonly cancel: (modelId: string) => Effect.Effect<SpeechSynthesisCatalog>;
     /** Loads an installed model ahead of playback, so the first reply starts sooner. */
-    readonly prepare: (modelId: string) => Effect.Effect<void>;
+    readonly prepare: (modelId: string, call?: boolean) => Effect.Effect<void>;
     /** Uses model files already on this machine, from a file or a folder to search. */
     readonly link: (
       source: string,
@@ -1913,17 +1913,64 @@ const make = Effect.gen(function* () {
     return loaded;
   });
 
-  const prepare = Effect.fn("LocalSpeechSynthesis.prepare")(function* (modelId: string) {
+  const primed = new WeakSet<LocalSynthesisModel>();
+  const primeCallModel = Effect.fn("LocalSpeechSynthesis.primeCallModel")(function* (
+    model: LocalSynthesisModel,
+  ) {
+    if (primed.has(model) || !model.backend.toLowerCase().startsWith("vulkan")) return;
+    // Even one-word replies use different Vulkan kernels at different phoneme
+    // lengths. Prime two short lengths and a sentence once, discarding the PCM.
+    yield* Effect.tryPromise({
+      try: () =>
+        model.stream(
+          {
+            lines: speechSentenceSpans("Yes. No. This is a short example sentence."),
+            options: { voice_id: KOKORO_VOICES[0]! },
+            pcmOnly: true,
+          },
+          () => {},
+        ),
+      catch: (cause) =>
+        new SpeechSynthesisError({ provider: "local", reason: "unavailable", cause }),
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: "15 seconds",
+        orElse: () =>
+          Effect.fail(
+            new SpeechSynthesisError({
+              provider: "local",
+              reason: "unavailable",
+              cause: "Speech preparation timed out",
+            }),
+          ),
+      }),
+      Effect.onError(() => unloadWorker),
+    );
+    primed.add(model);
+  });
+  const prepare = Effect.fn("LocalSpeechSynthesis.prepare")(function* (
+    modelId: string,
+    call = false,
+  ) {
     const definition = findDefinition(modelId);
     if (!definition) return;
-    if (worker?.model.alive && worker.modelId === definition.id) {
+    const prime = call && definition.id === "kokoro-82m";
+    if (
+      worker?.model.alive &&
+      worker.modelId === definition.id &&
+      (!prime || primed.has(worker.model))
+    ) {
       Queue.offerUnsafe(idleDeadlines, undefined);
       return;
     }
     const paths = yield* loadablePaths(definition);
     if (!paths) return;
     yield* permit
-      .withPermits(1)(ensureWorker(definition, paths))
+      .withPermits(1)(
+        ensureWorker(definition, paths).pipe(
+          Effect.tap((model) => (prime ? primeCallModel(model) : Effect.void)),
+        ),
+      )
       .pipe(
         Effect.andThen(Effect.sync(() => Queue.offerUnsafe(idleDeadlines, undefined))),
         Effect.catchTags({
@@ -1977,6 +2024,7 @@ const make = Effect.gen(function* () {
       .filter((line) => line.text.trim());
     // One encoder spans the whole reply, so PCM time is MP3 time.
     let spokenSeconds = 0;
+    primed.add(model);
     const spoken = model
       .stream(
         {

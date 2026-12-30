@@ -1,4 +1,6 @@
 import type { ReadAloudSettings } from "@t3tools/contracts/readAloud";
+import { prepareSpeechSynthesis } from "@t3tools/client-runtime/voice-input";
+import waitUrl from "../assets/call-wait.mp3";
 import { callPlayback } from "./callPlayback";
 import { getMessages } from "gt-react";
 import { prepareReadAloudMath } from "./readAloudMath";
@@ -78,26 +80,43 @@ const environmentReadAloud = createEnvironmentReadAloud({
 
 export const warmReadAloud = environmentReadAloud.warm;
 
-const calls = new Map<string, { context: AudioContext; signal: AbortSignal }>();
+export const CALL_WAIT_MESSAGE = "Just a moment while I get ready.";
+const calls = new Map<string, { context: AudioContext | undefined; signal: AbortSignal }>();
+
+export async function missingCallVoice(settings: ReadAloudSettings, signal: AbortSignal) {
+  if (settings.provider !== "local") return;
+  const { catalog, model, prepared } = await environmentReadAloud.primeCatalog(settings, signal);
+  const entry = catalog.models.find((item) => item.id === model);
+  if (entry?.install && entry.install.state !== "installed")
+    return {
+      kind: "voice" as const,
+      prepared,
+      modelId: model,
+      name: entry.name,
+      size: entry.install.size,
+    };
+  void runEnvironmentSpeech(prepareSpeechSynthesis(prepared, model, true), { signal }).catch(
+    () => {},
+  );
+}
 
 export function openCallAudio(id: string, settings: ReadAloudSettings, signal: AbortSignal) {
-  if (settings.provider !== "local" || typeof AudioContext === "undefined") return;
-  let context: AudioContext;
+  if (settings.provider !== "local") return;
+  let context: AudioContext | undefined;
   try {
     context = new AudioContext({ latencyHint: "interactive" });
+    void context.resume().catch(() => {});
   } catch {
-    return;
+    // Use the primed audio element when the browser cannot allocate another context.
   }
-  void context.resume().catch(() => {});
   calls.set(id, { context, signal });
-  void environmentReadAloud.primeCatalog(settings, signal).catch(() => {});
   const timer = window.setInterval(() => warmReadAloud(settings), 5 * 60_000);
   signal.addEventListener(
     "abort",
     () => {
       calls.delete(id);
       window.clearInterval(timer);
-      void context.close();
+      void context?.close();
     },
     { once: true },
   );
@@ -121,9 +140,39 @@ export const readAloudController = createReadAloudController(
     if (settings.provider === "system")
       return systemPlayback(text, settings.voice, settings.speed, settings.language);
     const call = id && !from ? calls.get(id) : undefined;
-    const speech = await environmentReadAloud.start(text, settings, signal, from, call?.signal);
+    if (call && text.trim() === CALL_WAIT_MESSAGE) {
+      // Local synthesis is single-threaded. The wait line must never queue ahead of the answer.
+      const audio = (speechAudio ??= new Audio());
+      const done = Promise.withResolvers<void>();
+      const finish = () => done.resolve();
+      audio.onended = finish;
+      audio.onerror = finish;
+      audio.src = waitUrl;
+      audio.playbackRate = 1;
+      return {
+        play: () => audio.play(),
+        pause: () => audio.pause(),
+        stop: () => {
+          finish();
+          if (audio.onended !== finish) return;
+          audio.onended = null;
+          audio.onerror = null;
+          audio.pause();
+          audio.removeAttribute("src");
+          audio.load();
+        },
+        finished: done.promise,
+      };
+    }
+    const speech = await environmentReadAloud.start(
+      text,
+      settings,
+      signal,
+      from,
+      call?.context ? call.signal : undefined,
+    );
     signal.throwIfAborted();
-    if (call && speech.rate(settings.speed) === 1) {
+    if (call?.context && speech.rate(settings.speed) === 1) {
       const playback = await callPlayback(call.context, speech.url, signal);
       if (playback) return playback;
     }

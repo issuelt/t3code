@@ -218,6 +218,7 @@ import {
   ProviderUploadFeedbackInput,
   ProviderUploadFeedbackResult,
 } from "./provider.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { ProviderInstanceId, ProviderInstanceMutation } from "./providerInstance.ts";
 import {
   IssueCandidates,
@@ -850,6 +851,7 @@ export const WS_METHODS = {
   worktreeSetupCancel: "worktreeSetup.cancel",
   subscribeTerminalMetadata: "subscribeTerminalMetadata",
   subscribePreviewEvents: "subscribePreviewEvents",
+  subscribeVoiceCall: "subscribeVoiceCall",
   subscribeHtmlPreviewTheme: "subscribeHtmlPreviewTheme",
   subscribeDiscoveredLocalServers: "subscribeDiscoveredLocalServers",
   subscribeDeviceState: "subscribeDeviceState",
@@ -2374,6 +2376,13 @@ const WsSubscribePreviewEventsRpc = Rpc.make(WS_METHODS.subscribePreviewEvents, 
   stream: true,
 });
 
+const WsSubscribeVoiceCallRpc = Rpc.make(WS_METHODS.subscribeVoiceCall, {
+  payload: Schema.Struct({ threadId: ThreadId, modelSelection: ModelSelection }),
+  success: Schema.Literal(true),
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsSubscribeHtmlPreviewThemeRpc = Rpc.make(WS_METHODS.subscribeHtmlPreviewTheme, {
   payload: Schema.Struct({ threadId: ThreadId, theme: HtmlPreviewTheme }),
   success: Schema.Literal(true),
@@ -3147,6 +3156,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsHomeActivityRpc,
   WsHomeStartFreshRpc,
   WsSubscribePreviewEventsRpc,
+  WsSubscribeVoiceCallRpc,
   WsSubscribeHtmlPreviewThemeRpc,
   WsPreviewStopLocalServerRpc,
   WsSubscribeDiscoveredLocalServersRpc,

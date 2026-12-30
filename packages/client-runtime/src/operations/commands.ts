@@ -887,6 +887,30 @@ export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(fu
   });
 });
 
+export const prepareVoiceCall = Effect.fn("EnvironmentCommands.prepareVoiceCall")(function* (
+  input: ThreadCommandInput & {
+    projectId: ProjectId;
+    modelSelection: ModelSelection;
+    title: string;
+    runtimeMode: RuntimeMode;
+    branch: string | null;
+    group?: ThreadGroup;
+  },
+) {
+  return yield* request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+    commandId: yield* allocateCommandId(input),
+    creationSource: "web",
+    threadId: input.threadId,
+    projectId: input.projectId,
+    title: input.title,
+    modelSelection: input.modelSelection,
+    runtimeMode: input.runtimeMode,
+    interactionMode: "default",
+    workspaceStrategy: { type: "root", ...(input.branch && { branch: input.branch }) },
+    ...(input.group && { group: input.group }),
+  });
+});
+
 // Servers without native resume dispatch command.text verbatim; newer ones clear
 // it when manualContinuationOfRunId is set.
 const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";

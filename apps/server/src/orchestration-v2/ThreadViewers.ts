@@ -1,3 +1,7 @@
+import type { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import type { HtmlPreviewTheme } from "@t3tools/contracts/preview";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -5,11 +9,27 @@ import * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+type CallSession = {
+  readonly modelSelection: ModelSelection;
+  readonly runtimeMode: RuntimeMode;
+  readonly providerSessionId: ProviderSessionId;
+};
+
 export class ThreadViewers extends Context.Service<
   ThreadViewers,
   {
     /** Counts a client viewing `threadId` until the enclosing scope closes. */
     readonly view: (threadId: string) => Effect.Effect<void, never, Scope.Scope>;
+    readonly call: (
+      threadId: string,
+      session?: CallSession,
+    ) => Effect.Effect<void, never, Scope.Scope>;
+    readonly isCalling: (threadId: string) => boolean;
+    readonly callSession: (
+      threadId: string,
+      modelSelection: ModelSelection,
+      mode: RuntimeMode,
+    ) => ProviderSessionId | undefined;
     readonly whenViewed: (threadId: string) => Effect.Effect<void>;
     readonly isViewed: (threadId: string) => boolean;
     readonly previewTheme: (threadId: string) => HtmlPreviewTheme | undefined;
@@ -19,6 +39,7 @@ export class ThreadViewers extends Context.Service<
 
 export const layer = Layer.sync(ThreadViewers, () => {
   const viewers = new Map<string, number>();
+  const calls = new Map<string, Set<{ session: CallSession | undefined }>>();
   const waiting = new Map<string, Set<() => void>>();
   const previewThemes = new Map<string, Set<HtmlPreviewTheme>>();
   return ThreadViewers.of({
@@ -40,6 +61,31 @@ export const layer = Layer.sync(ThreadViewers, () => {
           }),
       );
     }),
+    call: Effect.fn("ThreadViewers.call")((id, session) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const active = calls.get(id) ?? new Set();
+          const subscription = { session };
+          active.add(subscription);
+          calls.set(id, active);
+          return subscription;
+        }),
+        (subscription) =>
+          Effect.sync(() => {
+            const active = calls.get(id);
+            active?.delete(subscription);
+            if (!active?.size) calls.delete(id);
+          }),
+      ).pipe(Effect.asVoid),
+    ),
+    isCalling: (id) => calls.has(id),
+    callSession: (id, model, mode) => {
+      for (const { session } of calls.get(id) ?? []) {
+        if (session?.runtimeMode === mode && modelSelectionsEqual(session.modelSelection, model))
+          return session.providerSessionId;
+      }
+      return undefined;
+    },
     whenViewed: Effect.fn("ThreadViewers.whenViewed")((threadId) =>
       Effect.callback<void>((resume) => {
         if (viewers.has(threadId)) return resume(Effect.void);
