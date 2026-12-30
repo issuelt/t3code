@@ -1033,16 +1033,26 @@ private object AndroidSecureStore {
   private fun prefs(context: Context = AndroidHost.context.applicationContext) =
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-  /** Null only when the key is gone for good. A Keystore that does not answer throws. */
-  private fun existingKey(): SecretKey? =
+  private fun loadKey(): SecretKey? =
     KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }.getKey(KEY_ALIAS, null) as? SecretKey
 
-  private fun secretKey(): SecretKey {
-    existingKey()?.let { return it }
+  /** Null only when the key is gone for good. A Keystore that does not answer throws. */
+  private fun existingKey(): SecretKey? {
+    loadKey()?.let { return it }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return null
+    // Before Android 12 a Keystore that does not answer also looks like a missing key. Making a
+    // key fails then, so once that works a second look can be believed.
+    generateKey("$KEY_ALIAS.probe")
+    return loadKey()
+  }
+
+  private fun secretKey(): SecretKey = existingKey() ?: generateKey(KEY_ALIAS)
+
+  private fun generateKey(alias: String): SecretKey {
     val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
     generator.init(
       KeyGenParameterSpec.Builder(
-        KEY_ALIAS,
+        alias,
         KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
       )
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM)

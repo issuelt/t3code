@@ -53,8 +53,10 @@ import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
 export class ConnectionResolver extends Context.Service<
   ConnectionResolver,
   {
+    /** `credentialId` signs in to a paired address with another pairing of the same machine. */
     readonly prepare: (
       entry: ConnectionCatalogEntry,
+      credentialId?: string,
     ) => Effect.Effect<PreparedSocket, ConnectionAttemptError>;
     /**
      * Authorizes a socket without the orchestration protocol gate, for hosts
@@ -123,6 +125,7 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
 
   return Effect.fn("clientRuntime.connection.broker.bearer")(function* (
     entry: ConnectionCatalogEntry & { readonly target: BearerConnectionTarget },
+    credentialId = credentialConnectionId(entry.target.connectionId),
   ) {
     const target = entry.target;
     const profile = yield* Effect.fromOption(entry.profile, () =>
@@ -149,7 +152,7 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
       });
       return authorized;
     }
-    const credential = yield* credentials.get(credentialConnectionId(target.connectionId)).pipe(
+    const credential = yield* credentials.get(credentialId).pipe(
       Effect.flatMap(
         Option.match({
           onNone: () => Effect.fail(credentialMissingError(target.connectionId)),
@@ -160,7 +163,7 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
     return credential._tag === "DpopConnectionCredential"
       ? yield* remote.authorizeDirectDpop({
           expectedEnvironmentId: target.environmentId,
-          connectionId: credentialConnectionId(target.connectionId),
+          connectionId: credentialId,
           httpBaseUrl: profile.httpBaseUrl,
           wsBaseUrl: profile.wsBaseUrl,
         })
@@ -266,6 +269,7 @@ export const make = Effect.gen(function* () {
 
   const authorize = Effect.fn("clientRuntime.connection.broker.authorize")(function* (
     entry: ConnectionCatalogEntry,
+    credentialId?: string,
   ): Effect.fn.Return<
     HeadersOrTicketOr<Omit<PreparedConnection, "target">>,
     ConnectionAttemptError
@@ -280,7 +284,7 @@ export const make = Effect.gen(function* () {
         case "PrimaryConnectionTarget":
           return primary(target);
         case "BearerConnectionTarget":
-          return bearer({ ...entry, target });
+          return bearer({ ...entry, target }, credentialId);
         case "RelayConnectionTarget":
           return relay(target);
         case "SshConnectionTarget":
@@ -331,8 +335,9 @@ export const make = Effect.gen(function* () {
 
   const prepare = Effect.fn("clientRuntime.connection.broker.prepare")(function* (
     entry: ConnectionCatalogEntry,
+    credentialId?: string,
   ) {
-    const authorized = yield* authorize(entry);
+    const authorized = yield* authorize(entry, credentialId);
     const finish = (socket: Omit<PreparedConnection, "target">) =>
       completeForOrchestration(entry.target, socket);
     return "withTicket" in authorized

@@ -1402,7 +1402,7 @@ def phone_sessions():
 
 
 def utc_now():
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def connects(since, sessions=None, seconds=90):
@@ -1493,7 +1493,8 @@ def pairing_checks():
     as_root("stop keystore2")
     since = utc_now()
     launch()
-    time.sleep(10)
+    # Without its Keystore the app cannot read a sign-in, so a connection means nothing was tested.
+    out_of_reach = not connects(since, seconds=8) and adb("shell", "getprop", "init.svc.keystore2").strip() == "stopped"
     shot("p3a-keystore-off")
     as_root("start keystore2")
     recovered = connects(since)
@@ -1502,8 +1503,8 @@ def pairing_checks():
     since = utc_now()
     launch()
     kept = connects(since) and still_paired()
-    record("p3", "p3-keystore", recovered and listed and kept and set(phone_sessions()) == before,
-           f"connected once the Keystore was back={recovered}; listed={listed}; kept on the next launch={kept}; "
+    record("p3", "p3-keystore", out_of_reach and recovered and listed and kept and set(phone_sessions()) == before,
+           f"Keystore off and no sign-in={out_of_reach}; connected once the Keystore was back={recovered}; listed={listed}; kept on the next launch={kept}; "
            f"new sign-ins={len(set(phone_sessions()) - before)}; texts={all_texts()[:20]}")
 
     # p4. The phone restarts.

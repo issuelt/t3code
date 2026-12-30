@@ -5,7 +5,6 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -15,11 +14,7 @@ import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 
-import type {
-  ConnectionCatalogEntry,
-  ConnectionRoute,
-  DpopConnectionCredential,
-} from "./catalog.ts";
+import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
 import type {
   ConnectionAttemptError,
   ConnectionAttemptStage,
@@ -655,42 +650,46 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * Gives a route whose pairing ended the newest key-bound one this device has for the same
-   * machine. A pairing belongs to the machine, not to the address it was made on. Only a key-bound
-   * token moves: whoever reads it off a plain HTTP address cannot use it. One paired over
-   * T3 Connect stays where a sign-out removes it.
+   * The other key-bound pairings this device has with the same machine, newest first. A pairing
+   * belongs to the machine, not to the address it was made on. Bearer tokens stay where they were
+   * paired: whoever reads one off a plain HTTP address could use it.
    */
-  const adoptPairing = Effect.fnUntraced(function* (
+  const otherPairings = Effect.fnUntraced(function* (
     entry: ConnectionCatalogEntry,
     route: ConnectionRoute,
   ) {
     const ownId = credentialConnectionId(connectionRouteId(route.target));
     const pairedIds = pairedCredentialIds(connectionRoutes(entry));
-    if (!pairedIds.includes(ownId)) return false;
-    const own = Option.getOrUndefined(yield* credentials.get(ownId));
-    let newest: DpopConnectionCredential | undefined;
+    if (!pairedIds.includes(ownId)) return [];
+    const found: Array<{ readonly id: string; readonly expiresAtEpochMs: number }> = [];
     for (const id of pairedIds) {
       if (id === ownId) continue;
-      const other = Option.getOrUndefined(yield* credentials.get(id));
-      if (other?._tag !== "DpopConnectionCredential") continue;
-      if (newest === undefined || other.expiresAtEpochMs > newest.expiresAtEpochMs) newest = other;
+      const credential = Option.getOrUndefined(yield* credentials.get(id));
+      if (credential?._tag !== "DpopConnectionCredential") continue;
+      found.push({ id, expiresAtEpochMs: credential.expiresAtEpochMs });
     }
-    if (newest === undefined || Equal.equals(own, newest)) return false;
-    yield* credentials.put(ownId, newest);
-    return true;
+    return found.sort((left, right) => right.expiresAtEpochMs - left.expiresAtEpochMs);
   });
 
-  const retryWithOtherPairing =
-    (entry: ConnectionCatalogEntry, route: ConnectionRoute) =>
-    <A, R>(attempt: Effect.Effect<A, ConnectionAttemptError, R>) =>
-      attempt.pipe(
-        Effect.catchIf(isEndedSignIn, (refusal) =>
-          adoptPairing(entry, route).pipe(
-            Effect.orElseSucceed(() => false),
-            Effect.flatMap((adopted) => (adopted ? attempt : Effect.fail(refusal))),
-          ),
-        ),
-      );
+  /** Signs in with the route's own pairing, and with the machine's others once that one ended. */
+  const withPairings = <A, R>(
+    entry: ConnectionCatalogEntry,
+    route: ConnectionRoute,
+    attempt: (credentialId?: string) => Effect.Effect<A, ConnectionAttemptError, R>,
+  ) =>
+    attempt().pipe(
+      Effect.catchIf(isEndedSignIn, (refusal) =>
+        Effect.gen(function* () {
+          const others = yield* otherPairings(entry, route).pipe(Effect.orElseSucceed(() => []));
+          for (const { id } of others) {
+            const result = yield* Effect.result(attempt(id));
+            if (result._tag === "Success") return result.success;
+            if (!isHostCredentialRefusal(result.failure)) return yield* result.failure;
+          }
+          return yield* refusal;
+        }),
+      ),
+    );
 
   const connect = Effect.fn("ConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
@@ -705,13 +704,13 @@ export const make = Effect.gen(function* () {
     });
     yield* reportProgress({ stage: "preparing" });
     const dial = Effect.fnUntraced(
-      function* (route: ConnectionRoute) {
+      function* (route: ConnectionRoute, credentialId?: string) {
         yield* reportProgress({ stage: "preparing", target: route.target });
         // From before the address is checked, so that a renewed token does not outlive the check.
         const network = networkChange;
         // A failed route must not be blamed for time the next route's check spends.
         const socket = yield* resolver
-          .prepare(routeEntry(entry, route))
+          .prepare(routeEntry(entry, route), credentialId)
           .pipe(Effect.tapError(() => reportProgress({ stage: "preparing" })));
         const address = routeHttpBaseUrl(route);
         const { prepared, session } =
@@ -757,7 +756,7 @@ export const make = Effect.gen(function* () {
     return yield* connectOverRoutes(
       entry,
       (route) => checkRoute(entry, route),
-      (route) => dial(route).pipe(retryWithOtherPairing(entry, route)),
+      (route) => withPairings(entry, route, (credentialId) => dial(route, credentialId)),
       routeOrder,
       options,
     );
@@ -768,9 +767,11 @@ export const make = Effect.gen(function* () {
       sendsTokenInClear(connectionRoutes(entry), route)
         ? Effect.succeed("silent" as const)
         : checkRoute(entry, route),
-      resolver
-        .prepare(routeEntry(entry, route))
-        .pipe(Effect.flatMap(ConnectionResolver.withTicket), retryWithOtherPairing(entry, route)),
+      withPairings(entry, route, (credentialId) =>
+        resolver
+          .prepare(routeEntry(entry, route), credentialId)
+          .pipe(Effect.flatMap(ConnectionResolver.withTicket)),
+      ),
     ).pipe(Effect.withSpan("ConnectionDriver.preflight"));
 
   return ConnectionDriver.of({ connect, preflight, checkHost });

@@ -5,30 +5,30 @@ import * as Effect from "effect/Effect";
 import type { HostRef } from "../testkit/story/Runner.ts";
 import * as Story from "../testkit/story/Story.ts";
 
-const { Auth, Connection, Onboarding } = Story;
+const { Auth, Connection } = Story;
 
 const LAN = "http://192.168.1.60:3773";
 const TAILNET = "http://100.101.102.60:3773";
+const SECOND_TAILNET = "http://100.101.102.61:3773";
 
 const defineBox = (id: string) =>
   Story.Host.define(id, {
     label: "Studio Mac",
     httpBaseUrl: LAN,
-    aliasOrigins: [TAILNET],
+    aliasOrigins: [TAILNET, SECOND_TAILNET],
     dpopEnabled: true,
   });
 
-/** The host refuses these tokens the way it refuses a session past its last day, and takes any other. */
-const refuseTokens = (
-  box: HostRef,
-  tokens: ReadonlyArray<string>,
-  credentialFailureReason: "session_expired" | "session_revoked" = "session_expired",
-) =>
-  Story.Host.configure(box, `refuse ${tokens.join(", ")} (${credentialFailureReason})`, (host) =>
+type Refusal = "session_expired" | "session_revoked";
+
+/** The host refuses these tokens for their reason, and takes any other. */
+const refuseTokens = (box: HostRef, refusals: Readonly<Record<string, Refusal>>) =>
+  Story.Host.configure(box, `refuse ${Object.keys(refusals).join(", ")}`, (host) =>
     host.setHttpHandler("/api/auth/websocket-ticket/rpc", ({ headers }) =>
       Effect.sync(() => {
         const presented = headers.get("authorization")?.split(" ")[1] ?? "";
-        return tokens.includes(presented)
+        const credentialFailureReason = refusals[presented];
+        return credentialFailureReason !== undefined
           ? Response.json(
               {
                 _tag: "EnvironmentAuthInvalidError",
@@ -74,17 +74,38 @@ describe("Spec: a paired machine stays paired", () => {
       const box = defineBox("env-two-pairings");
       return Story.make({ name: "ended-pairing-heals", hosts: [box] })(
         ...pairedTwice(box),
-        refuseTokens(box, ["old-wifi-token"]),
+        refuseTokens(box, { "old-wifi-token": "session_expired" }),
         tailscaleOff(box),
         Story.Client.restart(),
         Connection.stepUntil(box, { step: "500 millis", maxSteps: 40, connected: true }),
         Connection.expectState(box, { phase: "connected", prepared: { httpBaseUrlContains: LAN } }),
-        Onboarding.expectStorage(box, {
-          credential: { connectionId: lanId(box), tag: "DpopConnectionCredential" },
+        // Nothing is copied, so a new pairing for this address is never overwritten.
+        Connection.expectStorage(box, {
+          bearerCredential: { connectionId: lanId(box), token: "old-wifi-token" },
         }),
       );
     },
   );
+
+  it.effect("goes on to an older pairing when the newest one was revoked", () => {
+    const box = defineBox("env-newest-revoked");
+    return Story.make({ name: "older-pairing-still-works", hosts: [box] })(
+      ...pairedTwice(box),
+      Story.Client.registerBearer(box, { httpBaseUrl: SECOND_TAILNET }),
+      Story.Client.awaitConnected(box),
+      Auth.seedDirectDpop(box, {
+        connectionId: `bearer:${box.environmentId}:${SECOND_TAILNET}`,
+        accessToken: "newest",
+        expiresInMs: 7_200_000,
+      }),
+      refuseTokens(box, { "old-wifi-token": "session_expired", newest: "session_revoked" }),
+      tailscaleOff(box),
+      Connection.setEndpoint(box, { origin: SECOND_TAILNET, httpSilent: true, socketSilent: true }),
+      Story.Client.restart(),
+      Connection.stepUntil(box, { step: "500 millis", maxSteps: 40, connected: true }),
+      Connection.expectState(box, { phase: "connected", prepared: { httpBaseUrlContains: LAN } }),
+    );
+  });
 
   it.effect("a better-route check heals the Wi-Fi pairing while Tailscale is still on", () => {
     const box = defineBox("env-heals-early");
@@ -94,7 +115,7 @@ describe("Spec: a paired machine stays paired", () => {
       Story.Client.restart(),
       Connection.stepUntil(box, { step: "500 millis", maxSteps: 40, connected: true }),
       Connection.expectState(box, { prepared: { httpBaseUrlContains: TAILNET } }),
-      refuseTokens(box, ["old-wifi-token"]),
+      refuseTokens(box, { "old-wifi-token": "session_expired" }),
       reachable(box, LAN),
       Story.Network.wakeup("network-changed"),
       Connection.stepUntil(box, { step: "1 second", maxSteps: 90, preparedUrlIncludes: LAN }),
@@ -113,7 +134,7 @@ describe("Spec: a paired machine stays paired", () => {
       Story.Client.awaitConnected(box, { minGeneration: 1 }),
       Story.Client.registerBearer(box, { httpBaseUrl: TAILNET, bearerToken: "tailnet-token" }),
       Story.Client.awaitConnected(box),
-      refuseTokens(box, ["wifi-token"]),
+      refuseTokens(box, { "wifi-token": "session_expired" }),
       tailscaleOff(box),
       Story.Client.restart(),
       Connection.stepUntil(box, { step: "500 millis", maxSteps: 60, phase: "blocked" }),
@@ -131,7 +152,7 @@ describe("Spec: a paired machine stays paired", () => {
     const box = defineBox("env-revoked");
     return Story.make({ name: "revoked-pairing-stays-revoked", hosts: [box] })(
       ...pairedTwice(box),
-      refuseTokens(box, ["old-wifi-token"], "session_revoked"),
+      refuseTokens(box, { "old-wifi-token": "session_revoked" }),
       tailscaleOff(box),
       Story.Client.restart(),
       Connection.stepUntil(box, { step: "500 millis", maxSteps: 60, phase: "blocked" }),
