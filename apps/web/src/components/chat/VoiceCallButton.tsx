@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import { callModel } from "@t3tools/client-runtime/voice-input";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
@@ -18,15 +17,18 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { useVoiceTranscriptionDestination } from "~/speech/useEnvironmentSpeechInput";
 import { startVoiceCall, type CallPhase } from "~/speech/voiceCall";
 import { useThreadProjection } from "~/state/entities";
-import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
+import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { Button } from "../ui/button";
 import { Popover, PopoverTrigger, PopoverPopup, PopoverTitle } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { toastManager } from "../ui/toast";
+import type { SendVoiceDraft } from "./useComposerSend";
 
 type CallProps = {
+  sendVoiceDraft: SendVoiceDraft | undefined;
+  onActiveChange: ((active: boolean) => void) | undefined;
   threadRef: ScopedThreadRef;
   selection: ModelSelection;
   models: readonly ServerProviderModel[];
@@ -38,11 +40,6 @@ type CallProps = {
 export function VoiceCallButton(props: CallProps) {
   const destination = useVoiceTranscriptionDestination();
   const voice = useClientSettings((settings) => settings.readAloud);
-  // A secret card can arrive in thread detail before the shell reports it.
-  const privateRequests = useAtomValue(
-    environmentThreadDetails.pendingUserOnlyRequestsAtom(props.threadRef),
-  );
-  if (privateRequests.length > 0) return null;
   return (
     <CallControls
       {...props}
@@ -72,9 +69,11 @@ function CallControls(
   const [open, setOpen] = useState(false);
   const [call, setCall] = useState<ReturnType<typeof startVoiceCall> | null>(null);
   const [phase, setPhase] = useState<CallPhase>("starting");
-  const { destination } = props;
+  const { destination, onActiveChange } = props;
   const voice = useClientSettings((settings) => settings.readAloud);
-  const projection = useThreadProjection(call ? props.threadRef : null)?.projection;
+  const projection = useThreadProjection(
+    call && !props.sendVoiceDraft ? props.threadRef : null,
+  )?.projection;
   const start = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const override = props.models.find((entry) => entry.slug === model);
   const ready = Boolean(
@@ -87,37 +86,53 @@ function CallControls(
     setCall(null);
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release the microphone and audio queue when the thread or its recording grant goes away
-  useLayoutEffect(() => () => call?.stop(), [call]);
+  useLayoutEffect(() => {
+    if (!call) return;
+    onActiveChange?.(true);
+    return () => {
+      call.stop();
+      onActiveChange?.(false);
+    };
+  }, [call, onActiveChange]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feed the active audio player the provider's streamed messages
   useEffect(() => {
     if (call && projection) call.replies.update(projection);
   }, [call, projection]);
-  const send = useStableCallback(async (messageId: MessageId, text: string) => {
-    const workModel = props.selection;
-    const front = callModel(
-      workModel,
-      override ?? props.models.find((entry) => entry.slug === workModel.model),
-    );
-    const result = await start({
-      environmentId,
-      input: {
-        threadId,
-        modelSelection: front,
-        runtimeMode: props.runtimeMode,
-        interactionMode: "default",
-        message: {
-          messageId,
-          role: "user",
-          text,
-          attachments: [],
-          context: { version: 1, records: [], voiceCall: { workModel } },
+  const send = useStableCallback(
+    async (messageId: MessageId, text: string, signal: AbortSignal) => {
+      if (props.disabled) throw new Error(gt`Failed to send message.`);
+      const workModel = props.selection;
+      const front = callModel(
+        workModel,
+        override ?? props.models.find((entry) => entry.slug === workModel.model),
+      );
+      if (props.sendVoiceDraft) {
+        if (!(await props.sendVoiceDraft({ threadId, messageId, text, front, workModel, signal })))
+          throw new Error(gt`Could not start thread`);
+        return;
+      }
+      const result = await start({
+        environmentId,
+        input: {
+          threadId,
+          modelSelection: front,
+          runtimeMode: props.runtimeMode,
+          interactionMode: "default",
+          message: {
+            messageId,
+            role: "user",
+            text,
+            attachments: [],
+            context: { version: 1, records: [], voiceCall: { workModel } },
+          },
+          // Separate roots let playback discard a slow answer even before its first token.
+          dispatchMode: "queue",
+          resendAfterSocketLoss: false,
         },
-        dispatchMode: "auto",
-        resendAfterSocketLoss: false,
-      },
-    });
-    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-  });
+      });
+      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+    },
+  );
   const begin = () => {
     setOpen(false);
     setPhase("starting");

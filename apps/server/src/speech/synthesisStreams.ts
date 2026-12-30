@@ -71,6 +71,7 @@ type Job = {
   }>;
   fiber?: Fiber.Fiber<void>;
   alignment?: Fiber.Fiber<void>;
+  sampleRate?: number;
   failed: boolean;
   readers: number;
   everRead: boolean;
@@ -92,7 +93,7 @@ export class SpeechSynthesisStreams extends Context.Service<
     readonly read: (
       token: string,
       at?: number,
-    ) => Effect.Effect<Stream.Stream<Uint8Array> | undefined>;
+    ) => Effect.Effect<{ stream: Stream.Stream<Uint8Array>; sampleRate?: number } | undefined>;
     /**
      * Words after the first `after`, once there are any or synthesis ends; with `levelsAfter`,
      * levels after that many too, and new levels answer as well.
@@ -175,7 +176,7 @@ const make = Effect.gen(function* () {
     const publishChunk = (chunk: Uint8Array) =>
       Effect.sync(() => {
         job.chunks.push(chunk);
-        job.duration.push(chunk);
+        if (!job.sampleRate) job.duration.push(chunk);
       }).pipe(
         Effect.andThen(
           SubscriptionRef.update(job.progress, (progress) => ({
@@ -290,6 +291,13 @@ const make = Effect.gen(function* () {
     );
     job.fiber = yield* source.pipe(
       Stream.runForEach((part) => {
+        if (request.pcm && provider === "local" && !from) {
+          if (!("pcm" in part)) return Effect.void;
+          job.sampleRate = part.rate;
+          return publishChunk(
+            new Uint8Array(part.pcm.buffer, part.pcm.byteOffset, part.pcm.byteLength),
+          );
+        }
         if ("pcm" in part) return addLevels(part).pipe(Effect.andThen(Queue.offer(pcm, part)));
         if (!(part instanceof Uint8Array)) return addWords(part.words);
         return addChunk(part);
@@ -350,6 +358,7 @@ const make = Effect.gen(function* () {
       const served = at === undefined ? 0 : job.chunks.length;
       let head: Stream.Stream<Uint8Array> = Stream.empty;
       if (at !== undefined) {
+        if (job.sampleRate) return undefined;
         const bytes = joined(job.chunks);
         const frame = mp3FrameAt(bytes, at);
         if (!frame) return undefined;
@@ -362,13 +371,16 @@ const make = Effect.gen(function* () {
           job.idle++;
         }),
         () =>
-          Effect.suspend(() =>
-            --job.readers === 0
-              ? expireWhenIdle(token, job).pipe(Effect.forkIn(scope), Effect.asVoid)
-              : Effect.void,
-          ),
+          Effect.suspend(() => {
+            if (--job.readers !== 0) return Effect.void;
+            if (job.sampleRate) {
+              jobs.delete(token);
+              return job.fiber ? Fiber.interrupt(job.fiber) : Effect.void;
+            }
+            return expireWhenIdle(token, job).pipe(Effect.forkIn(scope), Effect.asVoid);
+          }),
       );
-      return Stream.unwrap(
+      const stream = Stream.unwrap(
         tracked.pipe(
           Effect.as(
             SubscriptionRef.changes(job.progress).pipe(
@@ -388,6 +400,7 @@ const make = Effect.gen(function* () {
           ),
         ),
       );
+      return { stream, ...(job.sampleRate ? { sampleRate: job.sampleRate } : {}) };
     });
 
   const timings = Effect.fn("SpeechSynthesisStreams.timings")(function* (
@@ -439,8 +452,8 @@ export const speechSynthesisAudioRouteLayer = Layer.unwrap(
         );
         const audio = Option.isSome(token) ? yield* streams.read(token.value, at) : undefined;
         if (!audio) return HttpServerResponse.empty({ status: 404 });
-        return HttpServerResponse.stream(audio, {
-          contentType: "audio/mpeg",
+        return HttpServerResponse.stream(audio.stream, {
+          contentType: audio.sampleRate ? `audio/x-pcm; rate=${audio.sampleRate}` : "audio/mpeg",
           // no-transform keeps compression and proxies from buffering the live stream.
           headers: { "cache-control": "no-store, no-transform" },
         });

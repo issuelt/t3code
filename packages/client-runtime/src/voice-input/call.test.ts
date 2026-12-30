@@ -11,7 +11,15 @@ const context = {
 
 it("reads the first sentence once and holds a task result through an interruption", () => {
   const spoken: string[] = [];
-  const call = callReplies((text) => spoken.push(text));
+  const pending: Array<() => void> = [];
+  const call = callReplies((text, started) => {
+    if (started)
+      pending.push(() => {
+        started();
+        spoken.push(text);
+      });
+    else spoken.push(text);
+  });
   const runId = RunId.make("call");
   const userMessageId = MessageId.make("spoken");
   const runs = [{ id: runId, userMessageId }];
@@ -28,7 +36,6 @@ it("reads the first sentence once and holds a task result through an interruptio
   call.update({ runs, messages: [{ ...reply, id: userMessageId, role: "user", context }, reply] });
   call.update({ runs, messages: [{ ...reply, id: userMessageId, role: "user", context }, reply] });
   expect(spoken).toEqual(["One."]);
-  call.interrupt();
   const resultRun = RunId.make("result");
   const result = {
     runs: [...runs, { id: resultRun, userMessageId: MessageId.make("notice") }],
@@ -50,10 +57,30 @@ it("reads the first sentence once and holds a task result through an interruptio
       },
     ],
   };
+  call.update({
+    ...result,
+    messages: result.messages
+      .map((message) =>
+        message.runId === resultRun && message.role === "assistant"
+          ? { ...message, streaming: true, text: "Tests" }
+          : message,
+      )
+      .slice(1),
+  });
+  call.interrupt();
   call.update(result);
   expect(spoken).toEqual(["One."]);
   call.resume();
+  expect(pending).toHaveLength(1);
+  pending.length = 0;
+  call.interrupt();
+  call.resume();
+  expect(pending).toHaveLength(1);
+  pending[0]!();
+  call.interrupt();
+  call.resume();
   call.update(result);
+  expect(pending).toHaveLength(1);
   expect(spoken).toEqual(["One.", "Tests passed."]);
 });
 
@@ -258,4 +285,58 @@ it("speaks a streamed turn item before its message exists and reads only the fin
   call.update({ runs, messages: [prompt, answer], turnItems: [item] });
   call.update({ runs, messages: [prompt, answer] });
   expect(spoken).toEqual(["One.", "Two."]);
+});
+
+it("drops an unseen cold reply when the next question is sent, keeping the older job", () => {
+  const spoken: string[] = [];
+  const call = callReplies((text) => spoken.push(text));
+  const runs = ["first", "second"].map((id) => ({
+    id: RunId.make(id),
+    userMessageId: MessageId.make(id),
+  }));
+  const messages = runs.flatMap(({ id: runId, userMessageId: id }) => [
+    { runId, id, role: "user" as const, context, text: "Question", streaming: false },
+    {
+      runId,
+      id: MessageId.make(id + "-reply"),
+      role: "assistant" as const,
+      text: id + ".",
+      streaming: false,
+    },
+  ]);
+  call.sent(runs[0]!.userMessageId);
+  call.interrupt();
+  call.update({ runs, messages: messages.slice(0, 2) });
+  call.sent(runs[1]!.userMessageId);
+  call.resume();
+  call.update({ runs, messages });
+  expect(spoken).toEqual(["second."]);
+  expect(call.owns(runs[0]!.id)).toBe(true);
+  const result = { id: RunId.make("result"), userMessageId: MessageId.make("notice") };
+  call.update({
+    runs: [...runs, result],
+    messages: [
+      ...messages,
+      {
+        id: result.userMessageId,
+        role: "user",
+        text: "Task finished",
+        runId: result.id,
+        streaming: false,
+        delegatedCompletion: {
+          parentRunId: runs[0]!.id,
+          generation: 1,
+          taskIds: [NodeId.make("child")],
+        },
+      },
+      {
+        id: MessageId.make("summary"),
+        role: "assistant",
+        text: "Tests passed.",
+        runId: result.id,
+        streaming: false,
+      },
+    ],
+  });
+  expect(spoken).toEqual(["second.", "Tests passed."]);
 });

@@ -66,7 +66,7 @@ export const ReadAloudPreference = ReadAloudSettings.pipe(
 );
 /** The environment splits longer text for providers with smaller input limits. */
 export const SPEECH_SYNTHESIS_MAX_TEXT = 32_000;
-/** Serves a started synthesis as one MP3 stream that native players read while it is produced. */
+/** Serves a started synthesis as a stream that native players read while it is produced. */
 export const SPEECH_SYNTHESIS_AUDIO_PATH = "/api/voice/synthesis/audio";
 export const SpeechSynthesisRequest = Schema.Struct({
   text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(SPEECH_SYNTHESIS_MAX_TEXT)),
@@ -79,6 +79,8 @@ export const SpeechSynthesisRequest = Schema.Struct({
    * voice picking up mid-sentence reads in context; its audio and timings are dropped.
    */
   from: Schema.optionalKey(NonNegativeInt),
+  /** Local calls can play mono signed 16-bit little-endian PCM without MP3 buffering. */
+  pcm: Schema.optionalKey(Schema.Literal(true)),
 });
 export type SpeechSynthesisRequest = typeof SpeechSynthesisRequest.Type;
 /** Single-purpose credential for `SPEECH_SYNTHESIS_AUDIO_PATH`, so media elements need no headers. */

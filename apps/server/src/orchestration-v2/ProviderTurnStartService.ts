@@ -1857,15 +1857,21 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
+      const request = message.delegatedCompletion
+        ? yield* projectionStore.getRunMessage(threadId, message.delegatedCompletion.parentRunId)
+        : message;
+      const voiceCall = request?.context?.voiceCall !== undefined;
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
-          initialTurnAllowsPromptSuggestions: canSuggestPrompt({
-            appThread: projection.thread,
-            message,
-            resume: manualResume,
-            restartContinuationOfRunId: run.restartContinuationOfRunId,
-          }),
+          initialTurnAllowsPromptSuggestions:
+            !voiceCall &&
+            canSuggestPrompt({
+              appThread: projection.thread,
+              message,
+              resume: manualResume,
+              restartContinuationOfRunId: run.restartContinuationOfRunId,
+            }),
           providerSessionId,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
@@ -4216,6 +4222,7 @@ export const layer: Layer.Layer<
         ...(joinedPrompt === undefined ? {} : { joinedPrompt }),
         message: {
           messageId: message.id,
+          ...(voiceCall ? { voiceCall: true } : {}),
           text: prompt.promptText,
           attachments: prompt.attachments,
           ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),

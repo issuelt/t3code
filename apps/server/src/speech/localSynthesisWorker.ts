@@ -60,6 +60,7 @@ export type LocalSynthesisRequest = Omit<AudioCppSynthesisRequest, "voiceAudio" 
   readonly lines: ReadonlyArray<SpeechSpan & { readonly text: string }>;
   /** A 16-bit PCM WAV of the speaker a voice-cloning model imitates. */
   readonly voiceClip?: string;
+  readonly pcmOnly?: boolean;
 };
 
 type WorkerOptions = {

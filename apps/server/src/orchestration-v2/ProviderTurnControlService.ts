@@ -471,6 +471,7 @@ export const layer: Layer.Layer<
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
+                ...(message.context?.voiceCall ? { voiceCall: true } : {}),
                 ...(message.delegatedCompletion === undefined
                   ? {}
                   : { delegatedCompletion: message.delegatedCompletion }),

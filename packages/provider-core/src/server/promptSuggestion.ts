@@ -33,6 +33,7 @@ export function canSuggestPrompt(turn: {
     turn.restartContinuationOfRunId === undefined &&
     message.createdBy === "user" &&
     (message.creationSource === "web" || message.creationSource === "mobile") &&
+    !message.voiceCall &&
     message.scheduledTaskId === undefined &&
     !isDelegatedAppThread(turn.appThread) &&
     !isCompactionCommandMessage({

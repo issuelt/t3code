@@ -16915,7 +16915,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             // would be lost, and keep a warm query enabled across automated wakes while the setting is on.
             if (
               existing.options.promptSuggestions !== promptSuggestions &&
-              (promptSuggestions || !promptSuggestionsSetting) &&
+              (promptSuggestions || !promptSuggestionsSetting || turnInput.message.voiceCall) &&
               !keepsWork &&
               !heldTurnNotificationsByNativeThread.has(nativeThreadId) &&
               !sessionCronsByNativeThread.has(nativeThreadId) &&

@@ -792,6 +792,19 @@ function pickerModel(
   return work?.instanceId === selection.instanceId ? work : selection;
 }
 
+function completionCaller(
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs">,
+  parentRunId: RunId,
+) {
+  const parent = projection.runs.find((run) => run.id === parentRunId);
+  if (!parent) return;
+  const work = projection.messages.find((message) => message.id === parent.userMessageId)?.context
+    ?.voiceCall?.workModel;
+  if (work && parent.providerInstanceId === work.instanceId) {
+    return { work, model: parent.modelSelection };
+  }
+}
+
 /** Run ordinals can skip values: a queued run moves past newer runs when it starts. */
 function nextRunOrdinal(projection: Pick<OrchestrationV2ThreadProjection, "runs">): number {
   return projection.runs.reduce((max, run) => Math.max(max, run.ordinal), 0) + 1;
@@ -3360,7 +3373,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
-      const modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
+      let modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
+      const parentRunId = queuedMessage?.delegatedCompletion?.parentRunId;
+      if (parentRunId) {
+        // The queue snapshot can omit the earlier turn that started this task.
+        const records = yield* projectionStore
+          .getThreadRecords(threadId, ["runs", "messages"], {
+            runIds: [parentRunId],
+            messageRunIds: [parentRunId],
+            messageRoles: ["user"],
+          })
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+        const caller = completionCaller(records, parentRunId);
+        if (caller && modelSelectionsEqual(caller.work, modelSelection))
+          modelSelection = caller.model;
+      }
       const queuedRun = {
         ...storedQueuedRun,
         modelSelection,
@@ -3619,7 +3646,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         rewindStarts.set(threadId, start);
         return;
       }
-      const queuedPicker = pickerModel(queuedRun.modelSelection, queuedMessage.context);
+      const queuedPicker = queuedMessage.delegatedCompletion
+        ? projection.thread.modelSelection
+        : pickerModel(queuedRun.modelSelection, queuedMessage.context);
       const selectionChanged = !modelSelectionsEqual(
         projection.thread.modelSelection,
         queuedRun.modelSelection,
@@ -9186,7 +9215,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     // The secret card can open while a transcript is in flight. Command
     // projections omit these items, and a normal steer would dismiss the card.
-    if (command.context?.voiceCall) {
+    if (command.context?.voiceCall && projection.runs.some(isActiveRun)) {
       const waiting = yield* projectionStore
         .getThreadRecords(command.threadId, ["turnItems"], {
           turnItemTypes: ["secret_request"],
@@ -9960,6 +9989,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         taskIds: delivery.taskIds,
       };
     }
+    const caller =
+      delegatedCompletion && completionCaller(projection, delegatedCompletion.parentRunId);
     // A steer that switches provider needs a new turn. A provider that cannot restart its
     // turn for new input takes it after the turn, like a provider that cannot steer at all.
     // An explicit steer that Stop reached still fails below.
@@ -10045,10 +10076,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const activeMessage = projection.messages.find(
         (message) => message.id === active?.userMessageId,
       );
+      // A result has its own turn without voice context. Its original request
+      // determines whether mixing in a notification would silence the reply.
+      const activeRequest = activeMessage?.delegatedCompletion
+        ? yield* projectionStore
+            .getRunMessage(command.threadId, activeMessage.delegatedCompletion.parentRunId)
+            .pipe(mapDispatchError(command))
+        : activeMessage;
       if (
         active !== undefined &&
         activeTurn !== undefined &&
         providerThread?.providerSessionId != null &&
+        !caller &&
+        !activeRequest?.context?.voiceCall &&
         (!goalNotice || providerThread.goal?.status === "active") &&
         (!completionNotice ||
           unattendedSteerAllowed(
@@ -10265,20 +10305,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       dispatchMode.type === "start_immediately" ||
       dispatchMode.type === "queue_after_active";
     const shouldQueue = queueBehindRun !== undefined && startsOrQueuesRun;
-    // A spoken result can reuse its caller's model while idle. A queued result
-    // follows the thread as usual, since the user may have switched in between.
-    if (delegatedCompletion && !shouldQueue) {
-      const parent = projection.runs.find((run) => run.id === delegatedCompletion.parentRunId);
-      const work = projection.messages.find((message) => message.id === parent?.userMessageId)
-        ?.context?.voiceCall?.workModel;
-      if (
-        parent &&
-        work &&
-        parent.providerInstanceId === work.instanceId &&
-        modelSelectionsEqual(work, projection.thread.modelSelection)
-      ) {
-        modelSelection = parent.modelSelection;
-      }
+    if (
+      !shouldQueue &&
+      caller &&
+      modelSelectionsEqual(caller.work, projection.thread.modelSelection)
+    ) {
+      modelSelection = caller.model;
     }
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
     // restart command that stops the active run goes first, so nothing queued applies before it.

@@ -41,7 +41,7 @@ const withSource = (
       prepare: () => Effect.void,
       link: () => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
       remove: () => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
-      stream: () => Stream.empty,
+      stream: () => source,
       wordTiming: Effect.undefined,
       align: () => Effect.succeed([]),
     }),
@@ -76,10 +76,35 @@ const withSource = (
   );
 };
 
-const audio = (stream: Stream.Stream<Uint8Array> | undefined) =>
-  Stream.runCollect(stream ?? Stream.die("expired")).pipe(
+const audio = (audio: { stream: Stream.Stream<Uint8Array> } | undefined) =>
+  Stream.runCollect(audio?.stream ?? Stream.die("expired")).pipe(
     Effect.map((chunks) => chunks.flatMap((chunk) => [...chunk])),
   );
+
+it.effect("streams a call's first PCM without waiting for the encoder or alignment", () =>
+  Effect.gen(function* () {
+    const source = yield* Queue.unbounded<
+      CloudSpeech.SpeechSynthesisPart,
+      SpeechSynthesisError | Cause.Done
+    >();
+    yield* Effect.gen(function* () {
+      const streams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
+      yield* Queue.offer(source, {
+        pcm: Int16Array.of(513, -1),
+        rate: 24_000,
+        startSeconds: 0,
+        span: { start: 0, end: 4 },
+      });
+      const token = yield* streams.start("local", { ...request, pcm: true });
+      const result = yield* streams.read(token);
+      expect(result?.sampleRate).toBe(24_000);
+      expect(yield* audio({ stream: result!.stream.pipe(Stream.take(1)) })).toEqual([
+        1, 2, 255, 255,
+      ]);
+      expect(yield* streams.read(token)).toBeUndefined();
+    }).pipe(Effect.provide(withSource(Stream.fromQueue(source))));
+  }),
+);
 
 it.effect("hands every reader the audio from its start while synthesis continues", () =>
   Effect.gen(function* () {
@@ -283,7 +308,7 @@ it.effect("reports the loudness of PCM audio on the MP3's clock, shifted with a 
             ...request,
             ...(from === undefined ? {} : { from }),
           });
-          yield* Stream.runDrain((yield* streams.read(token))!);
+          yield* Stream.runDrain((yield* streams.read(token))!.stream);
           // Word timings alone answer without levels; asking for levels after one skips it.
           expect((yield* streams.timings(token, 0)).levels).toBeUndefined();
           const all = (yield* streams.timings(token, 0, 0)).levels!;
@@ -392,7 +417,9 @@ it.effect.each([
       yield* Queue.offer(source, Uint8Array.of(1));
       const token = yield* streams.start("xai", request);
       if (read)
-        expect(yield* audio((yield* streams.read(token))?.pipe(Stream.take(1)))).toEqual([1]);
+        expect(
+          yield* audio({ stream: (yield* streams.read(token))!.stream.pipe(Stream.take(1)) }),
+        ).toEqual([1]);
       yield* TestClock.adjust(grace);
       yield* Deferred.await(stopped);
       expect(yield* streams.read(token)).toBeUndefined();

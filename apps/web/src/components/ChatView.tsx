@@ -182,6 +182,7 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
@@ -504,6 +505,7 @@ import {
   makeThreadErrorSetter,
 } from "./ChatView.logic";
 
+const NO_PRIVATE_REQUESTS = Atom.make(null);
 const EMPTY_PROVIDERS: ServerProvider[] = [];
 const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
   "preparing",
@@ -730,6 +732,12 @@ export default function ChatView(props: ChatViewProps) {
           runtime: serverRunState.runtime,
           ...fallbackRowCounts,
         });
+  // Secret cards can reach the detail before the shell. Drafts have no detail to subscribe to.
+  const privateRequests = useAtomValue(
+    routeThreadDetailRef === null
+      ? NO_PRIVATE_REQUESTS
+      : environmentThreadDetails.pendingUserOnlyRequestsAtom(routeThreadDetailRef),
+  );
   const serverPendingRequests = useThreadStructureValue(
     routeThreadDetailRef,
     selectPendingRequests,
@@ -1606,7 +1614,8 @@ export default function ChatView(props: ChatViewProps) {
       hasRuntime: activeRuntime !== null,
       activeProviderThreadId: serverThread?.activeProviderThreadId ?? null,
     });
-  const machineLocked = workspaceLocked || hasSecuredKeys;
+  const [voiceCallActive, setVoiceCallActive] = useState(false);
+  const machineLocked = workspaceLocked || hasSecuredKeys || voiceCallActive;
   // onEnvironmentChange only retargets an unsent draft. machineLocked alone does not
   // rule out a started thread: one whose machine is offline never loads its
   // messages, so it would otherwise be offered a machine picker that does nothing.
@@ -3666,7 +3675,7 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
-  const { onSend, captureDetachedSend } = useComposerSend({
+  const { onSend, captureDetachedSend, sendVoiceDraft } = useComposerSend({
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,
@@ -4567,17 +4576,29 @@ export default function ChatView(props: ChatViewProps) {
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
                                 activeThreadRuns={serverProjection?.runs ?? EMPTY_RUNS}
+                                sendVoiceDraft={
+                                  isLocalDraftThread || activeMessageCount === 0
+                                    ? sendVoiceDraft
+                                    : undefined
+                                }
+                                voiceCallPreparing={
+                                  worktreeSetupBlocksSend ||
+                                  (threadDetailLoading && !threadLoadError)
+                                }
+                                onVoiceCallActiveChange={setVoiceCallActive}
                                 voiceCallReady={
-                                  activeMessageCount > 0 &&
-                                  serverThread?.runtimeMode === runtimeMode &&
-                                  serverThread.interactionMode === DEFAULT_INTERACTION_MODE &&
-                                  !isPreparingWorktree &&
+                                  !needsLoadBalancing &&
+                                  (isLocalDraftThread ||
+                                    (!serverThread && threadDetailLoading && !threadLoadError) ||
+                                    (serverThread?.runtimeMode === runtimeMode &&
+                                      serverThread.interactionMode === DEFAULT_INTERACTION_MODE)) &&
                                   !localCheckoutBranchMismatch &&
                                   !freshSessionPending &&
                                   canRunThreadCommand &&
-                                  !serverThread.hasPendingUserInput &&
-                                  !serverThread.hasPendingApprovals &&
-                                  !serverThread.pendingSubagentRequest
+                                  !privateRequests?.length &&
+                                  !serverThread?.hasPendingUserInput &&
+                                  !serverThread?.hasPendingApprovals &&
+                                  !serverThread?.pendingSubagentRequest
                                 }
                                 readPromptHistory={readPromptHistoryStable}
                                 forceExpandedOnMobile={

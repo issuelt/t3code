@@ -385,6 +385,7 @@ export function createEnvironmentReadAloud(options: {
     if (!pending) {
       pending = options.run(getSpeechSynthesisModels(prepared, provider), signal);
       catalogs.set(signal, pending);
+      void pending.catch(() => catalogs.delete(signal));
     }
     const catalog = await pending;
     signal.throwIfAborted();
@@ -393,6 +394,7 @@ export function createEnvironmentReadAloud(options: {
     return { prepared, provider, model, catalog };
   };
   return {
+    primeCatalog: resolveModel,
     usesPlayerSpeed: async (settings: ReadAloudSettings, signal: AbortSignal) => {
       const { catalog, model } = await resolveModel(settings, signal);
       return !speechSpeedAppliedByProvider(catalog, model);
@@ -408,9 +410,14 @@ export function createEnvironmentReadAloud(options: {
       settings: ReadAloudSettings,
       signal: AbortSignal,
       from: number | undefined,
+      callSignal?: AbortSignal,
     ) => {
-      const { prepared, provider, model, catalog } = await resolveModel(settings, signal);
+      const { prepared, provider, model, catalog } = await resolveModel(
+        settings,
+        callSignal ?? signal,
+      );
       signal.throwIfAborted();
+      const synthesizedSpeed = speechSpeedAppliedByProvider(catalog, model) ? settings.speed : 1;
       const { url, token } = await options.run(
         startSpeechSynthesis(prepared, provider, {
           text,
@@ -419,12 +426,14 @@ export function createEnvironmentReadAloud(options: {
           speed: settings.speed,
           language: settings.language,
           ...(from === undefined ? {} : { from }),
+          ...(callSignal && provider === "local" && !from && synthesizedSpeed === settings.speed
+            ? { pcm: true }
+            : {}),
         }),
         signal,
       );
       signal.throwIfAborted();
       // Audio a provider already sped up plays at 1×; later speed changes are relative to it.
-      const synthesizedSpeed = speechSpeedAppliedByProvider(catalog, model) ? settings.speed : 1;
       return {
         url,
         rate: (speed: number) => speed / synthesizedSpeed,
@@ -513,6 +522,7 @@ export function createReadAloudController(
     settings: ReadAloudSettings,
     signal: AbortSignal,
     from?: number,
+    id?: string,
   ) => Promise<SpeechPlayback>,
   getMessages: () => Promise<M> = async () => mSource,
   /** Words for the reply's formulas when replies render them, so they are not read as TeX. */
@@ -697,6 +707,7 @@ export function createReadAloudController(
             reading?.settings ?? settings,
             owner.signal,
             from > 0 ? from : undefined,
+            id,
           ));
         if (active !== owner) {
           dispose(next);

@@ -7845,24 +7845,49 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         text: "Tag the release",
       });
 
+      const spoken = yield* h.buildTurnInput("What changed?");
+      yield* h.harness.session.startTurn({
+        ...spoken,
+        message: { ...spoken.message, voiceCall: true },
+      });
+      assert.equal(h.claude.processCount(), 3);
+      assert.isFalse(h.claude.latestOptions()?.promptSuggestions);
+      assert.equal(h.claude.latestOptions()?.resume, NATIVE_SESSION);
+      yield* h.finishTurn();
+
+      yield* h.startTurn("Back to typing.");
+      assert.isTrue(h.claude.latestOptions()?.promptSuggestions);
+      yield* h.finishTurn();
+
       yield* Ref.set(promptSuggestions, false);
       yield* h.startTurn("Pause suggestions.");
-      assert.equal(h.claude.processCount(), 3);
+      assert.equal(h.claude.processCount(), 5);
       assert.isFalse(h.claude.latestOptions()?.promptSuggestions);
       yield* h.finishTurn();
 
       yield* Ref.set(promptSuggestions, true);
       yield* h.startTurn("Resume suggestions.");
       const reenabled = h.claude.latestOptions();
-      assert.equal(h.claude.processCount(), 4);
+      assert.equal(h.claude.processCount(), 6);
       assert.isTrue(reenabled?.promptSuggestions);
       yield* h.claude.emitAndWait(wakeTaskStarted);
+      yield* h.finishTurn();
+
+      const result = yield* h.buildTurnInput("Task complete.", {
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      yield* h.harness.session.startTurn({
+        ...result,
+        message: { ...result.message, voiceCall: true },
+      });
+      assert.strictEqual(h.claude.latestOptions(), reenabled);
       yield* h.finishTurn();
 
       yield* Ref.set(promptSuggestions, false);
       yield* h.startTurn("Check again.");
       assert.strictEqual(h.claude.latestOptions(), reenabled);
-      assert.equal(h.claude.processCount(), 4);
+      assert.equal(h.claude.processCount(), 6);
       yield* h.finishTurn();
       yield* h.claude.emitAndWait(F.promptSuggestion("Check the logs"));
       assert.lengthOf(h.harness.eventsOf("prompt_suggestion.updated"), 1);
