@@ -1,5 +1,6 @@
 import { describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
 import type { HostRef } from "../testkit/story/Runner.ts";
@@ -22,12 +23,17 @@ const defineBox = (id: string) =>
 type Refusal = "session_expired" | "session_revoked";
 
 /** The host refuses these tokens for their reason, and takes any other. */
-const refuseTokens = (box: HostRef, refusals: Readonly<Record<string, Refusal>>) =>
+const refuseTokens = (
+  box: HostRef,
+  refusals: Readonly<Record<string, Refusal>>,
+  delay: Duration.Input = 0,
+) =>
   Story.Host.configure(box, `refuse ${Object.keys(refusals).join(", ")}`, (host) =>
     host.setHttpHandler("/api/auth/websocket-ticket/rpc", ({ headers }) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const presented = headers.get("authorization")?.split(" ")[1] ?? "";
         const credentialFailureReason = refusals[presented];
+        if (credentialFailureReason !== undefined) yield* Effect.sleep(delay);
         return credentialFailureReason !== undefined
           ? Response.json(
               {
@@ -87,23 +93,95 @@ describe("Spec: a paired machine stays paired", () => {
     },
   );
 
-  it.effect("goes on to an older pairing when the newest one was revoked", () => {
-    const box = defineBox("env-newest-revoked");
-    return Story.make({ name: "older-pairing-still-works", hosts: [box] })(
-      ...pairedTwice(box),
-      Story.Client.registerBearer(box, { httpBaseUrl: SECOND_TAILNET }),
+  it.effect(
+    "goes on to an older pairing when the newest one was revoked, also after slow refusals",
+    () => {
+      const box = defineBox("env-newest-revoked");
+      return Story.make({ name: "older-pairing-still-works", hosts: [box] })(
+        ...pairedTwice(box),
+        Story.Client.registerBearer(box, { httpBaseUrl: SECOND_TAILNET }),
+        Story.Client.awaitConnected(box),
+        Auth.seedDirectDpop(box, {
+          connectionId: `bearer:${box.environmentId}:${SECOND_TAILNET}`,
+          accessToken: "newest",
+          expiresInMs: 7_200_000,
+        }),
+        refuseTokens(
+          box,
+          { "old-wifi-token": "session_expired", newest: "session_revoked" },
+          "6 seconds",
+        ),
+        tailscaleOff(box),
+        Connection.setEndpoint(box, {
+          origin: SECOND_TAILNET,
+          httpSilent: true,
+          socketSilent: true,
+        }),
+        Story.Client.restart(),
+        Connection.stepUntil(box, { step: "500 millis", maxSteps: 40, connected: true }),
+        Connection.expectState(box, { phase: "connected", prepared: { httpBaseUrlContains: LAN } }),
+      );
+    },
+  );
+
+  it.effect("slow refusals of every pairing still leave time for T3 Connect", () => {
+    const tunnel = "https://tunnel-slow.example.test";
+    const box = Story.Host.define("env-slow-refusals", {
+      label: "Studio Mac",
+      httpBaseUrl: LAN,
+      aliasOrigins: [TAILNET, SECOND_TAILNET, tunnel],
+      dpopEnabled: true,
+    });
+    const ended = [LAN, TAILNET, SECOND_TAILNET];
+    return Story.make({
+      name: "slow-refusals-leave-time-for-relay",
+      initialCloudAccount: { accountId: "account-1" },
+      hosts: [box],
+    })(
+      Story.Relay.linkHost(box, { httpBaseUrl: tunnel }),
+      ...ended.map((httpBaseUrl) => Story.Client.registerBearer(box, { httpBaseUrl })),
+      Story.Client.registerRelay(box),
       Story.Client.awaitConnected(box),
-      Auth.seedDirectDpop(box, {
-        connectionId: `bearer:${box.environmentId}:${SECOND_TAILNET}`,
-        accessToken: "newest",
-        expiresInMs: 7_200_000,
-      }),
-      refuseTokens(box, { "old-wifi-token": "session_expired", newest: "session_revoked" }),
-      tailscaleOff(box),
-      Connection.setEndpoint(box, { origin: SECOND_TAILNET, httpSilent: true, socketSilent: true }),
+      ...ended.map((origin) =>
+        Auth.seedDirectDpop(box, {
+          connectionId: `bearer:${box.environmentId}:${origin}`,
+          accessToken: `ended ${origin}`,
+          expiresInMs: -1_000,
+        }),
+      ),
+      Story.Host.configure(box, "refuse every direct renewal after 9.8 s", (host) =>
+        host.setHttpHandler("/oauth/token", ({ url, body }) =>
+          Effect.gen(function* () {
+            if (url.origin !== tunnel) {
+              yield* Effect.sleep("9800 millis");
+              return Response.json(
+                {
+                  _tag: "EnvironmentAuthInvalidError",
+                  code: "auth_invalid",
+                  reason: "invalid_credential",
+                  credentialFailureReason: "session_expired",
+                  traceId: "trace-slow",
+                },
+                { status: 401 },
+              );
+            }
+            return Response.json({
+              access_token: `relay-token-${body?.length ?? 0}`,
+              issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              token_type: "DPoP",
+              expires_in: 3_600,
+              scope: "orchestration:read",
+            });
+          }),
+        ),
+      ),
       Story.Client.restart(),
-      Connection.stepUntil(box, { step: "500 millis", maxSteps: 40, connected: true }),
-      Connection.expectState(box, { phase: "connected", prepared: { httpBaseUrlContains: LAN } }),
+      Connection.stepUntil(box, { step: "200 millis", maxSteps: 290, connected: true }),
+      Connection.expectState(box, {
+        phase: "connected",
+        generation: 1,
+        prepared: { targetTag: "RelayConnectionTarget" },
+      }),
     );
   });
 
