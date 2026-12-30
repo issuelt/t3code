@@ -93,11 +93,6 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
           }),
         ),
         Story.emit(Provider.commandItem(thread, { id: "new-open", command: "sleep 600" })),
-        Story.emit(
-          Provider.backgroundTasks(thread, [
-            { kind: "command", taskId: "new-open", description: "sleep 600", awaited: true },
-          ]),
-        ),
         Story.advance("1 second"),
         Story.reconcile("startup"),
         Story.call(Provider.nativeTurnKept, { threadId: thread }),

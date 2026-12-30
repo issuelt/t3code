@@ -2871,14 +2871,18 @@ export const layer: Layer.Layer<
       let recoveryEvents: ReadonlyArray<OrchestrationV2DomainEvent> = [];
       let recoveryTurnItem: OrchestrationV2TurnItem | undefined;
       // The summary handoff, its transfer and the item showing it, for a turn moved to a fresh session.
-      const recoveryRecords = Effect.fn("ProviderTurnStartService.recoveryRecords")(function* () {
-        if (rewoundHandoff !== undefined)
+      const recoveryRecords = Effect.fn("ProviderTurnStartService.recoveryRecords")(function* (
+        replacement?: "home" | "replacement",
+      ) {
+        const homeRoll = replacement === "home";
+        if (!homeRoll && rewoundHandoff !== undefined)
           return { handoff: rewoundHandoff, turnItem: undefined, events: [] };
-        const recovery = yield* recoveryHandoff;
+        const recovery = homeRoll ? yield* prepareRecoveryHandoff(true) : yield* recoveryHandoff;
         if (recovery === undefined) return { handoff: undefined, turnItem: undefined, events: [] };
         const { handoff, transferId, createdAt } = recovery;
         // A session no prompt reached has nothing to recover; its stopped messages still go along.
         const hadConversation =
+          homeRoll ||
           providerThread.forkedFrom !== null ||
           projection.thread.historyOrigin === "v1_import" ||
           (yield* fullTurnRecords).providerTurns.some(deliveredHere);
@@ -2902,16 +2906,20 @@ export const layer: Layer.Layer<
           providerTurnId: null,
           nativeItemRef: null,
           parentItemId: null,
-          // The summary is delivered ahead of this run's own handoffs and message.
-          ordinal: yield* turnItemPositions.allocate({
-            threadId: projection.thread.id,
-            turnItemId: handoffTurnItemId,
-            runId,
-            runOrdinal: run.ordinal,
-            placement: "run_start",
-          }),
+          // Replacement positions are assigned in the guarded running write so an
+          // interrupted rollover cannot leave an orphaned slot.
+          ordinal:
+            replacement !== undefined
+              ? 0
+              : yield* turnItemPositions.allocate({
+                  threadId: projection.thread.id,
+                  turnItemId: handoffTurnItemId,
+                  runId,
+                  runOrdinal: run.ordinal,
+                  placement: "run_start",
+                }),
           status: "completed",
-          title: "Recovered context",
+          title: homeRoll ? "New session" : "Recovered context",
           startedAt: createdAt,
           completedAt: createdAt,
           updatedAt: createdAt,
@@ -2924,7 +2932,7 @@ export const layer: Layer.Layer<
           fromModelSelections: previousRun === undefined ? [] : [previousRun.modelSelection],
           toModel: run.modelSelection.model,
           strategy: handoff.strategy,
-          summary: handoff.summaryText,
+          ...(homeRoll ? {} : { summary: handoff.summaryText }),
         };
         const events: Array<OrchestrationV2DomainEvent> = [
           {
@@ -3540,86 +3548,11 @@ export const layer: Layer.Layer<
           });
           return undefined;
         }
-        const recovery =
-          homeRoll !== null ? yield* prepareRecoveryHandoff(true) : yield* recoveryHandoff;
+        const records = yield* recoveryRecords(homeRoll !== null ? "home" : "replacement");
         resumeFellBack = true;
-        // Every earlier run was rolled back, so the fresh session has nothing to carry over.
-        if (recovery === undefined) return replacement;
-        const { handoff, transferId, createdAt } = recovery;
-        effectiveHandoffs = withRecoveryHandoff(handoff);
-        recoveryEvents = [
-          {
-            id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
-            type: "context-handoff.updated",
-            threadId: projection.thread.id,
-            runId: run.id,
-            providerInstanceId: run.providerInstanceId,
-            occurredAt: createdAt,
-            payload: handoff,
-          },
-          {
-            id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
-            type: "context-transfer.updated",
-            threadId: projection.thread.id,
-            runId: run.id,
-            providerInstanceId: run.providerInstanceId,
-            occurredAt: createdAt,
-            payload: {
-              id: transferId,
-              type: "provider_handoff",
-              sourceThreadId: projection.thread.id,
-              targetThreadId: projection.thread.id,
-              sourcePoint: { threadId: projection.thread.id },
-              basePoint: null,
-              sourceProviderInstanceId: providerThread.providerInstanceId,
-              targetProviderInstanceId: run.providerInstanceId,
-              targetRunId: run.id,
-              status: "resolved_portable",
-              resolution: { strategy: "portable_context", contextHandoffId: handoff.id },
-              createdBy: "system",
-              error: null,
-              createdAt,
-              updatedAt: createdAt,
-              consumedAt: null,
-            },
-          },
-        ];
-        // Stable per run so a retried start reuses the reserved run-start position.
-        // A Home rollover emits a lightweight marker without copying the 64 KB seed text onto
-        // every turn item, so repeated rolls never bloat the thread projection.
-        const handoffTurnItemId = idAllocator.derive.runSignalTurnItem({
-          runId,
-          signal: "resume-fallback-handoff",
-        });
-        recoveryTurnItem = {
-          id: handoffTurnItemId,
-          threadId: projection.thread.id,
-          runId,
-          nodeId: rootNode.id,
-          providerThreadId: providerThread.id,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          // Normalized inside the guarded running write with `runStartTurnItemIds` so an
-          // interrupted rollover never leaves an orphaned position slot behind.
-          ordinal: 0,
-          status: "completed",
-          title: homeRoll !== null ? "New session" : "Recovered context",
-          startedAt: createdAt,
-          completedAt: createdAt,
-          updatedAt: createdAt,
-          type: "handoff",
-          contextHandoffId: handoff.id,
-          fromProviderThreadIds: handoff.fromProviderThreadIds,
-          toProviderThreadId: handoff.toProviderThreadId,
-          fromProviderInstanceIds: [providerThread.providerInstanceId],
-          toProviderInstanceId: run.providerInstanceId,
-          fromModelSelections:
-            previousTurnRun === undefined ? [] : [previousTurnRun.modelSelection],
-          toModel: run.modelSelection.model,
-          strategy: handoff.strategy,
-          ...(homeRoll !== null ? {} : { summary: handoff.summaryText }),
-        };
+        effectiveHandoffs = withRecoveryHandoff(records.handoff);
+        recoveryEvents = records.events;
+        recoveryTurnItem = records.turnItem;
         return replacement;
       });
       const loadedProviderThread = yield* loadProviderThread;

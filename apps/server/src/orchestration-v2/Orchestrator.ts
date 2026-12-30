@@ -8788,7 +8788,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (isLaunchCompletion(message)
             ? session.reportsSteerAcceptance || session.reportsLaunchNoticeReads
             : session.reportsSteerAcceptance &&
-              message.delegatedCompletion === undefined &&
               (message.notification === undefined || isCompletionNotice(message)));
         const turnItem: OrchestrationV2TurnItem = {
           createdBy: input.createdBy,

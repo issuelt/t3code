@@ -511,14 +511,13 @@ export const make = Effect.gen(function* () {
       };
       const recordCancelledBackgroundItem = (
         item: OrchestrationV2ThreadProjection["turnItems"][number],
+        continuesNote = false,
       ) => {
         if (!isBackgroundCapableTurnItemType(item.type)) return;
-        // Recovery loads only open provider turns. Their unfinished tools were still in the foreground.
-        if (
+        const openTurn =
           item.type !== "subagent" &&
-          projection.providerTurns.some((turn) => turn.id === item.providerTurnId)
-        )
-          return;
+          projection.providerTurns.some((turn) => turn.id === item.providerTurnId);
+        if (openTurn && !continuesNote) return;
         const awaitingId = awaitingProviderThreadId(item, projection.runs);
         const ownProviderThread =
           item.providerThreadId === awaitingId
@@ -538,6 +537,18 @@ export const make = Effect.gen(function* () {
           projection.providerThreads?.find((candidate) => candidate.id === awaitingId)
             ?.pendingBackgroundTasks ?? [],
         );
+        if (openTurn) {
+          // A second restart cut the repair itself. Keep its foreground shell in the
+          // reminder, leaving background waits and their labels to the roster below.
+          if (
+            item.type === "command_execution" &&
+            !item.monitor &&
+            item.completionWake === undefined &&
+            rosterTask === undefined
+          )
+            recordCancelledBackgroundWork(awaitingId, { ...work, awaited: true });
+          return;
+        }
         recordCancelledBackgroundWork(awaitingId, withRosterTask(work, rosterTask));
         if (nativeId != null) {
           cancelledBackgroundNativeIds.add(nativeId);
@@ -1104,7 +1115,7 @@ export const make = Effect.gen(function* () {
           else if (item.type === "subagent" && item.origin === "provider_native")
             recordCancelledBackgroundItem(item);
           else if (run.status === "running" && item.type === "command_execution") {
-            if (continuesNote) recordCancelledBackgroundItem(item);
+            if (continuesNote) recordCancelledBackgroundItem(item, continuesNote);
             else cutCommands.push(item);
           }
           events.push({

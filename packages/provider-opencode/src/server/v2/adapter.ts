@@ -7014,7 +7014,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                   const state = threads.get(
                     turnInput.providerThread.nativeThreadRef?.nativeId ?? "",
                   );
-                  return state?.active?.input === turnInput && state.active.unsent
+                  // A request interrupted in transit can still reach OpenCode. Stop
+                  // must interrupt it natively before the turn can settle.
+                  return state?.active?.input === turnInput &&
+                    state.active.unsent &&
+                    state.active.promptId !== undefined &&
+                    !state.abortedSends.has(state.active.promptId)
                     ? finishTurn(state, { status: "interrupted" })
                     : Effect.void;
                 }),

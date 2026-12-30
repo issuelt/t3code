@@ -231,7 +231,8 @@ export const reportableBackgroundWork = Effect.fn("RestartBackgroundNote.reporta
       const owner = entry.runId ?? source.id;
       if (stopped.has(source.id) || stopped.has(owner)) return false;
       const status = owners.get(owner);
-      // Recovery reads the owner before committing its cancellation. Only the roster proves a wait.
+      // Recovery reads the owner before committing its cancellation. A cut repair
+      // can also be waiting on a foreground shell that has no roster entry.
       return (
         status === "completed" ||
         status === "waiting" ||
