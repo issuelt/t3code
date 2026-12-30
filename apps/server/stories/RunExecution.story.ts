@@ -66,6 +66,51 @@ describe("Spec: Run Execution", () => {
     );
   });
 
+  it.effect.each(["work", "changed"] as const)(
+    "keeps a spoken task result separate from typed work on %s",
+    (model) => {
+      const thread = Thread.ref("call-parent");
+      const child = Thread.ref("call-child");
+      const typedChild = Thread.ref("typed-child");
+      const instanceId = ProviderInstanceId.make("codex");
+      const workModel = { instanceId, model: "work" };
+      const selected = { instanceId, model };
+      return story(
+        Story.when(Thread.create(thread, { modelSelection: workModel })),
+        Story.when(
+          Thread.send(thread, "run a job", {
+            modelSelection: { instanceId, model: "quick" },
+            context: { version: 1, records: [], voiceCall: { workModel } },
+          }),
+        ),
+        Story.turnStarts(thread, /run a job/u, { model: "quick" }),
+        Story.when(Thread.delegate(thread, "job", { as: child, completionWake: "always" })),
+        Story.turnStarts(child),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "typed", { modelSelection: selected })),
+        Story.turnStarts(thread, "typed", { model }),
+        Story.when(
+          Thread.delegate(thread, "typed job", { as: typedChild, completionWake: "always" }),
+        ),
+        Story.turnStarts(typedChild),
+        Story.emit(Provider.assistantMessage(child, "JOB_RESULT")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.runs(thread, ["completed", "running", "queued"]),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.turnStarts(thread, /JOB_RESULT/u, { model: model === "work" ? "quick" : model }),
+        Story.emit(Provider.assistantMessage(typedChild, "TYPED_RESULT")),
+        Story.emit(Provider.turnCompleted(typedChild)),
+        Story.runs(thread, ["completed", "completed", "running", "queued"]),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.turnStarts(thread, /TYPED_RESULT/u, { model }),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.projection(thread, (projection) => {
+          assert.deepEqual(projection.thread.modelSelection, selected);
+        }),
+      );
+    },
+  );
+
   it.effect("routes an attachment-free /compact to native compaction", () => {
     const t1 = Thread.ref("compact-native");
     return story(
