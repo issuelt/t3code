@@ -5562,7 +5562,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     {composerControls}
                   </div>
                   {props.voiceCallReady &&
-                    (routeKind === "server" || props.sendVoiceDraft) &&
                     !hiddenThread &&
                     !backgroundThread &&
                     canOperateThread &&

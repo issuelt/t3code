@@ -182,6 +182,7 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
@@ -504,6 +505,7 @@ import {
   makeThreadErrorSetter,
 } from "./ChatView.logic";
 
+const NO_PRIVATE_REQUESTS = Atom.make(null);
 const EMPTY_PROVIDERS: ServerProvider[] = [];
 const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
   "preparing",
@@ -730,6 +732,12 @@ export default function ChatView(props: ChatViewProps) {
           runtime: serverRunState.runtime,
           ...fallbackRowCounts,
         });
+  // Secret cards can reach the detail before the shell. Drafts have no detail to subscribe to.
+  const privateRequests = useAtomValue(
+    routeThreadDetailRef === null
+      ? NO_PRIVATE_REQUESTS
+      : environmentThreadDetails.pendingUserOnlyRequestsAtom(routeThreadDetailRef),
+  );
   const serverPendingRequests = useThreadStructureValue(
     routeThreadDetailRef,
     selectPendingRequests,
@@ -4584,6 +4592,7 @@ export default function ChatView(props: ChatViewProps) {
                                   !localCheckoutBranchMismatch &&
                                   !freshSessionPending &&
                                   canRunThreadCommand &&
+                                  !privateRequests?.length &&
                                   !serverThread?.hasPendingUserInput &&
                                   !serverThread?.hasPendingApprovals &&
                                   !serverThread?.pendingSubagentRequest

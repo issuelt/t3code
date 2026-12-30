@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import { callModel } from "@t3tools/client-runtime/voice-input";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
@@ -18,7 +17,7 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { useVoiceTranscriptionDestination } from "~/speech/useEnvironmentSpeechInput";
 import { startVoiceCall, type CallPhase } from "~/speech/voiceCall";
 import { useThreadProjection } from "~/state/entities";
-import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
+import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { Button } from "../ui/button";
 import { Popover, PopoverTrigger, PopoverPopup, PopoverTitle } from "../ui/popover";
@@ -40,11 +39,6 @@ type CallProps = {
 export function VoiceCallButton(props: CallProps) {
   const destination = useVoiceTranscriptionDestination();
   const voice = useClientSettings((settings) => settings.readAloud);
-  // A secret card can arrive in thread detail before the shell reports it.
-  const privateRequests = useAtomValue(
-    environmentThreadDetails.pendingUserOnlyRequestsAtom(props.threadRef),
-  );
-  if (privateRequests.length > 0) return null;
   return (
     <CallControls
       {...props}

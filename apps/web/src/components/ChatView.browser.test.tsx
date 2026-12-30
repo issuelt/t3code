@@ -164,6 +164,7 @@ vi.mock(import("~/lib/imageCompression"), async (original) => {
 it("a new draft does not load its reserved thread before the server lists it", async () => {
   using _environment = installFakeEnvironment([]);
   using fetchSpy = vi.spyOn(globalThis, "fetch");
+  using privateSubscriptions = vi.spyOn(environmentThreadDetails, "pendingUserOnlyRequestsAtom");
   const draftId = DraftId.make("draft-27443");
   const threadId = ThreadId.make("thread-27443");
   useComposerDraftStore
@@ -172,6 +173,8 @@ it("a new draft does not load its reserved thread before the server lists it", a
 
   await using _app = await openApp(`/draft/${draftId}`);
   await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  const phone = page.getByRole("button", { name: "Voice call", exact: true });
+  await expect.element(phone).toBeVisible();
   // The shell snapshot has arrived once the sidebar lists the project, so the connection is up.
   await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
 
@@ -180,6 +183,15 @@ it("a new draft does not load its reserved thread before the server lists it", a
     .filter((url) => url.includes(`/api/orchestration/threads/${threadId}/`));
   // A 404 here marks the thread deleted, and the view never loads it once the send creates it.
   expect(threadRequests).toEqual([]);
+  expect(privateSubscriptions.mock.calls.some(([ref]) => ref.threadId === threadId)).toBe(false);
+
+  // A fast first response can arrive while the draft route is still visible.
+  const before = phone.element();
+  using _promoted = installFakeEnvironment([threadWithHistory(threadId, 1)]);
+  await expect.element(page.getByText("thread-27443: question 0").first()).toBeVisible();
+  await expect.element(phone).toBeVisible();
+  expect(phone.element()).toBe(before);
+  expect(privateSubscriptions.mock.calls.some(([ref]) => ref.threadId === threadId)).toBe(true);
 });
 
 function hostClockAhead(aheadMs: number): Disposable {
