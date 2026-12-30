@@ -1,5 +1,7 @@
 import { MessageId, RunId, NodeId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
+import { createReadAloudController } from "../readAloud.ts";
 import { expect, it } from "vite-plus/test";
 import { callReplies, callTurns, isPlaybackEcho } from "./call.ts";
 
@@ -251,7 +253,9 @@ it("revokes playback if a queued voice prompt is replaced with typed text under 
 
 it("speaks a streamed turn item before its message exists and reads only the final suffix", () => {
   const spoken: string[] = [];
-  const call = callReplies((text) => spoken.push(text));
+  const call = callReplies((text, _started, range) =>
+    spoken.push(range && "after" in range ? text.slice(range.after).trim() : text),
+  );
   const runId = RunId.make("voice");
   const userMessageId = MessageId.make("question");
   const messageId = MessageId.make("answer");
@@ -285,6 +289,81 @@ it("speaks a streamed turn item before its message exists and reads only the fin
   call.update({ runs, messages: [prompt, answer], turnItems: [item] });
   call.update({ runs, messages: [prompt, answer] });
   expect(spoken).toEqual(["One.", "Two."]);
+});
+
+it("waits for ambiguous list markers and announces a wholly skipped reply once", async () => {
+  const spoken: string[] = [];
+  const controller = createReadAloudController(async (text) => ({
+    play: async () => {
+      spoken.push(text);
+    },
+    pause: () => {},
+    stop: () => {},
+    finished: Promise.resolve(),
+  }));
+  const settings = {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "system" as const,
+    skipCodeBlocks: true,
+  };
+  let playback = Promise.resolve();
+  const call = callReplies((text, _started, range) => {
+    playback = playback.then(() => controller.start("call", text, settings, range));
+  });
+  const runId = RunId.make("call");
+  const userMessageId = MessageId.make("prompt");
+  const runs = [{ id: runId, userMessageId }];
+  const prompt = {
+    id: userMessageId,
+    runId,
+    context,
+    streaming: false,
+    role: "user" as const,
+    text: "Question",
+  };
+  const update = (id: string, text: string, streaming = false) =>
+    call.update({
+      runs,
+      messages: [prompt, { id: MessageId.make(id), role: "assistant", runId, text, streaming }],
+    });
+  call.sent(userMessageId);
+  update("withdrawn", "");
+  update("list", "1.", true);
+  update("list", "1. First\n2. Second");
+  update("number", "56.", true);
+  update("number", "56.");
+  update("hidden", "```ts\nprivate. ", true);
+  await playback;
+  expect(spoken).toEqual(["First.\nSecond.", "56."]);
+  update("hidden", "```ts\nprivate. text\n```");
+  update("hidden", "```ts\nprivate. text\n```");
+  update("mixed", "Done. ", true);
+  update("mixed", "Done. ![image](secret)");
+  update("fence", "Intro\n\n~~~ts\nfirst. ", true);
+  update("fence", "Intro\n\n~~~ts\nfirst. secret\n~~~");
+  update("indented", "    56.");
+  update("nested", "1)     private. ", true);
+  update("nested", "1)     private. secret");
+  update("spaces", "Done. ", true);
+  update("spaces", "Done.    56.");
+  update("inline", "Done. ", true);
+  update("inline", "Done. 1. First\n\n    private. secret");
+  update("entity", "Done. ", true);
+  update("entity", "Done. A &amp; B");
+  await playback;
+  expect(spoken.slice(2)).toEqual([
+    "I can't read this reply aloud. Please check the chat.",
+    "Done.",
+    "Intro.",
+    "I can't read this reply aloud. Please check the chat.",
+    "I can't read this reply aloud. Please check the chat.",
+    "Done.",
+    "56.",
+    "Done.",
+    "1. First.",
+    "Done.",
+    "A & B.",
+  ]);
 });
 
 it("drops an unseen cold reply when the next question is sent, keeping the older job", () => {

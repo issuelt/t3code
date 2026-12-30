@@ -4,6 +4,7 @@ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchest
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { createModelSelection, getProviderOptionDescriptors } from "@t3tools/shared/model";
 import { isReasoningSelect, selectableProviderOptionChoices } from "../modelTraits.ts";
+import type { ReadAloudCall } from "../readAloud.ts";
 
 export function callModel(work: ModelSelection, model: ServerProviderModel | undefined) {
   if (!model) return work;
@@ -92,7 +93,9 @@ type CallProjection = {
   runs: readonly Pick<OrchestrationV2ThreadProjection["runs"][number], "id" | "userMessageId">[];
 };
 
-export function callReplies(say: (text: string, started?: () => void) => void) {
+export function callReplies(
+  say: (text: string, started?: () => void, range?: ReadAloudCall) => void,
+) {
   const sent = new Set<MessageId>();
   const callRuns = new Set<RunId>();
   const mixedRuns = new Set<RunId>();
@@ -162,11 +165,30 @@ export function callReplies(say: (text: string, started?: () => void) => void) {
           ? (tail.match(/^.*?(?:[.!?]["')\]]*(?=\s|$)|(?<=.{28})[,;:](?=\s))/su)?.[0].length ?? 0)
           : tail.length;
         if (end === 0) return;
-        const text = tail.slice(0, end).trim();
-        if (!text) return;
+        const part = tail.slice(0, end);
+        const text = offset === 0 ? part : part.replace(/^[ \t]+/u, "");
+        // Only split plain speech. A list marker may still grow a body, and a
+        // Markdown fragment can lose the fence or indentation that hides code.
+        if (
+          streaming &&
+          (!/^[\p{L}\p{N}][\p{L}\p{N} ,.!?;:'"’()-]*$/u.test(text) ||
+            /^\d+[.)](?:\s|$)/u.test(text))
+        )
+          return;
         offsets.set(id, offset + end);
+        if (!text.trim()) return;
         if (parent && offset === 0) pendingSummaries.add(id);
-        say(text, parent ? () => pendingSummaries.delete(id) : undefined);
+        // Keep the original Markdown context. Cutting off a prefix can turn
+        // inline text into a list that absorbs a following indented code block.
+        say(
+          content.slice(0, offset + end),
+          parent ? () => pendingSummaries.delete(id) : undefined,
+          offset > 0
+            ? { after: offset }
+            : streaming
+              ? undefined
+              : { ifEmpty: "I can't read this reply aloud. Please check the chat." },
+        );
       };
       for (const message of projection.messages) {
         if (message.role === "assistant") {

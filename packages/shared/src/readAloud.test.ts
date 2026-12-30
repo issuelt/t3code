@@ -30,6 +30,16 @@ it("reads visible prose and identifiers without link targets or fenced code", ()
   expect(readAloudText("> \\[!NOTE\\]\n> Check the logs.", true)).toBe("[!NOTE].\nCheck the logs.");
 });
 
+it("reads standalone numbers without speaking ordered list markers", () => {
+  for (const answer of ["56.", "2026.", "1.", "0.", "007."]) {
+    const speech = readAloudSpeech(`  ${answer}\n`, true);
+    expect(speech.text).toBe(answer);
+    expect(speech.sources).toEqual(Array.from(answer, (_, index) => index + 2));
+  }
+  expect(readAloudText("1. First\n2. Second", true)).toBe("First.\nSecond.");
+  expect(readAloudText("1.\n2. Second", true)).toBe("Second.");
+});
+
 it("skips unreferenced footnotes without shifting the source of the following words", () => {
   const markdown = "Ship on Friday.\n\n[^old]: Ship on Monday.\n\nNotify the team.";
   const speech = readAloudSpeech(markdown, true);

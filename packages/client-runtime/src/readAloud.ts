@@ -489,6 +489,8 @@ function spokenWordStart(speech: ReadAloudSpeech, from: number, resumeAt?: numbe
   return at === -1 ? undefined : spokenWordAt(speech.text, at).start;
 }
 
+export type ReadAloudCall = { readonly after: number } | { readonly ifEmpty: string };
+
 /** What a reply's host does that changes how the reply shows, and so how it is read. */
 export interface ReadAloudHost {
   /** The host's `windowsDrivePaths` capability; on `false` a `C:\x` in prose is read as written. */
@@ -607,6 +609,7 @@ export function createReadAloudController(
     readonly settings: ReadAloudSettings;
     readonly words: ReadAloudWords;
     readonly speech: ReadAloudSpeech;
+    readonly offset: number;
   } | null = null;
   // Counts starts and user stops, so a start still waiting for its words knows it was superseded.
   let requests = 0;
@@ -639,7 +642,7 @@ export function createReadAloudController(
     id: string,
     markdown: string,
     settings: ReadAloudSettings,
-    from?: number,
+    from?: number | ReadAloudCall,
     fromWord = false,
     resumeAt?: number,
     host: ReadAloudHost = {},
@@ -658,20 +661,33 @@ export function createReadAloudController(
     };
     if (request !== requests) return;
     preparingId = undefined;
-    const speech = readAloudSpeech(markdown, settings.skipCodeBlocks, words);
-    const offset =
-      from === undefined
-        ? 0
-        : fromWord
-          ? spokenWordStart(speech, from, resumeAt)
-          : readAloudBlockFrom(speech, from)?.spokenStart;
+    let speech = readAloudSpeech(markdown, settings.skipCodeBlocks, words);
+    if (!speech.text && typeof from === "object" && "ifEmpty" in from) {
+      markdown = from.ifEmpty;
+      speech = readAloudSpeech(markdown, settings.skipCodeBlocks, words);
+    }
+    let offset: number | undefined = 0;
+    if (typeof from === "number") {
+      offset = fromWord
+        ? spokenWordStart(speech, from, resumeAt)
+        : readAloudBlockFrom(speech, from)?.spokenStart;
+    } else if (from && "after" in from) {
+      // Markdown entity decoding can move source offsets within a paragraph.
+      // Match the spoken prefix, without a pause added at a streaming comma.
+      const prefix = readAloudSpeech(
+        markdown.slice(0, from.after),
+        settings.skipCodeBlocks,
+        words,
+      ).text.replace(/,\.$/u, ",");
+      offset = speech.text.startsWith(prefix) ? prefix.length : spokenWordStart(speech, from.after);
+    }
     // Nothing is read after `from`, such as in a skipped closing code block: keep reading.
     if (offset === undefined) return;
     // Read after the wait, so a pause or resume made meanwhile is kept.
     const startPaused = resumeAt !== undefined && paused;
     release();
     if (settings.provider === "off" || !speech.text.slice(offset).trim()) return;
-    reading = { id, markdown, settings, words, speech };
+    reading = { id, markdown, settings, words, speech, offset };
     // Environments make speech picked up mid-sentence from the sentence's start, for context.
     // Platform engines cannot start partway into their audio, so they start at the word.
     const leadIn =
@@ -785,6 +801,8 @@ export function createReadAloudController(
       };
     },
     getHighlight: () => highlight,
+    getReadingText: (id: string) =>
+      reading?.id === id ? reading.speech.text.slice(reading.offset) : undefined,
     getReadingMarkdown: (id: string) => (reading?.id === id ? reading.markdown : undefined),
     subscribeHighlight: (listener: () => void) => {
       highlightListeners.add(listener);

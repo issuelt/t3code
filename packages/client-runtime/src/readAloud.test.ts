@@ -54,6 +54,35 @@ it("stops obsolete requests before they can play and owns only the newest messag
   expect(stop).toHaveBeenCalledTimes(2);
 });
 
+it("uses the call fallback only after applying the active math and code settings", async () => {
+  const heard: string[] = [];
+  const controller = createReadAloudController(
+    async (text) => ({
+      play: async () => {
+        heard.push(text);
+      },
+      pause: () => {},
+      stop: () => {},
+      finished: Promise.resolve(),
+    }),
+    undefined,
+    () => () => "x squared",
+  );
+  const settings = {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "system" as const,
+    skipCodeBlocks: true,
+  };
+  const fallback = { ifEmpty: "Check the chat." };
+  await controller.start("call", "~~~math\nx^2\n~~~", settings, fallback);
+  await controller.start("call", "    56.", settings, fallback);
+  await controller.start("normal", "    56.", settings);
+  const next = controller.start("call", "Cancel the job. All done.", settings, { after: 15 });
+  expect(controller.getReadingText("call")?.trim()).toBe("All done.");
+  await next;
+  expect(heard).toEqual(["x squared.", "Check the chat.", "All done."]);
+});
+
 it("keeps the newest reply playing when an older reply's math finishes loading", async () => {
   const math = deferred<(tex: string) => string>();
   const started = deferred<void>();

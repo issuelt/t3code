@@ -668,7 +668,12 @@ function speechOf(
     asSpoken && /<a[\s>]/i.test(markdown)
       ? scanRawHtmlAnchors("html")(tree).insideAnchor
       : undefined;
-  block(tree);
+  // Markdown parses a standalone answer like "56." as an empty ordered list.
+  if (tree.children[0]?.type === "list" && /^\s*\d+\.\s*$/u.test(markdown)) {
+    speak(located(markdown, markdown.trim(), tree), tree);
+  } else {
+    block(tree);
+  }
   return { text, sources, blocks, formulas, named, escapes, addresses };
 }
 
