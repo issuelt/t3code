@@ -2454,6 +2454,7 @@ it.effect.each([
             parentItemId: null,
             ordinal: 100 + ordinal,
             type: "command_execution",
+            completionWake: "always",
             status,
             title: null,
             input,

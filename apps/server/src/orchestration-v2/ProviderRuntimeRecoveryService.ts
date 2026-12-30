@@ -538,14 +538,9 @@ export const make = Effect.gen(function* () {
             ?.pendingBackgroundTasks ?? [],
         );
         if (openTurn) {
-          // A second restart cut the repair itself. Keep its foreground shell in the
-          // reminder, leaving background waits and their labels to the roster below.
-          if (
-            item.type === "command_execution" &&
-            !item.monitor &&
-            item.completionWake === undefined &&
-            rosterTask === undefined
-          )
+          // Codex sets completionWake even on foreground shells. A second restart
+          // must retain the interrupted repair. The roster handles its own waits below.
+          if (item.type === "command_execution" && !item.monitor && rosterTask === undefined)
             recordCancelledBackgroundWork(awaitingId, { ...work, awaited: true });
           return;
         }
