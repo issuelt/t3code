@@ -22,6 +22,27 @@ const defineBox = (id: string) =>
 
 type Refusal = "session_expired" | "session_revoked";
 
+const authInvalid = (
+  reason:
+    | { readonly credentialFailureReason: Refusal }
+    | { readonly dpopFailureReason: "request_mismatch" },
+) =>
+  Response.json(
+    {
+      _tag: "EnvironmentAuthInvalidError",
+      code: "auth_invalid",
+      reason: "invalid_credential",
+      traceId: "trace-old-sign-in",
+      ...reason,
+    },
+    { status: 401 },
+  );
+const ticketAccepted = () =>
+  Response.json({
+    ticket: "ws-ticket-accepted",
+    expiresAt: DateTime.formatIso(DateTime.makeUnsafe(4_000_000_000_000)),
+  });
+
 /** The host refuses these tokens for their reason, and takes any other. */
 const refuseTokens = (
   box: HostRef,
@@ -34,21 +55,9 @@ const refuseTokens = (
         const presented = headers.get("authorization")?.split(" ")[1] ?? "";
         const credentialFailureReason = refusals[presented];
         if (credentialFailureReason !== undefined) yield* Effect.sleep(delay);
-        return credentialFailureReason !== undefined
-          ? Response.json(
-              {
-                _tag: "EnvironmentAuthInvalidError",
-                code: "auth_invalid",
-                reason: "invalid_credential",
-                credentialFailureReason,
-                traceId: "trace-old-sign-in",
-              },
-              { status: 401 },
-            )
-          : Response.json({
-              ticket: "ws-ticket-accepted",
-              expiresAt: DateTime.formatIso(DateTime.makeUnsafe(4_000_000_000_000)),
-            });
+        return credentialFailureReason === undefined
+          ? ticketAccepted()
+          : authInvalid({ credentialFailureReason });
       }),
     ),
   );
@@ -124,7 +133,45 @@ describe("Spec: a paired machine stays paired", () => {
     },
   );
 
-  it.effect("slow refusals of every pairing still leave time for T3 Connect", () => {
+  it.effect("a proxy that breaks one address does not rule the pairing out on another", () => {
+    const box = defineBox("env-behind-proxy");
+    return Story.make({ name: "address-refusal-is-not-the-pairing", hosts: [box] })(
+      Story.Client.registerBearer(box, { httpBaseUrl: LAN, bearerToken: "ended-1" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: TAILNET, bearerToken: "ended-2" }),
+      Story.Client.pair(box, {
+        host: SECOND_TAILNET,
+        pairingCode: "second-code",
+        expectedEnvironmentId: box.environmentId,
+      }),
+      Story.Client.awaitConnected(box),
+      Story.Host.configure(box, "end both bearers, and break proofs on the LAN address", (host) =>
+        host.setHttpHandler("/api/auth/websocket-ticket/rpc", ({ url, headers }) =>
+          Effect.sync(() => {
+            const ended = headers.get("authorization")?.includes("ended-") === true;
+            return ended || url.origin === LAN
+              ? authInvalid(
+                  ended
+                    ? { credentialFailureReason: "session_expired" }
+                    : { dpopFailureReason: "request_mismatch" },
+                )
+              : ticketAccepted();
+          }),
+        ),
+      ),
+      Connection.setEndpoint(box, { origin: SECOND_TAILNET, httpSilent: true, socketSilent: true }),
+      Story.Client.restart(),
+      Connection.stepUntil(box, { step: "500 millis", maxSteps: 60, connected: true }),
+      Connection.expectState(box, {
+        phase: "connected",
+        prepared: { httpBaseUrlContains: TAILNET },
+      }),
+    );
+  });
+
+  it.effect.each([
+    { name: "renewals", tokenLeftMs: -1_000, refusalDelay: "9800 millis" as const },
+    { name: "tickets and renewals", tokenLeftMs: 7_200_000, refusalDelay: "6500 millis" as const },
+  ])("slowly refused $name of every pairing still leave time for T3 Connect", (testCase) => {
     const tunnel = "https://tunnel-slow.example.test";
     const box = Story.Host.define("env-slow-refusals", {
       label: "Studio Mac",
@@ -133,6 +180,9 @@ describe("Spec: a paired machine stays paired", () => {
       dpopEnabled: true,
     });
     const ended = [LAN, TAILNET, SECOND_TAILNET];
+    const refuseSlowly = Effect.map(Effect.sleep(testCase.refusalDelay), () =>
+      authInvalid({ credentialFailureReason: "session_expired" }),
+    );
     return Story.make({
       name: "slow-refusals-leave-time-for-relay",
       initialCloudAccount: { accountId: "account-1" },
@@ -146,35 +196,27 @@ describe("Spec: a paired machine stays paired", () => {
         Auth.seedDirectDpop(box, {
           connectionId: `bearer:${box.environmentId}:${origin}`,
           accessToken: `ended ${origin}`,
-          expiresInMs: -1_000,
+          expiresInMs: testCase.tokenLeftMs,
         }),
       ),
-      Story.Host.configure(box, "refuse every direct renewal after 9.8 s", (host) =>
-        host.setHttpHandler("/oauth/token", ({ url, body }) =>
-          Effect.gen(function* () {
-            if (url.origin !== tunnel) {
-              yield* Effect.sleep("9800 millis");
-              return Response.json(
-                {
-                  _tag: "EnvironmentAuthInvalidError",
-                  code: "auth_invalid",
-                  reason: "invalid_credential",
-                  credentialFailureReason: "session_expired",
-                  traceId: "trace-slow",
-                },
-                { status: 401 },
-              );
-            }
-            return Response.json({
-              access_token: `relay-token-${body?.length ?? 0}`,
-              issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-              token_type: "DPoP",
-              expires_in: 3_600,
-              scope: "orchestration:read",
-            });
-          }),
-        ),
-      ),
+      Story.Host.configure(box, "refuse every direct sign-in slowly", (host) => {
+        host.setHttpHandler("/api/auth/websocket-ticket/rpc", ({ url }) =>
+          url.origin === tunnel ? Effect.sync(ticketAccepted) : refuseSlowly,
+        );
+        host.setHttpHandler("/oauth/token", ({ url }) =>
+          url.origin === tunnel
+            ? Effect.sync(() =>
+                Response.json({
+                  access_token: "relay-token",
+                  issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+                  token_type: "DPoP",
+                  expires_in: 3_600,
+                  scope: "orchestration:read",
+                }),
+              )
+            : refuseSlowly,
+        );
+      }),
       Story.Client.restart(),
       Connection.stepUntil(box, { step: "200 millis", maxSteps: 290, connected: true }),
       Connection.expectState(box, {

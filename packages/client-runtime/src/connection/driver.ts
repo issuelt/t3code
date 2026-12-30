@@ -93,6 +93,9 @@ const ROUTE_CHECK_HEAD_START_MS = 500;
 // even the one used last: a better-route check moves back to it if it answers.
 const NEARBY_ROUTE_GRACE_MS = 100;
 
+// What one connect may spend on other pairings before it starts no more of them, over all its
+// addresses. Slow refusals then leave setup time for the routes that follow.
+const OTHER_PAIRINGS_NANOS = Duration.toNanosUnsafe("10 seconds");
 const TICKET_ADDRESS_TTL_NANOS = Duration.toNanosUnsafe("1 hour");
 // How long a socket with headers has to open, and then to become ready, before a socket with a
 // ticket opens beside it. This is the most that a host which cannot handle one adds to a connect.
@@ -673,26 +676,25 @@ export const make = Effect.gen(function* () {
 
   /**
    * Signs in with the route's own pairing, and with the machine's others once that one ended.
-   * `refusedIds` lasts for one connect: a pairing refused there is not offered again on the next
-   * address, so slow refusals leave setup time for the routes that follow.
+   * `spent` lasts for one connect.
    */
   const withPairings = <A, R>(
     entry: ConnectionCatalogEntry,
     route: ConnectionRoute,
-    refusedIds: Set<string>,
+    spent: { nanos: bigint },
     attempt: (credentialId?: string) => Effect.Effect<A, ConnectionAttemptError, R>,
   ) =>
     attempt().pipe(
       Effect.catchIf(isEndedSignIn, (refusal) =>
         Effect.gen(function* () {
           const others = yield* otherPairings(entry, route).pipe(Effect.orElseSucceed(() => []));
-          refusedIds.add(credentialConnectionId(connectionRouteId(route.target)));
           for (const { id } of others) {
-            if (refusedIds.has(id)) continue;
+            if (spent.nanos >= OTHER_PAIRINGS_NANOS) break;
+            const startedAt = yield* Clock.monotonicTimeNanos;
             const result = yield* Effect.result(attempt(id));
+            spent.nanos += (yield* Clock.monotonicTimeNanos) - startedAt;
             if (result._tag === "Success") return result.success;
             if (!isHostCredentialRefusal(result.failure)) return yield* result.failure;
-            refusedIds.add(id);
           }
           return yield* refusal;
         }),
@@ -761,12 +763,11 @@ export const make = Effect.gen(function* () {
           );
         }),
     );
-    const refusedIds = new Set<string>();
+    const spent = { nanos: 0n };
     return yield* connectOverRoutes(
       entry,
       (route) => checkRoute(entry, route),
-      (route) =>
-        withPairings(entry, route, refusedIds, (credentialId) => dial(route, credentialId)),
+      (route) => withPairings(entry, route, spent, (credentialId) => dial(route, credentialId)),
       routeOrder,
       options,
     );
@@ -777,7 +778,7 @@ export const make = Effect.gen(function* () {
       sendsTokenInClear(connectionRoutes(entry), route)
         ? Effect.succeed("silent" as const)
         : checkRoute(entry, route),
-      withPairings(entry, route, new Set(), (credentialId) =>
+      withPairings(entry, route, { nanos: 0n }, (credentialId) =>
         resolver
           .prepare(routeEntry(entry, route), credentialId)
           .pipe(Effect.flatMap(ConnectionResolver.withTicket)),
