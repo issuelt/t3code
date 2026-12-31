@@ -8116,8 +8116,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       interactionMode: "default" as const,
     };
 
-  // A parked steer is delivered later by the server, without the caller's limit, into a turn
-  // whose modes are not recorded yet. Only a caller allowed any turn may park or rewrite one.
   /** The running turn compacts by itself and its provider takes no message until that ends. */
   const compactionRefusesSteers = Effect.fn("Orchestrator.compactionRefusesSteers")(function* (
     command: OrchestrationV2ServerCommand,
@@ -8139,6 +8137,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return turnItems.length > 0;
   });
 
+  // A parked steer is delivered later by the server, without the caller's limit, into a turn
+  // whose modes are not recorded yet. Only a caller allowed any turn may park or rewrite one.
   const limitForbidsParkedSteer = Effect.gen(function* () {
     const limit = narrowToCeiling(yield* DispatchModeLimit, runtimeModeCeiling);
     return (
@@ -10180,7 +10180,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? null
         : parsedGoalCommand;
     // The client could not steer when it sent this, which may be over by the time it arrives.
-    const waitsForTurn =
+    const steersOnArrival =
       command.deliverWhenReady === true &&
       command.deliveryIntent === undefined &&
       goalCommand === null &&
@@ -10188,7 +10188,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.idleCompaction === undefined &&
       command.context?.voiceCall === undefined &&
       !(yield* compactionRefusesSteers(command, projection));
-    const deliveryIntent = waitsForTurn ? ("auto" as const) : command.deliveryIntent;
+    const deliveryIntent = steersOnArrival ? ("auto" as const) : command.deliveryIntent;
     // A goal command keeps the run it was sent at; the goal handling below queues it.
     let dispatchMode =
       goalCommand === null

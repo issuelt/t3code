@@ -690,7 +690,10 @@ export interface ResolveGuestMessageInput extends ThreadCommandInput {
   readonly decision: "send" | "dismiss";
   readonly creationSource?: "web" | "mobile";
 }
-/** Send hands the guest's text to the agent like the owner's own message; the server supplies the text, not the client. */
+/**
+ * Send hands the guest's text to the agent like the owner's own message. The server supplies the
+ * text, not the client.
+ */
 export const resolveGuestMessage = Effect.fn("EnvironmentCommands.resolveGuestMessage")(function* (
   input: ResolveGuestMessageInput,
 ) {

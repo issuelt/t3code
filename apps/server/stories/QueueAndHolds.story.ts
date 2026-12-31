@@ -426,6 +426,37 @@ describe("Spec: Queue and Holds", () => {
     },
   );
 
+  it.effect("a parked send edited to another model gets its own turn", () => {
+    const t = Thread.ref("parked-model-edit");
+    const story = Story.make({
+      name: "queue-parked-model-edit",
+      defaultModel: codexModel,
+      providers: {
+        codex: { driver: "codex", scriptOpenSession: true },
+        claude: { driver: "claudeAgent" },
+      },
+    });
+    const { codex, claude } = story.providers;
+    return story(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "first")),
+      Story.call(codex.openSession, { threadId: t }),
+      Story.when(Thread.send(t, "mine", { deliveryIntent: "steer" })),
+      Story.when(Thread.holdQueue(t)),
+      Story.when(Thread.editQueued(t, 0, { text: "mine", modelSelection: claudeModel })),
+      Story.when(Thread.resumeQueue(t)),
+      Story.succeed(codex.openSession),
+      Story.turnStarts(t, "first", { provider: codex }),
+      Story.runs(t, ["running", "queued"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.call(codex.unloadThread, { threadId: t }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(t, /mine$/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed", "completed"]),
+    );
+  });
+
   it.effect("gives a waiting command its own turn, and later sends join after it in order", () => {
     const t = Thread.ref("unqueued-command");
     const cards = (expected: ReadonlyArray<string>) =>
