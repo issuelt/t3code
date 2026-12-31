@@ -117,7 +117,12 @@ async function pullEvidence({ github, context, sha }) {
   assert.match(sha, /^[0-9a-f]{40}$/);
   const { data: merge } = await github.rest.repos.getCommit({ ...repo, ref: sha });
   assert.equal(merge.sha, sha);
-  assert.equal(merge.parents.length, 2, "Expected a merge preserving both parents");
+  // A squash drops the head commit, and with it the link to the pull request's runs.
+  assert.equal(
+    merge.parents.length,
+    2,
+    "Main's tip has one parent. Release from a pull request labelled full-tests and merged with a merge commit, not a squash",
+  );
   const [base, head] = merge.parents.map((parent) => parent.sha);
   const tree = merge.commit.tree.sha;
   for (const hash of [base, head, tree]) assert.match(hash, /^[0-9a-f]{40}$/);
