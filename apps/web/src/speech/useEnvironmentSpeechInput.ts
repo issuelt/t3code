@@ -157,10 +157,9 @@ type HookInput = {
 };
 
 /**
- * Dictation audio leaves this device only for the environment the person chose, and the
- * recording is abandoned the moment that choice changes or its connection drops. Apple Speech
- * ("device") and `localDefaultEnvironmentId`, the environment on this same machine, keep audio
- * on the device; the latter becomes a grant only on a mic press or Start call.
+ * Dictation audio leaves this device only for the environment the person chose, and the recording
+ * is abandoned the moment that choice changes or its connection drops. The local defaults, the
+ * environment on this machine or for a call Apple Speech, need a mic press or Start call first.
  */
 export function useVoiceTranscriptionDestination(mode: "call" | "dictation" = "dictation") {
   const gt = useGT();
@@ -168,7 +167,7 @@ export function useVoiceTranscriptionDestination(mode: "call" | "dictation" = "d
   const choice = useAudioChoice();
   const grant = choice === "off" ? null : choice;
   const appleSpeechAvailable = useAppleSpeechLocales().length > 0;
-  const device = hydrated && grant?.destination.kind === "device";
+  const chosenDevice = hydrated && grant?.destination.kind === "device";
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const primaryIsClientHost = useIsClientHostEnvironment(primaryEnvironmentId);
   const primaryTranscribes = useAtomValue(
@@ -182,6 +181,13 @@ export function useVoiceTranscriptionDestination(mode: "call" | "dictation" = "d
     hydrated && choice === null && primaryIsClientHost && primaryTranscribes
       ? primaryEnvironmentId
       : null;
+  const device =
+    chosenDevice ||
+    (mode === "call" &&
+      hydrated &&
+      choice === null &&
+      localDefaultEnvironmentId === null &&
+      appleSpeechAvailable);
   const environmentId =
     hydrated && grant && grant.destination.kind !== "device"
       ? grant.destination.environmentId
@@ -211,6 +217,7 @@ export function useVoiceTranscriptionDestination(mode: "call" | "dictation" = "d
   );
   return {
     ...(hydrated && choice === null ? { offerFirstRunSetup: true } : {}),
+    ...(hydrated && choice === "off" ? { off: true } : {}),
     ...(localDefaultEnvironmentId ? { localDefaultEnvironmentId } : {}),
     // The chosen environment runs on this machine.
     ...(clientHost ? { clientHost: true } : {}),

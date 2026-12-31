@@ -4,7 +4,13 @@ import { page } from "vite-plus/test/browser";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import { EnvironmentId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  type ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { composerTargetKey, useComposerDraftStore } from "../composerDraftStore";
 import { encodeSpeechWav } from "@t3tools/shared/speech";
@@ -397,6 +403,144 @@ it("offers only the local host for a first call and respects a later opt-out", a
   expect(grantFirstLocalCall(id)).toBeNull();
   call.start();
   expect(mocks.microphoneRequests).toEqual([]);
+});
+
+/** The browser's speech engine with these voices. It records what it is given and plays nothing. */
+function silentSpeech(voices: ReadonlyArray<Partial<SpeechSynthesisVoice>>) {
+  const spoken: Array<{ readonly text: string; readonly voice: string | undefined }> = [];
+  class Utterance {
+    voice: SpeechSynthesisVoice | null = null;
+    onstart?: () => void;
+    onend?: () => void;
+    onerror?: () => void;
+    readonly text: string;
+    constructor(text: string) {
+      this.text = text;
+    }
+  }
+  const engine = { broken: false };
+  const resources = new DisposableStack();
+  resources.use(stubGlobal("SpeechSynthesisUtterance", Utterance));
+  resources.use(
+    stubGlobal("speechSynthesis", {
+      getVoices: () => voices,
+      speak: (utterance: Utterance) => {
+        if (engine.broken) return utterance.onerror?.();
+        spoken.push({ text: utterance.text, voice: utterance.voice?.voiceURI });
+        utterance.onstart?.();
+        utterance.onend?.();
+      },
+      cancel() {},
+      resume() {},
+      pause() {},
+    }),
+  );
+  return { spoken, engine, [Symbol.dispose]: () => resources.dispose() };
+}
+
+const DEVICE_VOICE = { voiceURI: "device-en", name: "Samantha", lang: "en-US", localService: true };
+const NETWORK_VOICE = {
+  voiceURI: "network-en",
+  name: "Network English",
+  lang: "en-US",
+  localService: false,
+  default: true,
+};
+
+/** Starts a call on env-a with read aloud off and returns once it listens. */
+async function startUnconfiguredCall() {
+  setup({ destination: "env-a" });
+  let destination: ReturnType<typeof useVoiceTranscriptionDestination>;
+  function CallDestination() {
+    const current = useVoiceTranscriptionDestination("call");
+    useLayoutEffect(() => {
+      destination = current;
+    });
+    return null;
+  }
+  await using _screen = await render(<CallDestination />);
+  const { grantId } = destination!;
+  assert.isNotNull(grantId);
+  const phase = vi.fn();
+  const failed = vi.fn();
+  const textOnly = vi.fn();
+  const call = createVoiceCall(
+    { ...destination!, grantId },
+    vi.fn(),
+    phase,
+    failed,
+    undefined,
+    textOnly,
+  );
+  call.start();
+  await vi.waitFor(() => expect(phase).toHaveBeenLastCalledWith("listening"));
+  const reply = async (text: string) => {
+    phase.mockClear();
+    const question = MessageId.make(`question ${text}`);
+    const run = RunId.make(`run ${text}`);
+    const message = { runId: run, streaming: false };
+    call.replies.sent(question);
+    call.replies.update({
+      runs: [{ id: run, userMessageId: question, status: "completed" }],
+      messages: [
+        {
+          ...message,
+          id: question,
+          role: "user",
+          text: "Question",
+          context: { version: 1, records: [], voiceCall: { workModel: null } } as never,
+        },
+        { ...message, id: MessageId.make(`answer ${text}`), role: "assistant", text },
+      ],
+    });
+    await vi.waitFor(() => expect(phase).toHaveBeenLastCalledWith("listening"));
+  };
+  return { failed, textOnly, reply, [Symbol.dispose]: () => call.stop() };
+}
+
+it("reads a call with a voice of this device while read aloud is off", async () => {
+  using speech = silentSpeech([NETWORK_VOICE, DEVICE_VOICE]);
+  using call = await startUnconfiguredCall();
+  await call.reply("The build passed.");
+  expect(speech.spoken).toEqual([{ text: "The build passed.", voice: "device-en" }]);
+  expect(call.textOnly).not.toHaveBeenCalled();
+
+  // A voice that stops working ends the reading, not the call.
+  speech.engine.broken = true;
+  await call.reply("The second build passed.");
+  await call.reply("The third build passed.");
+  expect(call.textOnly).toHaveBeenCalledOnce();
+  expect(call.failed).not.toHaveBeenCalled();
+});
+
+it("keeps a call going as text when only a network voice exists", async () => {
+  using speech = silentSpeech([NETWORK_VOICE]);
+  using call = await startUnconfiguredCall();
+  await call.reply("The build passed.");
+  expect(speech.spoken).toEqual([]);
+  expect(call.textOnly).toHaveBeenCalledOnce();
+  expect(call.failed).not.toHaveBeenCalled();
+});
+
+it("calls with Apple Speech when no environment on this Mac transcribes", async () => {
+  setup();
+  mocks.appleSpeech = true;
+  let destination: ReturnType<typeof useVoiceTranscriptionDestination>;
+  function CallDestination() {
+    const current = useVoiceTranscriptionDestination("call");
+    useLayoutEffect(() => {
+      destination = current;
+    });
+    return <output>{current.label ?? "None"}</output>;
+  }
+  await using _screen = await render(<CallDestination />);
+  await expect.element(page.getByText("Apple Speech")).toBeVisible();
+  expect(destination!).toMatchObject({ onDevice: true, grantId: null, prepared: null });
+  await act(() => grantFirstLocalCall(null));
+  expect(destination!.grantId).not.toBeNull();
+  await act(() => setDestination(null));
+  await expect.element(page.getByText("None")).toBeVisible();
+  expect(destination!).toMatchObject({ off: true });
 });
 
 it.each([["nothing is configured", {}]])(

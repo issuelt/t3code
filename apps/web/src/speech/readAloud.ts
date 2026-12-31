@@ -34,6 +34,23 @@ async function loadSystemVoices() {
   });
 }
 
+/**
+ * A voice for a call while read aloud is off, or undefined when this device has none of its own.
+ * Nobody chose a service then, so voices that send the text to one don't count.
+ */
+export async function deviceCallVoice() {
+  if (!("speechSynthesis" in window)) return undefined;
+  await loadSystemVoices();
+  const voices = speechSynthesis.getVoices().filter((voice) => voice.localService);
+  // Calls are in English. macOS lists its novelty voices beside the ordinary ones.
+  const english = voices.filter((voice) => /^en\b|^en_/iu.test(voice.lang));
+  const best = (from: SpeechSynthesisVoice[]) =>
+    from.find((voice) => voice.default) ??
+    from.find((voice) => /^(?:Samantha|Daniel)\b/u.test(voice.name)) ??
+    from[0];
+  return (best(english) ?? best(voices))?.voiceURI;
+}
+
 // Chromium's Linux speech engine stays silent after a cancel while paused, fails when a piece ends
 // while paused, and skips the rest of the piece on resume. There a pause cancels the speech instead,
 // and playing speaks again from the current position.

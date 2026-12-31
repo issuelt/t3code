@@ -6,6 +6,7 @@ import {
   requestsBackgroundWork,
 } from "@t3tools/client-runtime/voice-input";
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
 import { getClientSettings } from "~/hooks/useSettings";
 import { newMessageId } from "~/lib/utils";
@@ -16,6 +17,7 @@ import {
 } from "./browserVoiceInput";
 import {
   CALL_WAIT_MESSAGE,
+  deviceCallVoice,
   missingCallVoice,
   openCallAudio,
   primeAudio,
@@ -47,12 +49,16 @@ export function createVoiceCall(
   phase: (value: CallPhase) => void,
   failed: (reason: string, download?: CallDownload) => void,
   prepareThread?: (signal: AbortSignal) => Promise<void>,
+  /** Read aloud is off and no voice on this device works, so replies only appear in the chat. */
+  onTextOnly?: () => void,
 ) {
   const abort = new AbortController();
   const { signal } = abort;
   const { prepared, grantId, cloudModel, cloudProvider } = destination;
   const settings = getClientSettings();
-  const voice = settings.readAloud;
+  const readAloudOff = settings.readAloud.provider === "off";
+  // Null while there is no voice to read with.
+  let voice: ReadAloudSettings | null = readAloudOff ? null : settings.readAloud;
   const hasAudioConsent = bindAudioGrant(grantId);
   const playbackId = newMessageId();
   let playback = Promise.resolve();
@@ -68,6 +74,20 @@ export function createVoiceCall(
     stop();
     failed(error instanceof Error ? error.message : String(error), download);
   };
+  const findDeviceVoice = async () => {
+    const id = await deviceCallVoice();
+    if (signal.aborted) return;
+    if (id === undefined) onTextOnly?.();
+    else
+      voice = {
+        ...settings.readAloud,
+        provider: "system",
+        environmentId: null,
+        model: "",
+        voice: id,
+        language: "auto",
+      };
+  };
   const silence = () => {
     generation++;
     window.clearTimeout(reminder);
@@ -76,7 +96,7 @@ export function createVoiceCall(
   };
   // A wait message is interruptible feedback. It never occupies the answer queue.
   const acknowledge = (text: string, current: number) => {
-    if (current !== generation || signal.aborted || !hasAudioConsent()) return;
+    if (!voice || current !== generation || signal.aborted || !hasAudioConsent()) return;
     waiting = true;
     phase("speaking");
     void readAloudController
@@ -99,6 +119,11 @@ export function createVoiceCall(
     playback = playback
       .then(async () => {
         if (signal.aborted || current !== generation) return;
+        if (!voice) {
+          started?.();
+          phase("listening");
+          return;
+        }
         phase("speaking");
         const unsubscribe =
           started &&
@@ -113,7 +138,11 @@ export function createVoiceCall(
         }
         if (signal.aborted || current !== generation) return;
         const result = readAloudController.getSnapshot();
-        if (result.id === playbackId && result.status === "error") throw new Error(result.error);
+        if (result.id === playbackId && result.status === "error") {
+          if (!readAloudOff) throw new Error(result.error);
+          voice = null;
+          onTextOnly?.();
+        }
         phase("listening");
       })
       .catch(fail);
@@ -133,7 +162,7 @@ export function createVoiceCall(
   };
   const utterance = async (transcript: Promise<string>, playbackText: string, current: number) => {
     let acknowledged = false;
-    if (first && current === generation && voice.provider === "local") {
+    if (first && current === generation && voice?.provider === "local") {
       reminder = window.setTimeout(() => {
         acknowledged = true;
         acknowledge(CALL_WAIT_MESSAGE, current);
@@ -163,7 +192,7 @@ export function createVoiceCall(
         reminder = window.setTimeout(
           () =>
             acknowledge(
-              initial || voice.provider === "local" ? CALL_WAIT_MESSAGE : "I'm still waiting.",
+              initial || voice?.provider === "local" ? CALL_WAIT_MESSAGE : "I'm still waiting.",
               current,
             ),
           initial ? 400 : 4_000,
@@ -270,9 +299,10 @@ export function createVoiceCall(
   function start() {
     if (signal.aborted || !hasAudioConsent()) return;
     readAloudController.stop();
-    if (voice.provider !== "system") primeAudio();
+    if (voice && voice.provider !== "system") primeAudio();
     ready = platform.transcriber.prepare({ signal });
-    void Promise.all([ready, missingCallVoice(voice, signal)])
+    const voiceReady = voice ? missingCallVoice(voice, signal) : findDeviceVoice();
+    void Promise.all([ready, voiceReady])
       .then(async ([, missing]) => {
         if (signal.aborted || !hasAudioConsent()) return;
         if (missing) {
@@ -283,7 +313,7 @@ export function createVoiceCall(
         await platform.recorder.prepareToRecordAsync(signal);
         if (signal.aborted || !hasAudioConsent()) return;
         // Capture needs a context. Playback can fall back to the primed audio element.
-        openCallAudio(playbackId, voice, signal);
+        if (voice) openCallAudio(playbackId, voice, signal);
         preparing = prepareThread?.(signal);
         void preparing?.catch(fail);
         platform.recorder.record();

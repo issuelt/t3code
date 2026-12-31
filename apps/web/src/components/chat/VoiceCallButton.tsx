@@ -128,11 +128,9 @@ function CallControls(
   )?.projection;
   const start = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const override = props.models.find((entry) => entry.slug === model);
-  const ready = Boolean(
-    (destination.grantId || destination.localDefaultEnvironmentId) &&
-    (destination.prepared || destination.onDevice) &&
-    voice.provider !== "off",
-  );
+  const ready = Boolean(destination.prepared || destination.onDevice);
+  const openTranscriptionSettings = () =>
+    void navigate({ to: "/settings/voice", hash: "voice-transcription-destination" });
   if (call && call.grantId !== destination.grantId) setCall(null);
   const end = () => {
     call?.stop();
@@ -189,11 +187,9 @@ function CallControls(
   );
   const begin = () => {
     const grantId =
-      destination.grantId ??
-      (destination.localDefaultEnvironmentId &&
-        grantFirstLocalCall(destination.localDefaultEnvironmentId));
+      destination.grantId ?? grantFirstLocalCall(destination.localDefaultEnvironmentId ?? null);
     if (!grantId) {
-      void navigate({ to: "/settings/voice" });
+      openTranscriptionSettings();
       return;
     }
     setOpen(false);
@@ -219,6 +215,12 @@ function CallControls(
           )
             throw new Error(gt`Could not start thread`);
         },
+        () =>
+          toastManager.add({
+            type: "info",
+            title: gt`Replies appear as text`,
+            description: gt`No system voice works on this device. To hear replies, choose a “Speech provider” in Voice settings.`,
+          }),
       ),
     );
   };
@@ -326,6 +328,11 @@ function CallControls(
           ) : ready ? (
             <>
               <p className="text-xs text-muted-foreground">{gt`When you pause, ${{ destination: destination.label ?? "" }} transcribes your speech and T3 sends the text. Speak to interrupt.`}</p>
+              {voice.provider === "off" && (
+                <p className="text-xs text-muted-foreground">
+                  <T>“Speech provider” is Off, so this call uses your device’s system voice.</T>
+                </p>
+              )}
               <Select value={override?.slug ?? ""} onValueChange={(value) => setModel(value ?? "")}>
                 <SelectTrigger size="sm" aria-label={gt`Call model`}>
                   <SelectValue>{override?.name ?? gt`Use chat model`}</SelectValue>
@@ -349,9 +356,13 @@ function CallControls(
           ) : (
             <>
               <p className="text-xs text-muted-foreground">
-                <T>Choose a transcription destination and a read aloud voice before calling.</T>
+                {destination.off
+                  ? gt`“Transcribe with” is Off. Choose what turns your speech into text.`
+                  : destination.grantId
+                    ? gt`${{ destination: destination.label ?? gt`The chosen environment` }} can’t transcribe right now. Check that it is connected, or change “Transcribe with”.`
+                    : gt`Nothing on this device can transcribe speech. Choose another machine under “Transcribe with”.`}
               </p>
-              <Button size="sm" onClick={() => void navigate({ to: "/settings/voice" })}>
+              <Button size="sm" onClick={openTranscriptionSettings}>
                 <T>Voice settings</T>
               </Button>
             </>

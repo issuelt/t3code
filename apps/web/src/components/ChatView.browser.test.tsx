@@ -91,6 +91,7 @@ import {
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
 import { trackPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
+import { chooseAudioDestination } from "~/speech/voiceConsent";
 import { act, fakeTimers, stubGlobal } from "../../test/render";
 
 const PNG = Uint8Array.from(
@@ -198,6 +199,51 @@ it("a new draft does not load its reserved thread before the server lists it", a
   await expect.element(phone).toBeVisible();
   expect(phone.element()).toBe(before);
   expect(privateSubscriptions.mock.calls.some(([ref]) => ref.threadId === threadId)).toBe(true);
+});
+
+it("offers a call before anything about voice is set up", async () => {
+  const thread = threadWithHistory("call-without-setup", 1);
+  using _environment = installFakeEnvironment([thread], {
+    capabilities: { voiceTranscription: true },
+  });
+  window.localStorage.removeItem("t3code:voice-audio-grant:v1");
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await userEvent.click(page.getByRole("button", { name: "Voice call", exact: true }));
+  await expect.element(page.getByRole("button", { name: "Start call" })).toBeEnabled();
+  await expect
+    .element(
+      page.getByText("“Speech provider” is Off, so this call uses your device’s system voice."),
+    )
+    .toBeVisible();
+});
+
+it("names the setting that keeps a call from starting", async () => {
+  const thread = threadWithHistory("call-setup", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using _choice = {
+    [Symbol.dispose]: () => window.localStorage.removeItem("t3code:voice-audio-grant:v1"),
+  };
+  window.localStorage.setItem("t3code:voice-audio-grant:v1", JSON.stringify("off"));
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await userEvent.click(page.getByRole("button", { name: "Voice call", exact: true }));
+  await expect
+    .element(page.getByText("“Transcribe with” is Off. Choose what turns your speech into text."))
+    .toBeVisible();
+  await act(() =>
+    chooseAudioDestination({
+      kind: "environment",
+      environmentId: EnvironmentId.make("environment-gone"),
+    }),
+  );
+  await userEvent.click(page.getByRole("button", { name: "Voice call", exact: true }));
+  await expect.element(page.getByText(/^The chosen environment can’t transcribe/)).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Voice settings" }));
+  await vi.waitFor(() =>
+    expect(app.router.state.location).toMatchObject({
+      pathname: "/settings/voice",
+      hash: "voice-transcription-destination",
+    }),
+  );
 });
 
 function hostClockAhead(aheadMs: number): Disposable {

@@ -69,11 +69,15 @@ export function chooseAudioDestination(destination: AudioDestination | null) {
   replaceChoice(destination ? { id: randomUUID(), destination } : "off");
 }
 
-export function grantFirstLocalCall(environmentId: EnvironmentId) {
+/** Starting a call chooses transcription on this machine, unless a choice was made before. */
+export function grantFirstLocalCall(environmentId: EnvironmentId | null) {
   const choice = readChoice();
   if (activeChoice(choice, readSaveMarker(pendingGrant(choice)?.id)) !== null) return null;
   const id = randomUUID();
-  replaceChoice({ id, destination: { kind: "environment", environmentId } });
+  replaceChoice({
+    id,
+    destination: environmentId ? { kind: "environment", environmentId } : { kind: "device" },
+  });
   return bindAudioGrant(id)() ? id : null;
 }
 
