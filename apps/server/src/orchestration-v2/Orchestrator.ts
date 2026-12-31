@@ -10180,23 +10180,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? null
         : parsedGoalCommand;
     // The client could not steer when it sent this, which may be over by the time it arrives.
-    const maySteerOnArrival =
+    const steersOnArrival =
       command.deliverWhenReady === true &&
       command.deliveryIntent === undefined &&
       goalCommand === null &&
       isClientSend(command) &&
       command.idleCompaction === undefined &&
       command.context?.voiceCall === undefined;
-    const waitsForCompaction =
-      maySteerOnArrival &&
-      (yield* compactionRefusesSteers(projection).pipe(mapDispatchError(command)));
-    const steersOnArrival = maySteerOnArrival && !waitsForCompaction;
     const deliveryIntent = steersOnArrival ? ("auto" as const) : command.deliveryIntent;
     // A goal command keeps the run it was sent at; the goal handling below queues it.
     let dispatchMode =
       goalCommand === null
         ? resolveMessageDispatch(projection, { ...command, deliveryIntent })
         : resolveMessageDispatchIntent(projection, command.dispatchMode, command.deliveryIntent);
+    const waitsForCompaction =
+      isClientMessage(command) &&
+      goalCommand === null &&
+      (steersOnArrival ||
+        command.steerFollowUpOfRunId !== undefined ||
+        dispatchMode.type === "steer_active") &&
+      (yield* compactionRefusesSteers(projection).pipe(mapDispatchError(command)));
+    // Restarting the turn for it would cut the compaction off.
+    if (waitsForCompaction && steersOnArrival && dispatchMode.type === "restart_active") {
+      dispatchMode = { type: "steer_active", targetRunId: dispatchMode.targetRunId };
+    }
     if (dispatchMode.type === "steer_active" && askingProviderThreadId !== undefined) {
       const targetRunId = dispatchMode.targetRunId;
       // A turn on another session cannot take the answer, so it waits for its own turn.
@@ -10684,13 +10691,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.deliverWhenReady === true ||
         command.deliveryIntent !== undefined);
     let steerWhenReadyRunId: RunId | undefined;
-    // What people sent earlier without queueing it, and still waits for its turn.
-    const waitingSends = deliverWhenReady
-      ? projection.runs.filter(
-          (run) =>
-            run.status === "queued" && run.queueHeld !== true && run.deliverWhenReady === true,
-        )
-      : [];
+    // Sent after a waiting /clear, it belongs to the new conversation.
+    const followsClear =
+      deliverWhenReady &&
+      projection.runs.some(
+        (run) =>
+          run.status === "queued" &&
+          run.queueHeld !== true &&
+          run.deliverWhenReady === true &&
+          run.freshContext === true,
+      );
     const isStarting = (run: OrchestrationV2Run) =>
       run.status === "preparing" ||
       run.status === "starting" ||
@@ -10705,20 +10715,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (dispatchMode.type === "steer_active") {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
-      // Never past an earlier send, and never into the start of a side conversation.
-      if (
-        waitingSends.some((run) => run.steerWhenReadyRunId !== targetRunId) ||
-        (target !== undefined && isStarting(target) && !takesMessages(target))
-      ) {
+      // Never into the start of a side conversation.
+      if (followsClear || (target !== undefined && isStarting(target) && !takesMessages(target))) {
         dispatchMode = { type: "queue_after_active" };
       }
     }
-    // A turn on its way up takes such a message too, and one that compacts does once that ends,
-    // unless an earlier one still waits behind it.
+    // A turn on its way up takes such a message too. One that began to compact and declined it
+    // takes it once that ends.
     const startingRun = projection.runs.findLast(isActiveRun);
     if (
       deliverWhenReady &&
-      sentByUserFromClient &&
       command.deliveryIntent !== "restart" &&
       (dispatchMode.type === "queue_after_active" || dispatchMode.type === "start_immediately") &&
       goalCommand === null &&
@@ -10727,13 +10733,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       startingRun !== undefined &&
       (isStarting(startingRun)
         ? // A turn that already ended takes nothing more.
+          sentByUserFromClient &&
           !projection.providerTurns.some(
             (turn) => turn.runAttemptId === startingRun.activeAttemptId,
           )
         : waitsForCompaction && startingRun.status === "running") &&
       takesMessages(startingRun) &&
       modelSelectionsEqual(startingRun.modelSelection, modelSelection) &&
-      waitingSends.every((run) => run.steerWhenReadyRunId === startingRun.id)
+      !followsClear
     ) {
       const adapter = yield* providerAdapters
         .get(startingRun.providerInstanceId)
@@ -10755,7 +10762,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         target !== undefined &&
         // One parked for this very turn goes in first, so this one lines up behind it.
-        (isStarting(target) || (target.status === "running" && waitingSends.length > 0)) &&
+        (isStarting(target) ||
+          (target.status === "running" &&
+            (waitsForCompaction ||
+              (deliverWhenReady && steersWaitingFor(projection.runs, target.id).length > 0)))) &&
         (target.id === runWithoutStop ||
           !(yield* stopReachedRun(command, command.threadId, target.id)))
       ) {
@@ -15995,16 +16005,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (target?.status === "preparing" ||
         target?.status === "starting" ||
         (target?.status === "running" &&
-          !projection.providerTurns.some(
+          (!projection.providerTurns.some(
             (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
-          ))) &&
+          ) ||
+            (command.unattended !== true &&
+              (yield* compactionRefusesSteers(projection).pipe(mapDispatchError(command))))))) &&
       !(yield* stopReachedRun(command, command.threadId, target.id))
     ) {
       if (yield* limitForbidsParkedSteer) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "The current turn is not running yet. Try again once it is.",
+          cause: "The current turn takes no message yet. Try again in a moment.",
         });
       }
       // Send now means as soon as possible, which is not in a side conversation.
@@ -22087,25 +22099,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // The end of the compaction delivers them.
     if (yield* compactionRefusesSteers({ runs: [run], providerThreads, providerSessions })) return;
     for (const queued of steers) {
-      const delivered = yield* dispatchWithReceiptEffect({
+      yield* dispatchWithReceiptEffect({
         type: "queued-message.promote-to-steer",
         commandId: CommandId.make(`command:deferred-steer:${queued.id}:${run.id}:${attemptId}`),
         threadId,
         queuedRunId: queued.id,
         targetRunId: run.id,
       }).pipe(
-        Effect.andThen(projectionStore.getRun(threadId, queued.id)),
-        Effect.map((current) => current?.status !== "queued"),
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to deliver a deferred steer", {
             threadId,
             runId: queued.id,
             cause,
-          }).pipe(Effect.as(false)),
+          }),
         ),
       );
-      // What did not go in keeps its place ahead of later messages.
-      if (!delivered) return;
     }
   });
 

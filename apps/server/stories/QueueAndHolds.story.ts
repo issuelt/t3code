@@ -339,6 +339,78 @@ describe("Spec: Queue and Holds", () => {
     },
   );
 
+  it.effect.each(["while it runs", "during its start"] as const)(
+    "a steer the provider declines %s holds no later one back",
+    (when) => {
+      const t = Thread.ref(`declined-${when.replaceAll(" ", "-")}`);
+      const steer = (text: string) => Story.when(Thread.send(t, text, { deliveryIntent: "steer" }));
+      return Story.make({ name: `queue-declined-${when.replaceAll(" ", "-")}` })(
+        Story.when(Thread.create(t)),
+        Story.when(Thread.send(t, "start")),
+        Story.call(Provider.startTurn, { threadId: t, text: "start" }),
+        ...(when === "during its start" ? [steer("skill")] : []),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(t)),
+        ...(when === "while it runs" ? [steer("skill")] : []),
+        Story.call(Provider.steerTurn, { threadId: t, text: "skill" }),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        steer("later"),
+        Story.call(Provider.steerTurn, { threadId: t, text: "later" }),
+        Story.succeed(Provider.steerTurn),
+        Story.projection(t, (p) => {
+          assert.deepEqual(queueCards(p), []);
+        }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, "skill"),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    },
+  );
+
+  it.effect.each(["steer", "auto", "Send now", "declined steer"] as const)(
+    "a %s during automatic compaction joins the turn once that ends",
+    (how) => {
+      const t = Thread.ref(`compaction-${how.replace(" ", "-")}`);
+      const compaction = (status: "running" | "completed") =>
+        Provider.turnItem(t, {
+          id: "compaction",
+          status,
+          type: "compaction",
+          driver: ProviderDriverKind.make("codex"),
+        });
+      const steer = Story.when(Thread.send(t, "first", { deliveryIntent: "steer" }));
+      return Story.make({
+        name: `queue-compaction-${how.replace(" ", "-")}`,
+        providers: {
+          codex: { capabilities: { turns: { activeSteeringDuringCompaction: false } } },
+        },
+      })(
+        Story.runningTurn(t, "start"),
+        ...(how === "declined steer"
+          ? [
+              steer,
+              Story.call(Provider.steerTurn, { threadId: t, text: "first" }),
+              Story.emit(compaction("running")),
+              Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+            ]
+          : [
+              Story.emit(compaction("running")),
+              ...(how === "Send now"
+                ? [Story.when(Thread.queue(t, "first")), Story.when(Thread.promoteQueued(t))]
+                : [Story.when(Thread.send(t, "first", { deliveryIntent: how }))]),
+            ]),
+        Story.projection(t, (p) => {
+          assert.deepEqual(queueCards(p), []);
+        }),
+        Story.emit(compaction("completed")),
+        ...steered(t, "first"),
+        Story.when(Thread.send(t, "later", { deliveryIntent: "steer" })),
+        ...steered(t, "later"),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    },
+  );
+
   it.effect.each(["completed", "failed"] as const)(
     "a send that waits for automatic compaction joins the turn once that has %s",
     (outcome) => {

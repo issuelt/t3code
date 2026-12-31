@@ -76,8 +76,8 @@ export const canJoinTurn = (
   !(driver === "claudeAgent" && hasClaudeSkillMention(message.text));
 
 /**
- * The queued messages `targetRunId`'s turn may take, in order. A held one waits for the person. One
- * that needs its own turn keeps whatever was sent after it waiting too.
+ * The queued messages `targetRunId`'s turn may take, in order. A held one waits for the person.
+ * What was sent after a waiting /clear belongs to the new conversation.
  */
 export const steersWaitingFor = (
   runs: ReadonlyArray<OrchestrationV2Run>,
@@ -88,7 +88,7 @@ export const steersWaitingFor = (
     .filter((run) => run.status === "queued" && run.queueHeld !== true)
     .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal))) {
     if (run.steerWhenReadyRunId === targetRunId) steers.push(run);
-    else if (run.deliverWhenReady === true) break;
+    else if (run.deliverWhenReady === true && run.freshContext === true) break;
   }
   return steers;
 };
