@@ -579,10 +579,11 @@ export const layer: Layer.Layer<
                   if (prepare)
                     yield* prepareObjects(input.cwd, refScope(input.checkpointRef), prepare);
                 })
-              : Effect.andThen(
+              : // A refusal is an answer in time: the folder is no longer timing out in a row.
+                Effect.andThen(
                   Cache.invalidate(captureTimeouts, input.cwd),
                   noteCapture(input.cwd, false),
-                ),
+                ).pipe(Effect.tap(() => Effect.sync(() => capturePauses.delete(input.cwd)))),
           ),
         );
       },
