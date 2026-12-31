@@ -22075,8 +22075,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   /** Steers the messages parked for a turn into it, once it runs. Needs the thread lock. */
   const deliverParkedSteers = Effect.fn("Orchestrator.deliverParkedSteers")(function* (
     threadId: ThreadId,
-    attemptId: OrchestrationV2ProviderTurn["runAttemptId"],
+    turn: Pick<OrchestrationV2ProviderTurn, "id" | "runAttemptId">,
   ) {
+    const attemptId = turn.runAttemptId;
     // A thread with no projection, like a nested subagent's, has no queued messages.
     const { runs } = yield* projectionStore
       .getThreadRecords(threadId, ["runs"], { runStatuses: ["queued", "running"] })
@@ -22103,7 +22104,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const queued of steers) {
       yield* dispatchWithReceiptEffect({
         type: "queued-message.promote-to-steer",
-        commandId: CommandId.make(`command:deferred-steer:${queued.id}:${run.id}:${attemptId}`),
+        // One attempt can span several provider turns, and each may take what the last one missed.
+        commandId: CommandId.make(`command:deferred-steer:${queued.id}:${run.id}:${turn.id}`),
         threadId,
         queuedRunId: queued.id,
         targetRunId: run.id,
@@ -22130,9 +22132,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const turn = providerTurns.find((candidate) =>
             runs.some((run) => run.activeAttemptId === candidate.runAttemptId),
           );
-          return turn === undefined
-            ? Effect.void
-            : deliverParkedSteers(threadId, turn.runAttemptId);
+          return turn === undefined ? Effect.void : deliverParkedSteers(threadId, turn);
         }),
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to deliver deferred steering", { threadId, cause }),
@@ -22757,7 +22757,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             const turn = stored.event.payload;
             // An earlier check may have finished while this update waited for the lock.
             if (checkedSteers.get(threadId) === turn.runAttemptId) return;
-            yield* deliverParkedSteers(threadId, turn.runAttemptId);
+            yield* deliverParkedSteers(threadId, turn);
           },
           (effect, stored) => threadDispatch.withLock(stored.event.threadId, effect),
           Effect.catchCause((cause) =>

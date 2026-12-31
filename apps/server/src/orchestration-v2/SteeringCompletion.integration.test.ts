@@ -23,6 +23,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as HomeDeliveryReactor from "../home/HomeDeliveryReactor.ts";
@@ -873,120 +874,166 @@ it.effect.each(
   }).pipe(Effect.scoped),
 );
 
-it.effect.each(["ends while the next one is handed in", "ends under a hold"] as const)(
-  "keeps waiting sends in order when another compaction starts during the hand-in and %s",
-  (how) =>
-    Effect.gen(function* () {
-      const threadId = ThreadId.make("thread:compacts-again");
-      const compactsAgain = yield* Deferred.make<void>();
-      const duringHandIn = new Map<string, Effect.Effect<void>>();
-      const { events, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
-        "compacts-again",
-        false,
-        "notWhileCompacting",
-        Effect.void,
-        true,
-        undefined,
-        undefined,
-        threadId,
-        [],
-        ({ text }) => {
-          const act = duringHandIn.get(text) ?? Effect.void;
-          duringHandIn.delete(text);
-          return act.pipe(Effect.as(false));
-        },
-      );
-      yield* Effect.gen(function* () {
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
-        yield* startFirstTurn;
-        const { runs, providerTurns } = yield* orchestrator.getThreadProjection(threadId);
-        const compaction = (id: string, status: "running" | "completed") =>
-          Effect.gen(function* () {
-            const now = yield* DateTime.now;
-            const itemId = TurnItemId.make(id);
-            const seen = yield* orchestrator.streamDomainEvents.pipe(
-              Stream.filter(
-                (event) =>
-                  event.type === "turn-item.updated" &&
-                  event.payload.id === itemId &&
-                  event.payload.status === status,
-              ),
-              Stream.take(1),
-              Stream.runDrain,
-              Effect.forkScoped({ startImmediately: true }),
-            );
-            yield* Queue.offer(events, {
-              type: "turn_item.updated",
+it.effect.each([
+  "a second compaction ends while the next one is handed in",
+  "a second compaction ends under a hold",
+  "the provider moves to another turn",
+] as const)("keeps waiting sends in order when, during the hand-in, %s", (how) =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:compacts-again");
+    const handingIn = yield* Deferred.make<void>();
+    const duringHandIn = new Map<string, Effect.Effect<void>>();
+    const { events, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "compacts-again",
+      false,
+      "notWhileCompacting",
+      Effect.void,
+      true,
+      undefined,
+      undefined,
+      threadId,
+      [],
+      ({ text }) => {
+        const act = duringHandIn.get(text) ?? Effect.void;
+        duringHandIn.delete(text);
+        return act.pipe(Effect.as(false));
+      },
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      yield* startFirstTurn;
+      const { runs, providerTurns } = yield* orchestrator.getThreadProjection(threadId);
+      const compaction = (id: string, status: "running" | "completed") =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const itemId = TurnItemId.make(id);
+          const seen = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "turn-item.updated" &&
+                event.payload.id === itemId &&
+                event.payload.status === status,
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* Queue.offer(events, {
+            type: "turn_item.updated",
+            driver,
+            turnItem: {
+              type: "compaction",
               driver,
-              turnItem: {
-                type: "compaction",
-                driver,
-                id: itemId,
-                status,
-                threadId,
-                runId: runs[0]!.id,
-                nodeId: runs[0]!.rootNodeId,
-                providerThreadId: providerTurns[0]!.providerThreadId,
-                providerTurnId: providerTurns[0]!.id,
-                nativeItemRef: null,
-                parentItemId: null,
-                ordinal: id === "first" ? 100 : 101,
-                title: null,
-                startedAt: now,
-                completedAt: status === "completed" ? now : null,
-                updatedAt: now,
-              },
-            });
-            yield* Fiber.join(seen);
-          }).pipe(Effect.scoped);
-        const send = (text: string) =>
-          orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(text),
-            threadId,
-            messageId: MessageId.make(`message:${text}`),
-            text,
-            attachments: [],
-            deliveryIntent: "steer",
-            dispatchMode: { type: "start_immediately" },
-            createdBy: "user",
-            creationSource: "web",
+              id: itemId,
+              status,
+              threadId,
+              runId: runs[0]!.id,
+              nodeId: runs[0]!.rootNodeId,
+              providerThreadId: providerTurns[0]!.providerThreadId,
+              providerTurnId: providerTurns[0]!.id,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: id === "first" ? 100 : 101,
+              title: null,
+              startedAt: now,
+              completedAt: status === "completed" ? now : null,
+              updatedAt: now,
+            },
           });
+          yield* Fiber.join(seen);
+        }).pipe(Effect.scoped);
+      const send = (text: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(text),
+          threadId,
+          messageId: MessageId.make(`message:${text}`),
+          text,
+          attachments: [],
+          deliveryIntent: "steer",
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
 
-        const queue = (type: "queue.hold" | "queue.resume", step: string) =>
-          orchestrator.dispatch({ type, commandId: CommandId.make(`${type}:${step}`), threadId });
-        yield* compaction("first", "running");
-        yield* send("one");
-        duringHandIn.set(
-          "one",
-          compaction("second", "running").pipe(
-            Effect.andThen(Deferred.succeed(compactsAgain, undefined)),
-            Effect.orDie,
-            Effect.asVoid,
+      const queue = (type: "queue.hold" | "queue.resume", step: string) =>
+        orchestrator.dispatch({ type, commandId: CommandId.make(`${type}:${step}`), threadId });
+      /** The provider ends its turn or starts another one, all within the same run attempt. */
+      const providerTurn = (id: string, status: "running" | "completed") =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const turnId = ProviderTurnId.make(id);
+          const seen = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" &&
+                event.payload.id === turnId &&
+                event.payload.status === status,
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* Queue.offer(events, {
+            type: "provider_turn.updated",
+            driver,
+            providerTurn: {
+              ...providerTurns[0]!,
+              id: turnId,
+              ordinal: providerTurns[0]!.ordinal + (status === "running" ? 1 : 0),
+              nativeTurnRef: { driver, nativeId: `native:${id}`, strength: "strong" },
+              status,
+              completedAt: status === "completed" ? now : null,
+            },
+          });
+          yield* Fiber.join(seen);
+        }).pipe(Effect.scoped);
+      yield* compaction("first", "running");
+      yield* send("one");
+      duringHandIn.set(
+        "one",
+        (how === "the provider moves to another turn"
+          ? providerTurn(providerTurns[0]!.id, "completed")
+          : compaction("second", "running")
+        ).pipe(Effect.andThen(Deferred.succeed(handingIn, undefined)), Effect.orDie, Effect.asVoid),
+      );
+      if (how === "a second compaction ends under a hold") {
+        yield* queue("queue.hold", "first");
+        yield* compaction("first", "completed");
+        yield* queue("queue.resume", "first");
+        yield* Deferred.await(handingIn);
+        yield* queue("queue.hold", "second");
+        yield* compaction("second", "completed");
+        yield* queue("queue.resume", "second");
+        yield* send("two");
+      } else {
+        yield* send("two");
+        const handedIn = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.userMessageId === MessageId.make("message:two") &&
+              event.payload.status === "cancelled",
           ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.timeoutOption("5 seconds"),
+          TestClock.withLive,
+          Effect.forkScoped({ startImmediately: true }),
         );
-        if (how === "ends under a hold") {
-          yield* queue("queue.hold", "first");
-          yield* compaction("first", "completed");
-          yield* queue("queue.resume", "first");
-          yield* Deferred.await(compactsAgain);
-          yield* queue("queue.hold", "second");
-          yield* compaction("second", "completed");
-          yield* queue("queue.resume", "second");
-          yield* send("two");
-        } else {
-          yield* send("two");
+        if (how === "a second compaction ends while the next one is handed in")
           duringHandIn.set("two", compaction("second", "completed").pipe(Effect.orDie));
-          yield* compaction("first", "completed");
-          yield* Deferred.await(compactsAgain);
-          yield* executor.withLock(threadId, Effect.void);
-        }
-        yield* worker.drain();
+        yield* compaction("first", "completed");
+        yield* Deferred.await(handingIn);
         yield* executor.withLock(threadId, Effect.void);
-        yield* worker.drain();
-        assert.deepEqual(steered, ["one", "two"]);
-      }).pipe(Effect.provide(layer));
-    }).pipe(Effect.scoped),
+        if (how === "the provider moves to another turn")
+          yield* providerTurn("provider-turn:next", "running");
+        yield* Fiber.join(handedIn);
+      }
+      yield* worker.drain();
+      assert.deepEqual(steered, ["one", "two"]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.scoped),
 );
