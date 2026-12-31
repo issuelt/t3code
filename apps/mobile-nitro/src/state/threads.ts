@@ -441,7 +441,7 @@ export function sendMessage(
   const running = thread.projection.runs.some((run) => BUSY_THREAD_STATUSES.has(run.status));
   // Queued, since steering a running turn with a compaction is rejected.
   const dispatchMode = input.compactFirst
-    ? ("queue" as const)
+    ? ("whenReady" as const)
     : running && input.followUp !== undefined
       ? input.followUp
       : resolveComposerDispatchMode({
@@ -467,7 +467,7 @@ export function sendMessage(
           ...(modelSelection ? { modelSelection } : {}),
           runtimeMode,
           interactionMode,
-          dispatchMode: "queue",
+          dispatchMode: "whenReady",
           waitForSession: input.onSent !== undefined,
         },
       })

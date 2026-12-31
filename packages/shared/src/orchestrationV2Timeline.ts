@@ -61,6 +61,23 @@ function isOrchestrationV2SupersededInterrupt(input: {
   return !hasMatchingRequest;
 }
 
+/**
+ * A queued message nobody asked to queue: clients show it as sent, without a queue card. A held
+ * one waits for the person, so it keeps its card.
+ */
+export function isSentWhileWaiting(
+  run: Pick<
+    OrchestrationV2Run,
+    "status" | "queueHeld" | "deliverWhenReady" | "steerWhenReadyRunId"
+  >,
+): boolean {
+  return (
+    run.status === "queued" &&
+    run.queueHeld !== true &&
+    (run.deliverWhenReady === true || run.steerWhenReadyRunId !== undefined)
+  );
+}
+
 // A run that started received its queued input, even if recovery cancelled it later.
 function isHeldRun(run: TimelineRun): boolean {
   return run.status === "queued" || (run.status === "cancelled" && run.startedAt == null);

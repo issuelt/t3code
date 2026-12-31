@@ -107,6 +107,7 @@ import {
   usageLimitContinuationChain,
   usageLimitRecoveryResetAt,
 } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isSentWhileWaiting } from "@t3tools/shared/orchestrationV2Timeline";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -176,6 +177,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
@@ -290,6 +292,7 @@ import {
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
+import { canJoinTurn } from "./restartSteerPrompt.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
@@ -3397,6 +3400,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       : { ...thread, lastResultAt: previous.completedAt };
   });
 
+  /** The queue waits for the person now, so what they sent gets a card with its controls. */
+  const showWaitingInQueue = Effect.fn("Orchestrator.showWaitingInQueue")(function* (
+    projection: Pick<OrchestrationV2ThreadProjection, "runs">,
+  ) {
+    const waiting = projection.runs.filter(isSentWhileWaiting);
+    if (waiting.length === 0) return;
+    const occurredAt = yield* DateTime.now;
+    yield* writeSystemEvents(
+      waiting.map((run) => ({
+        type: "run.updated" as const,
+        threadId: run.threadId,
+        runId: run.id,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt,
+        payload: Struct.omit(run, ["deliverWhenReady", "steerWhenReadyRunId"]),
+      })),
+    );
+  });
+
   const startNextQueuedRunOnce = Effect.fn("Orchestrator.startNextQueuedRun")(
     function* (
       threadId: ThreadId,
@@ -3517,10 +3539,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           options?.userStarted === true ? undefined : yield* DateTime.now,
         )
       ) {
+        yield* showWaitingInQueue(projection);
         return;
       }
       // Waits without a hold: lowering the thread's mode starts the queue again.
       if (isRuntimeModeAbove(projection.thread.runtimeMode, runtimeModeCeiling?.maxRuntimeMode)) {
+        yield* showWaitingInQueue(projection);
         return;
       }
       // Failed worktree creation would run queued work in the project checkout; wait for the user.
@@ -4264,6 +4288,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               },
             ]
           : [];
+      // What people sent meanwhile without queueing it joins this turn, up to the first message
+      // that needs a turn of its own, so none overtakes another.
+      const joining: Array<OrchestrationV2Run> = [];
+      if (
+        !isNativeMaintenanceCommand(queuedMessage) &&
+        queuedMessage.context?.voiceCall === undefined
+      ) {
+        for (const waiting of queuedRunsInDeliveryOrder(projection)) {
+          if (
+            waiting.id === queuedRun.id ||
+            waiting.queueHeld === true ||
+            waiting.deliverWhenReady !== true
+          )
+            continue;
+          const message = projection.messages.find(
+            (candidate) => candidate.id === waiting.userMessageId,
+          );
+          if (
+            message === undefined ||
+            // A steer the last turn left unread runs in a turn of its own.
+            projection.turnItems.some(
+              (item) => item.type === "user_message" && item.messageId === message.id,
+            ) ||
+            !canJoinTurn({ ...waiting, ...message }, targetAdapter.driver) ||
+            !modelSelectionsEqual(
+              message.followsThreadSelection === true ? queuedPicker : waiting.modelSelection,
+              queuedRun.modelSelection,
+            )
+          )
+            break;
+          joining.push(waiting);
+        }
+      }
       const detachReason = freshContext
         ? FRESH_CONTEXT_DETACH_REASON
         : "Provider or model selection changed.";
@@ -4425,6 +4482,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: startingRun,
           },
+          ...joining.map((waiting) => ({
+            type: "run.updated" as const,
+            threadId,
+            runId: waiting.id,
+            providerInstanceId: waiting.providerInstanceId,
+            occurredAt: now,
+            payload: { ...waiting, steerWhenReadyRunId: queuedRun.id },
+          })),
         ],
         [
           ...sessionsToDetach.map((session) => ({
@@ -9478,11 +9543,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return runs.toSorted((a, b) => b.ordinal - a.ordinal)[0] ?? source;
   });
 
-  const isClientSend = (command: Extract<OrchestrationV2Command, { type: "message.dispatch" }>) =>
-    command.steerFollowUpOfRunId === undefined &&
+  const isClientMessage = (
+    command: Extract<OrchestrationV2Command, { type: "message.dispatch" }>,
+  ) =>
     command.createdBy === "user" &&
     (command.creationSource === "web" || command.creationSource === "mobile") &&
     command.scheduledTaskId === undefined;
+  const isClientSend = (command: Extract<OrchestrationV2Command, { type: "message.dispatch" }>) =>
+    command.steerFollowUpOfRunId === undefined && isClientMessage(command);
   /**
    * Whether another run owes the cut run's result, so an answer joins it: a restart continuation,
    * or a live run that an earlier answer started. A continuation that is only pending does not
@@ -10575,7 +10643,59 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: { ...sourcePlan, status: "completed" },
           });
 
+    // A client names no intent when the person asked for the queue. A steer the last turn never
+    // read was not queued by anyone either.
+    const deliverWhenReady =
+      isClientMessage(command) &&
+      (command.steerFollowUpOfRunId !== undefined ||
+        command.deliverWhenReady === true ||
+        command.deliveryIntent !== undefined);
     let steerWhenReadyRunId: RunId | undefined;
+    // A turn on its way up takes such a message too, unless an earlier one still waits behind it.
+    const startingRun = projection.runs.findLast(isActiveRun);
+    if (
+      deliverWhenReady &&
+      sentByUserFromClient &&
+      command.deliveryIntent !== "restart" &&
+      (dispatchMode.type === "queue_after_active" || dispatchMode.type === "start_immediately") &&
+      goalCommand === null &&
+      !answersCutRun &&
+      askingProviderThreadId === undefined &&
+      startingRun !== undefined &&
+      (startingRun.status === "preparing" ||
+        startingRun.status === "starting" ||
+        (startingRun.status === "running" &&
+          !projection.providerTurns.some(
+            (turn) => turn.runAttemptId === startingRun.activeAttemptId,
+          ))) &&
+      modelSelectionsEqual(startingRun.modelSelection, modelSelection) &&
+      !projection.runs.some(
+        (run) =>
+          run.status === "queued" &&
+          run.deliverWhenReady === true &&
+          run.steerWhenReadyRunId !== startingRun.id,
+      )
+    ) {
+      const startingMessage = projection.messages.find(
+        (message) => message.id === startingRun.userMessageId,
+      );
+      const adapter = yield* providerAdapters
+        .get(startingRun.providerInstanceId)
+        .pipe(mapDispatchError(command));
+      const { turns } = yield* adapter.getCapabilities().pipe(mapDispatchError(command));
+      if (
+        turns.supportsActiveSteering &&
+        startingMessage !== undefined &&
+        !isNativeMaintenanceCommand(startingMessage) &&
+        startingMessage.context?.voiceCall === undefined &&
+        canJoinTurn(command, adapter.driver) &&
+        !(yield* limitForbidsParkedSteer) &&
+        !(yield* stopReachedRun(command, command.threadId, startingRun.id))
+      ) {
+        steerWhenReadyRunId = startingRun.id;
+        dispatchMode = { type: "queue_after_active" };
+      }
+    }
     if (dispatchMode.type === "steer_active") {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
@@ -10930,6 +11050,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
+        ...(deliverWhenReady ? { deliverWhenReady: true as const } : {}),
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
         ...(worktreeMissingRun !== undefined ||
         holdFollowUp ||

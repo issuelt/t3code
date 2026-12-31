@@ -1048,7 +1048,7 @@ export function createThreadOutboxDelivery(): {
           runtimeMode: sendSettings.runtimeMode,
           interactionMode: sendSettings.interactionMode,
           createdAt: queuedMessage.createdAt,
-          dispatchMode: "queue",
+          dispatchMode: "whenReady",
           resendAfterSocketLoss: false,
         },
       });
@@ -1097,7 +1097,7 @@ export function createThreadOutboxDelivery(): {
         runtimeMode: sendSettings.runtimeMode,
         interactionMode: sendSettings.interactionMode,
         createdAt: queuedMessage.createdAt,
-        dispatchMode: queuedMessage.dispatchMode ?? "start",
+        dispatchMode: queuedMessage.dispatchMode ?? "auto",
         ...(queuedMessage.freshContext ? { freshContext: true } : {}),
         resendAfterSocketLoss: false,
       },

@@ -361,7 +361,10 @@ it.effect("a failed background preparation can retry only after a checkpoint suc
       yield* TestClock.adjust(0);
       assert.strictEqual(yield* Ref.get(attempts), 1);
 
+      // Two timeouts in a row pause captures, so the next turn does not wait for a third.
       canStage = true;
+      assert.strictEqual((yield* capture(3)).status, "error");
+      yield* TestClock.adjust("5 minutes");
       assert.strictEqual((yield* capture(3)).status, "ready");
       canStage = false;
       assert.strictEqual((yield* capture(4)).status, "error");
@@ -374,13 +377,18 @@ it.effect("a failed background preparation can retry only after a checkpoint suc
       assert.isTrue(yield* checkpoints.hitSizeLimit(explained));
       assert.strictEqual(yield* Ref.get(attempts), 2);
       // Another thread in the folder may save its first checkpoint at any size, so it tries itself.
+      yield* TestClock.adjust("5 minutes");
       const other = scopeFor("slow-other", cwd);
       const first = yield* capture(1, other);
       assert.strictEqual(first.status, "error");
       yield* TestClock.adjust(0);
       assert.isFalse(yield* checkpoints.hitSizeLimit(first));
       assert.strictEqual(yield* Ref.get(attempts), 3);
+      // The pause doubles with each further timeout.
       canStage = true;
+      yield* TestClock.adjust("5 minutes");
+      assert.strictEqual((yield* capture(6)).status, "error");
+      yield* TestClock.adjust("5 minutes");
       const saved = yield* capture(6);
       assert.strictEqual(saved.status, "ready");
       assert.isFalse(yield* checkpoints.hitSizeLimit(saved));

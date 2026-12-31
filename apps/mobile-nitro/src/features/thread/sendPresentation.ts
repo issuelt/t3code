@@ -72,7 +72,16 @@ export function resolveComposerSendPresentation(
           alternate: null,
         };
   }
-  const action: ActiveTurnComposerAction = input.canSteer ? input.followUpBehavior : "queue";
+  if (!input.canSteer && input.followUpBehavior !== "queue") {
+    // The turn cannot take it now, so it waits and shows as sent.
+    return {
+      label: resolve(msg({ context: "verb, sends the message" })`Send`),
+      icon: "arrow.up",
+      action: null,
+      alternate: null,
+    };
+  }
+  const action: ActiveTurnComposerAction = input.followUpBehavior;
   return {
     label: resolve(ACTION_LABEL[action]),
     icon: ACTION_ICON[action],

@@ -13,8 +13,9 @@ export const FORK_UNAVAILABLE = msg("Cannot fork from the last response.");
 /** History can load after navigation or another edit. Only consume the original command. */
 export type ForkLatest = (consumeCommand: () => boolean) => Promise<void>;
 
-export type ComposerDispatchMode = "auto" | "queue" | "steer" | "restart";
-export type ActiveTurnComposerAction = Exclude<ComposerDispatchMode, "auto">;
+/** `whenReady`: the turn cannot be steered now. The message waits for it, shown as sent. */
+export type ComposerDispatchMode = "auto" | "queue" | "steer" | "restart" | "whenReady";
+export type ActiveTurnComposerAction = Exclude<ComposerDispatchMode, "auto" | "whenReady">;
 
 export function resolveComposerDispatchMode(input: {
   readonly running: boolean;
@@ -24,10 +25,13 @@ export function resolveComposerDispatchMode(input: {
   readonly canSteer?: boolean;
 }): ComposerDispatchMode {
   if (!input.running) return "auto";
-  if (input.canSteer === false) return "queue";
   const defaultAction = input.activeTurnDefault ?? "steer";
-  if (input.alternateModifier) return defaultAction === "queue" ? "steer" : "queue";
-  return defaultAction;
+  const action = !input.alternateModifier
+    ? defaultAction
+    : defaultAction === "queue"
+      ? "steer"
+      : "queue";
+  return input.canSteer === false && action !== "queue" ? "whenReady" : action;
 }
 
 // Automatic compaction takes steers only where the provider says a steer leaves it running.

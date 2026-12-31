@@ -772,13 +772,13 @@ describe("planComposerTurn", () => {
     });
   });
 
-  it("queues behind a compaction of a stale session, except for /compact itself", () => {
+  it("waits behind a compaction of a stale session, except for /compact itself", () => {
     const stale = { ...base, resumeCompactionTokens: 120_000 };
     for (const messageText of ["hello", "/compactfoo"]) {
       expect(planComposerTurn({ ...stale, messageText })).toMatchObject({
         compactBeforeSend: true,
-        turnDispatchMode: "queue",
-        shouldQueueBehindActiveRun: true,
+        turnDispatchMode: "whenReady",
+        shouldQueueBehindActiveRun: false,
       });
     }
     for (const messageText of ["/COMPACT", "/compact keep the API notes", "/compact\n  tests"]) {
@@ -812,7 +812,7 @@ describe("planComposerTurn", () => {
       planComposerTurn({ ...running, sendQueuesBehindSetup: true, dispatchMode: "steer" }),
     ).toMatchObject({
       turnDispatchMode: "steer",
-      shouldQueueBehindActiveRun: true,
+      shouldQueueBehindActiveRun: false,
     });
     // A fresh session cannot join the running turn, and a stale one is not compacted first.
     expect(
@@ -824,8 +824,8 @@ describe("planComposerTurn", () => {
       }),
     ).toMatchObject({
       compactBeforeSend: false,
-      turnDispatchMode: "queue",
-      shouldQueueBehindActiveRun: true,
+      turnDispatchMode: "whenReady",
+      shouldQueueBehindActiveRun: false,
     });
   });
 });

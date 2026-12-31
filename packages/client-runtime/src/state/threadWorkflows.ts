@@ -7,6 +7,7 @@ import {
 import { isAgentDeliveredMessage, isHomeThreadId } from "@t3tools/contracts/home";
 import { copySorted } from "@t3tools/shared/Array";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { isSentWhileWaiting } from "@t3tools/shared/orchestrationV2Timeline";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -231,6 +232,7 @@ export function threadSupportsProviderHandoff(
   );
 }
 
+/** The runs with a queue card. A message that waits without having been queued shows as sent. */
 export function getUserQueuedThreadRuns(
   projection: Pick<Projection, "thread" | "runs" | "messages">,
 ): ReadonlyArray<Run> {
@@ -248,7 +250,10 @@ export function getUserQueuedThreadRuns(
       .map((message) => message.id),
   );
   return projection.runs.filter(
-    (run) => run.status === "queued" && !automaticCompletionMessageIds.has(run.userMessageId),
+    (run) =>
+      run.status === "queued" &&
+      !isSentWhileWaiting(run) &&
+      !automaticCompletionMessageIds.has(run.userMessageId),
   );
 }
 

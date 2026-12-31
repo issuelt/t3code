@@ -502,7 +502,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         ? gt`Compact and send`
         : isQueuing
           ? gt`Queue message`
-          : isRunning
+          : isRunning && canSteer
             ? gt`Steer message`
             : gt`Submit message`;
   const submitStatus = isEnvironmentUnavailable
@@ -581,7 +581,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         <CheckIcon className="size-4" aria-hidden="true" />
       ) : isRunning && isQueuing ? (
         <ListPlusIcon className="size-4" aria-hidden="true" />
-      ) : isRunning ? (
+      ) : isRunning && canSteer ? (
         <CornerUpRightIcon className="size-4" aria-hidden="true" />
       ) : (
         <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">

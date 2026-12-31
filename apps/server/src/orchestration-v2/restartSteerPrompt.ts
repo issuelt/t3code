@@ -42,11 +42,37 @@ const promptPartText = (
     : text;
 };
 
-const canJoinPrompt = (message: OrchestrationV2ConversationMessage) =>
+type JoiningMessage = Pick<
+  OrchestrationV2ConversationMessage,
+  "text" | "attachments" | "context" | "notification" | "askingProviderThreadId" | "idleCompaction"
+> & { readonly delegatedCompletion?: unknown } & Pick<
+    OrchestrationV2Run,
+    "freshContext" | "outputSchema"
+  >;
+
+const canJoinPrompt = (
+  message: Pick<JoiningMessage, "text" | "attachments" | "notification" | "delegatedCompletion">,
+) =>
   message.delegatedCompletion === undefined &&
   message.notification === undefined &&
   !isSlashCommand(message) &&
   !isProviderCommand(message);
+
+/** Whether a waiting message may join another message's turn; the rest wait for one of their own. */
+export const canJoinTurn = (
+  message: JoiningMessage,
+  /** The turn's provider. */
+  driver: ProviderAdapterSessionRuntime["driver"],
+): boolean =>
+  canJoinPrompt(message) &&
+  message.askingProviderThreadId === undefined &&
+  message.idleCompaction === undefined &&
+  // A call plays each answer by itself.
+  message.context?.voiceCall === undefined &&
+  message.freshContext !== true &&
+  message.outputSchema === undefined &&
+  // Claude expands one skill per message, so a steer naming one keeps its own turn.
+  !(driver === "claudeAgent" && hasClaudeSkillMention(message.text));
 
 /** Adds the queued steers waiting for `run` to its first prompt, in order, while they fit. */
 export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaitingSteers")(
@@ -81,15 +107,11 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
       const message = messages.get(queued.userMessageId);
       if (
         message === undefined ||
-        !canJoinPrompt(message) ||
-        queued.freshContext === true ||
-        queued.outputSchema !== undefined ||
+        !canJoinTurn({ ...queued, ...message }, session.driver) ||
         !modelSelectionsEqual(
           (message.followsThreadSelection === true ? thread : queued).modelSelection,
           run.modelSelection,
-        ) ||
-        // Claude expands one skill per message, so a steer naming one keeps its own turn.
-        (session.driver === "claudeAgent" && hasClaudeSkillMention(message.text))
+        )
       )
         break;
       const text = promptPartText(

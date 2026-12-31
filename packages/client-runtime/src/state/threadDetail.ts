@@ -3,6 +3,7 @@ import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import { isSentWhileWaiting } from "@t3tools/shared/orchestrationV2Timeline";
 import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -111,20 +112,22 @@ type AppThread = OrchestrationV2ThreadProjection["thread"];
 // structure changes, which the incremental timeline relies on.
 const structureTurnItems = new WeakMap<TurnItem, ThreadStructureTurnItem>();
 const structureVisibleTurnItems = new WeakMap<VisibleTurnItem, ThreadStructureVisibleTurnItem>();
-const pendingAgentPresentations = new WeakMap<
+const waitingMessagePresentations = new WeakMap<
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadProjection
 >();
-const pendingAgentRows = new WeakMap<
+const waitingMessageRows = new WeakMap<
   OrchestrationV2ThreadProjection["messages"][number],
   { readonly run: OrchestrationV2ThreadProjection["runs"][number]; readonly row: VisibleTurnItem }
 >();
 
-// Older servers queued coordination without a turn item. This is presentation, never provider input.
-function withPendingAgentMessages(
+// Messages that wait for a turn without a queue card: a person's, which stay below what the agent
+// still writes, and coordination that older servers queued without a turn item. This is
+// presentation, never provider input.
+function withWaitingMessages(
   projection: OrchestrationV2ThreadProjection,
 ): OrchestrationV2ThreadProjection {
-  const cached = pendingAgentPresentations.get(projection);
+  const cached = waitingMessagePresentations.get(projection);
   if (cached !== undefined) return cached;
   const queued = projection.runs.filter((run) => run.status === "queued");
   if (queued.length === 0) return projection;
@@ -132,6 +135,13 @@ function withPendingAgentMessages(
   const represented = new Set(
     projection.turnItems.flatMap((item) => (item.type === "user_message" ? [item.messageId] : [])),
   );
+  const visible = queued.some(isSentWhileWaiting)
+    ? new Set(
+        projection.visibleTurnItems.flatMap(({ item }) =>
+          item.type === "user_message" ? [item.messageId] : [],
+        ),
+      )
+    : represented;
   const pending: VisibleTurnItem[] = [];
   const lastOrdinal = projection.turnItems.reduce((last, item) => Math.max(last, item.ordinal), 0);
   const lastPosition = projection.visibleTurnItems.at(-1)?.position ?? -1;
@@ -144,16 +154,19 @@ function withPendingAgentMessages(
     if (
       message === undefined ||
       message.role !== "user" ||
-      represented.has(message.id) ||
       message.notification !== undefined ||
-      message.delegatedCompletion !== undefined ||
-      !isAgentDeliveredMessage(projection.thread.id, message)
+      message.delegatedCompletion !== undefined
     )
       continue;
-    represented.add(message.id);
+    const fromAgent = isAgentDeliveredMessage(projection.thread.id, message);
+    // A steer the last turn never read keeps an item, which stays hidden while its run is queued.
+    if (
+      fromAgent ? represented.has(message.id) : !isSentWhileWaiting(run) || visible.has(message.id)
+    )
+      continue;
     const position = lastPosition + pending.length + 1;
     const ordinal = lastOrdinal + pending.length + 1;
-    const previous = pendingAgentRows.get(message);
+    const previous = waitingMessageRows.get(message);
     if (
       previous?.run === run &&
       previous.row.position === position &&
@@ -162,7 +175,7 @@ function withPendingAgentMessages(
       pending.push(previous.row);
       continue;
     }
-    const id = TurnItemId.make(`pending-agent:${message.id}`);
+    const id = TurnItemId.make(`${fromAgent ? "pending-agent" : "waiting"}:${message.id}`);
     const row: VisibleTurnItem = {
       position,
       visibility: "local",
@@ -171,8 +184,9 @@ function withPendingAgentMessages(
       item: {
         id,
         threadId: projection.thread.id,
-        runId: run.id,
-        nodeId: message.nodeId,
+        // Like an unconfirmed send, it belongs to no turn yet.
+        runId: fromAgent ? run.id : null,
+        nodeId: fromAgent ? message.nodeId : null,
         providerThreadId: run.providerThreadId,
         providerTurnId: null,
         nativeItemRef: null,
@@ -187,22 +201,23 @@ function withPendingAgentMessages(
         ...(message.context === undefined ? {} : { context: message.context }),
         ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
         ...(message.coordination === undefined ? {} : { coordination: message.coordination }),
-        inputIntent: "queued_turn",
-        status: "pending",
+        ...(message.idleCompaction === undefined ? {} : { idleCompaction: message.idleCompaction }),
+        inputIntent: fromAgent ? "queued_turn" : "turn_start",
+        status: fromAgent ? "pending" : "completed",
         title: null,
         startedAt: message.createdAt,
-        completedAt: null,
+        completedAt: fromAgent ? null : message.createdAt,
         updatedAt: message.updatedAt,
       },
     };
-    pendingAgentRows.set(message, { run, row });
+    waitingMessageRows.set(message, { run, row });
     pending.push(row);
   }
   const presented =
     pending.length === 0
       ? projection
       : { ...projection, visibleTurnItems: [...projection.visibleTurnItems, ...pending] };
-  pendingAgentPresentations.set(projection, presented);
+  waitingMessagePresentations.set(projection, presented);
   return presented;
 }
 
@@ -322,9 +337,9 @@ function toThreadStructure(
   held: ThreadStructure | undefined,
 ): ThreadStructure {
   // Cached per projection, so `held` matches the previous projection's presentation.
-  const presented = withPendingAgentMessages(projection);
+  const presented = withWaitingMessages(projection);
   const previousPresented =
-    previousProjection === null ? null : withPendingAgentMessages(previousProjection);
+    previousProjection === null ? null : withWaitingMessages(previousProjection);
   const { updatedAt: _updatedAt, ...structure } = presented;
   return {
     ...structure,
@@ -630,7 +645,7 @@ export function makeVisibleTurnItemsSelector() {
     projection: OrchestrationV2ThreadProjection,
     notice: UsageLimitNoticeRows | null,
   ): OrchestrationV2ThreadProjection["visibleTurnItems"] => {
-    const rows = projectQuestionHistory(withPendingAgentMessages(projection));
+    const rows = projectQuestionHistory(withWaitingMessages(projection));
     if (rows !== previousRows || notice !== previousNotice) {
       previousRows = rows;
       previousNotice = notice;

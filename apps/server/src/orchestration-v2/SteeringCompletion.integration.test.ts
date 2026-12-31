@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   MessageId,
   EventId,
   PositiveInt,
@@ -10,8 +11,11 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
+import { isSentWhileWaiting } from "@t3tools/shared/orchestrationV2Timeline";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -640,4 +644,229 @@ it.effect(
         );
       }).pipe(Effect.provide(layer));
     }),
+);
+
+const quotedAnswer = serializeAssistantCitation({
+  version: 1,
+  environmentId: EnvironmentId.make("local"),
+  threadId: ThreadId.make("thread:unqueued-send"),
+  messageId: MessageId.make("message:answer"),
+  text: "quoted",
+  start: 0,
+  end: 6,
+  prefix: "",
+  suffix: "",
+});
+const sentImage = ChatImageAttachment.make({
+  type: "image",
+  id: "shot",
+  name: "shot.png",
+  mimeType: "image/png",
+  sizeBytes: 123,
+});
+
+it.effect.each(
+  (
+    ["working", "preparing", "starting", "finishing", "stopping", "behind another send"] as const
+  ).flatMap((state) => [
+    { state, name: `${state}, text`, text: "mine", attachments: [] },
+    { state, name: `${state}, a quote`, text: `${quotedAnswer} mine`, attachments: [] },
+    { state, name: `${state}, an attachment`, text: "mine", attachments: [sentImage] },
+  ]),
+)("delivers an unqueued send once and never shows a queue card ($name)", (row) =>
+  Effect.gen(function* () {
+    const { state, text, attachments } = row;
+    const threadId = ThreadId.make("thread:unqueued-send");
+    const delivered: Array<{ text: string; files: number }> = [];
+    const { cwd, events, started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "unqueued-send",
+      false,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      (turn) =>
+        Effect.sync(() => {
+          delivered.push({ text: turn.message.text, files: turn.message.attachments.length });
+        }),
+      threadId,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const send = (
+        id: string,
+        messageText: string,
+        files: ReadonlyArray<ChatImageAttachment>,
+        how: "steer" | "whenReady",
+      ) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(id),
+          threadId,
+          messageId: MessageId.make(`message:${id}`),
+          text: messageText,
+          attachments: files,
+          createdBy: "user",
+          creationSource: "web",
+          ...(how === "steer"
+            ? { deliveryIntent: "steer" as const, dispatchMode: { type: "start_immediately" } }
+            : {
+                deliverWhenReady: true as const,
+                dispatchMode: { type: "queue_after_active" },
+              }),
+        });
+      // What a client draws: a message is in the timeline, waits there as sent, or has a card.
+      const view = Effect.fnUntraced(function* (id: string) {
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const messageId = MessageId.make(`message:${id}`);
+        const queued = projection.runs.find(
+          (run) => run.status === "queued" && run.userMessageId === messageId,
+        );
+        if (queued !== undefined) return isSentWhileWaiting(queued) ? "sent" : "card";
+        return projection.visibleTurnItems.some(
+          ({ item }) => item.type === "user_message" && item.messageId === messageId,
+        )
+          ? "sent"
+          : "missing";
+      });
+      if (state === "preparing" || state === "starting") {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:unqueued-send"),
+          title: "Unqueued send",
+          modelSelection: runSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("first"),
+          threadId,
+          messageId: MessageId.make("message:first"),
+          text: "first",
+          attachments: [],
+          dispatchMode: { type: state === "preparing" ? "defer_start" : "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      } else {
+        yield* startFirstTurn;
+      }
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      if (state === "finishing" || state === "behind another send") {
+        const turn = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!;
+        const ended = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "run.updated" && event.payload.status === "completed",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* Queue.offer(events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+        });
+        yield* Queue.offer(events, {
+          type: "turn.terminal",
+          driver,
+          providerThreadId: turn.providerThreadId,
+          providerTurnId: turn.id,
+          runOrdinal: run.ordinal,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        // The capture after the answer stays in the outbox until the worker drains.
+        yield* Fiber.join(ended);
+      }
+      if (state === "stopping")
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop"),
+          threadId,
+        });
+
+      const ids = ["mine", "after"];
+      const texts = ["mine", "after"];
+      if (state === "behind another send") {
+        ids.unshift("before");
+        texts.unshift("before");
+      }
+      const arrival = (id: string) =>
+        orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "turn-item.updated" &&
+              event.payload.type === "user_message" &&
+              event.payload.status === "completed" &&
+              event.payload.messageId === MessageId.make(`message:${id}`),
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+      const arrivals = [yield* arrival(ids[0]!), yield* arrival("after")];
+      // A client that knows of the Stop cannot steer; it says that nobody chose the queue.
+      const how = state === "stopping" ? "whenReady" : "steer";
+      if (state === "behind another send") yield* send("before", "before", [], how);
+      yield* send("mine", text, attachments, how);
+      yield* send("after", "after", [], how);
+      for (const id of ids) assert.equal(yield* view(id), "sent", id);
+
+      if (state === "preparing")
+        yield* orchestrator.dispatch({
+          type: "prepared-run.release",
+          commandId: CommandId.make("release"),
+          threadId,
+          runId: run.id,
+        });
+      yield* worker.drain();
+      // The first joins or starts a turn, whose own start then takes the rest.
+      for (const arrived of arrivals) {
+        yield* Fiber.join(arrived);
+        yield* worker.drain();
+      }
+      for (const id of ids) assert.equal(yield* view(id), "sent", id);
+
+      const prompts = [
+        ...started.map((turn) => ({
+          text: turn.message.text,
+          files: turn.message.attachments.length,
+        })),
+        ...delivered,
+      ];
+      const received = prompts.map((prompt) => prompt.text).join("\n\n");
+      const positions = ["first", ...texts].map((part) => received.split(part).length - 1);
+      assert.deepEqual(
+        positions,
+        positions.map(() => 1),
+        received,
+      );
+      const order = ["first", ...texts].map((part) => received.indexOf(part));
+      assert.deepEqual(
+        order,
+        order.toSorted((a, b) => a - b),
+      );
+      assert.equal(
+        prompts.reduce((files, prompt) => files + prompt.files, 0),
+        attachments.length,
+      );
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      assert.isFalse(runs.some((candidate) => candidate.status === "queued"));
+      // Both sends of a finishing turn share the next one, and a live turn takes them itself.
+      assert.lengthOf(
+        started,
+        state === "working" || state === "preparing" || state === "starting" ? 1 : 2,
+      );
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.scoped),
 );
