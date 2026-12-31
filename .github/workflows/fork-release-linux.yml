@@ -155,13 +155,14 @@ jobs:
       - if: inputs.arch == 'x64'
         uses: ./.github/actions/setup-apt-mirrors
 
+      # A wait step takes no condition, so what it waits for always runs and ends early on ARM.
       - name: Start installing Linux desktop build libraries
-        if: inputs.arch == 'x64'
         id: apt
         background: true
         timeout-minutes: 10
         shell: bash
         run: |
+          [[ "$ARCH" == x64 ]] || exit 0
           sudo apt-get update -o Acquire::Languages=none \
             -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
             -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
@@ -187,11 +188,11 @@ jobs:
             --target "$RUST_TARGET"
 
       - name: Build Linux capture helpers
-        if: inputs.arch == 'x64'
         id: capture_helpers
         background: true
         shell: bash
         run: |
+          [[ "$ARCH" == x64 ]] || exit 0
           for backend in kde hyprland; do
             nice -n 10 cargo build --locked --release --manifest-path "native/$backend-snap-shot/Cargo.toml" \
               --target x86_64-unknown-linux-gnu
@@ -250,7 +251,6 @@ jobs:
           retention-days: 1
 
       - name: Wait for Linux desktop prerequisites
-        if: inputs.arch == 'x64'
         wait: [apt, capture_helpers]
 
       - name: Build desktop artifact
