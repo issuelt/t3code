@@ -10720,8 +10720,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "queue_after_active" };
       }
     }
-    // A turn on its way up takes such a message too. One that began to compact and declined it
-    // takes it once that ends.
+    // A run whose turn is on its way up takes such a message too, also between two turns, as while
+    // it works on a goal. One that began to compact and declined it takes it once that ends.
     const startingRun = projection.runs.findLast(isActiveRun);
     if (
       deliverWhenReady &&
@@ -10731,13 +10731,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !answersCutRun &&
       askingProviderThreadId === undefined &&
       startingRun !== undefined &&
-      (isStarting(startingRun)
-        ? // A turn that already ended takes nothing more.
-          sentByUserFromClient &&
-          !projection.providerTurns.some(
-            (turn) => turn.runAttemptId === startingRun.activeAttemptId,
-          )
-        : waitsForCompaction && startingRun.status === "running") &&
+      (sentByUserFromClient || command.steerFollowUpOfRunId === startingRun.id) &&
+      (isStarting(startingRun) || (waitsForCompaction && startingRun.status === "running")) &&
       takesMessages(startingRun) &&
       modelSelectionsEqual(startingRun.modelSelection, modelSelection) &&
       !followsClear

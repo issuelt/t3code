@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ProviderTurn } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { isSentWhileWaiting } from "@t3tools/shared/orchestrationV2Timeline";
@@ -874,6 +875,57 @@ it.effect.each(
   }).pipe(Effect.scoped),
 );
 
+/** Sends steers, and ends the provider's turn or starts another one within the same run attempt. */
+const turnControls = (
+  orchestrator: Orchestrator.OrchestratorV2["Service"],
+  events: Queue.Queue<ProviderAdapter.ProviderAdapterEvent>,
+  threadId: ThreadId,
+  first: OrchestrationV2ProviderTurn,
+) => ({
+  send: (text: string, how: "steer" | "auto" | "whenReady" = "steer") =>
+    orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(text),
+      threadId,
+      messageId: MessageId.make(`message:${text}`),
+      text,
+      attachments: [],
+      ...(how === "whenReady" ? { deliverWhenReady: true as const } : { deliveryIntent: how }),
+      dispatchMode: { type: how === "whenReady" ? "queue_after_active" : "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    }),
+  providerTurn: (id: string, status: "running" | "completed") =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const turnId = ProviderTurnId.make(id);
+      const seen = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "provider-turn.updated" &&
+            event.payload.id === turnId &&
+            event.payload.status === status,
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Queue.offer(events, {
+        type: "provider_turn.updated",
+        driver,
+        providerTurn: {
+          ...first,
+          id: turnId,
+          ordinal: first.ordinal + (status === "running" ? 1 : 0),
+          nativeTurnRef: { driver, nativeId: `native:${id}`, strength: "strong" },
+          status,
+          completedAt: status === "completed" ? now : null,
+        },
+      });
+      yield* Fiber.join(seen);
+    }).pipe(Effect.scoped),
+});
+
 it.effect.each([
   "a second compaction ends while the next one is handed in",
   "a second compaction ends under a hold",
@@ -944,52 +996,15 @@ it.effect.each([
           });
           yield* Fiber.join(seen);
         }).pipe(Effect.scoped);
-      const send = (text: string) =>
-        orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(text),
-          threadId,
-          messageId: MessageId.make(`message:${text}`),
-          text,
-          attachments: [],
-          deliveryIntent: "steer",
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+      const { providerTurn, send } = turnControls(
+        orchestrator,
+        events,
+        threadId,
+        providerTurns[0]!,
+      );
 
       const queue = (type: "queue.hold" | "queue.resume", step: string) =>
         orchestrator.dispatch({ type, commandId: CommandId.make(`${type}:${step}`), threadId });
-      /** The provider ends its turn or starts another one, all within the same run attempt. */
-      const providerTurn = (id: string, status: "running" | "completed") =>
-        Effect.gen(function* () {
-          const now = yield* DateTime.now;
-          const turnId = ProviderTurnId.make(id);
-          const seen = yield* orchestrator.streamDomainEvents.pipe(
-            Stream.filter(
-              (event) =>
-                event.type === "provider-turn.updated" &&
-                event.payload.id === turnId &&
-                event.payload.status === status,
-            ),
-            Stream.take(1),
-            Stream.runDrain,
-            Effect.forkScoped({ startImmediately: true }),
-          );
-          yield* Queue.offer(events, {
-            type: "provider_turn.updated",
-            driver,
-            providerTurn: {
-              ...providerTurns[0]!,
-              id: turnId,
-              ordinal: providerTurns[0]!.ordinal + (status === "running" ? 1 : 0),
-              nativeTurnRef: { driver, nativeId: `native:${id}`, strength: "strong" },
-              status,
-              completedAt: status === "completed" ? now : null,
-            },
-          });
-          yield* Fiber.join(seen);
-        }).pipe(Effect.scoped);
       yield* compaction("first", "running");
       yield* send("one");
       duringHandIn.set(
@@ -1036,4 +1051,51 @@ it.effect.each([
       assert.deepEqual(steered, ["one", "two"]);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped),
+);
+
+it.effect.each(["steer", "auto", "whenReady", "declined steer"] as const)(
+  "hands a %s sent between two provider turns of a run to the next one",
+  (how) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:between-turns");
+      let declines = how === "declined steer";
+      const { events, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        "between-turns",
+        false,
+        true,
+        Effect.void,
+        true,
+        undefined,
+        ({ providerThread, providerTurnId }) => {
+          if (!declines) return Effect.void;
+          declines = false;
+          return Effect.fail(
+            new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+              driver,
+              providerThreadId: providerThread.id,
+              providerTurnId,
+            }),
+          );
+        },
+        threadId,
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        yield* startFirstTurn;
+        const first = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!;
+        const { providerTurn, send } = turnControls(orchestrator, events, threadId, first);
+        if (how === "declined steer") yield* send("one");
+        yield* providerTurn(first.id, "completed");
+        if (how !== "declined steer") yield* send("one", how);
+        yield* worker.drain();
+        yield* providerTurn("provider-turn:next", "running");
+        yield* send("two");
+        yield* worker.drain();
+        assert.deepEqual(
+          steered,
+          how === "declined steer" ? ["one", "one", "two"] : ["one", "two"],
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
 );
