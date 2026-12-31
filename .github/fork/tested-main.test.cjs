@@ -195,6 +195,7 @@ test("a run skipped by an unrelated label hides neither a pass nor a failure", a
 
 const nightlyVersion = "1.2.3-nightly.20261225.41";
 const linux = "desktop-linux-x64";
+const linuxArm = "cli-linux-arm64";
 const mac = "desktop-mac-arm64";
 const windows = "desktop-win-x64";
 const android = "android-apk";
@@ -221,6 +222,15 @@ function nightly(id, missing = []) {
         `Smoke-test CLI archive ${sha}`,
         "Upload WSL runtime",
       ]),
+    ],
+    [linuxArm]: [
+      {
+        ...job("signed-linux-arm64 / Build linux-arm64", [
+          "Build CLI archive",
+          `Smoke-test CLI archive ${sha}`,
+        ]),
+        labels: ["ubuntu-24.04-arm"],
+      },
     ],
     [mac]: [
       {
@@ -334,14 +344,14 @@ function releases(...runs) {
   };
 }
 
-test("a dispatch after a Mac shortage keeps the version and three completed platforms", async () => {
+test("a dispatch after a Mac shortage keeps the version and every completed platform", async () => {
   const first = nightly(1, [mac]);
   const second = nightly(9);
   const { plan, check } = releases(second, first);
   assert.equal((await check()).filter((item) => item.original).length, 0);
   const { version, reuse } = await plan();
   assert.equal(version, nightlyVersion);
-  const saved = [linux, android, windows];
+  const saved = [linux, linuxArm, android, windows];
   assert.deepEqual(
     reuse.map((item) => item.name),
     saved,
@@ -449,6 +459,12 @@ test("promotion independently rejects foreign, stale or incomplete evidence", as
     emulator: (source) => {
       source.builds[android][1].steps.pop();
     },
+    armRunner: (source) => {
+      source.builds[linuxArm][0].labels = ["ubuntu-24.04"];
+    },
+    armSmokeTest: (source) => {
+      source.builds[linuxArm][0].steps.pop();
+    },
     signing: (source) => {
       source.builds[android][0].steps[2].conclusion = "skipped";
     },
@@ -471,7 +487,7 @@ test("promotion independently rejects foreign, stale or incomplete evidence", as
   })) {
     const source = nightly(1, [mac]);
     const final = nightly(9);
-    restore(final, source, [linux, android, windows]);
+    restore(final, source, [linux, linuxArm, android, windows]);
     change(source, final);
     await assert.rejects(releases(final, source).check(), assert.AssertionError, reason);
   }
@@ -480,15 +496,15 @@ test("promotion independently rejects foreign, stale or incomplete evidence", as
 test("a third dispatch takes only original builds and preserves the Linux CLI used on Windows", async () => {
   const first = nightly(1, [mac, windows]);
   const second = nightly(2, [mac]);
-  restore(second, first, [linux, android]);
+  restore(second, first, [linux, linuxArm, android]);
   const final = nightly(9);
-  restore(final, first, [linux, android]);
+  restore(final, first, [linux, linuxArm, android]);
   restore(final, second, [windows]);
   const { plan, check } = releases(final, second, first);
   const { reuse } = await plan();
   assert.deepEqual(
     reuse.map((item) => item.run_id),
-    [1, 1, 2],
+    [1, 1, 1, 2],
   );
   assert.deepEqual(
     (await check()).flatMap((item) => item.original ?? []),
@@ -510,7 +526,7 @@ test("missing verification or stale files rebuild only the affected platforms", 
   const { plan } = releases(first);
   assert.deepEqual(
     (await plan()).reuse.map((item) => item.name),
-    [linux, mac],
+    [linux, linuxArm, mac],
   );
   first.run.run_attempt = 2;
   assert.deepEqual((await plan()).reuse, []);

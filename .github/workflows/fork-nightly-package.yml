@@ -76,10 +76,10 @@ jobs:
 
   # Dispatch again with the same revision after a runner shortage. GitHub lists
   # artifacts by run, not attempt, so never mix reruns into an inspected build.
-  # Keep the usual four artifact names for callers that inspect just this run.
+  # Keep the usual artifact names for callers that inspect just this run.
   restore:
     # A hosted Mac that never starts can leave the matrix looking successful. Require its upload.
-    needs: [version, desktop, desktop-win, signed-linux, android]
+    needs: [version, desktop, desktop-win, signed-linux, signed-linux-arm64, android]
     if: >-
       needs.version.result == 'success' && !cancelled() && !failure() &&
       !contains(needs.*.result, 'cancelled') &&
@@ -323,6 +323,27 @@ jobs:
     uses: ./.github/workflows/fork-release-linux.yml
     with:
       stage: build
+      version: ${{ needs.version.outputs.version }}
+
+  linux-arm64:
+    needs: version
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/fork-release-linux.yml
+    with:
+      stage: build
+      arch: arm64
+      version: ${{ needs.version.outputs.version }}
+
+  # A Raspberry Pi and other ARM servers update themselves from this archive.
+  signed-linux-arm64:
+    needs: version
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      !contains(fromJSON(needs.version.outputs.reuse).*.name, 'cli-linux-arm64')
+    uses: ./.github/workflows/fork-release-linux.yml
+    with:
+      stage: build
+      arch: arm64
       version: ${{ needs.version.outputs.version }}
 
   signed-linux:

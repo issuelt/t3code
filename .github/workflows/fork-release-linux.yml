@@ -7,6 +7,11 @@ on:
         description: version or build (Linux desktop and CLI)
         required: true
         type: string
+      arch:
+        description: x64, or arm64 for the CLI alone
+        required: false
+        type: string
+        default: x64
       version:
         required: false
         type: string
@@ -127,11 +132,15 @@ jobs:
 
   desktop-linux:
     if: inputs.stage == 'build' && (github.event_name == 'pull_request' || github.run_attempt == 1)
-    name: Build linux-x64
+    name: Build linux-${{ inputs.arch }}
     timeout-minutes: 60
-    runs-on: ubuntu-24.04
+    # Both are standard runners, which are free for public repositories. The CLI embeds Node.js and
+    # compiles node-pty, so each architecture builds on its own hardware.
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     env:
       VERSION: ${{ inputs.version }}
+      ARCH: ${{ inputs.arch }}
+      RUST_TARGET: ${{ inputs.arch == 'arm64' && 'aarch64' || 'x86_64' }}-unknown-linux-gnu
     steps:
       - name: Checkout
         shell: bash
@@ -143,14 +152,17 @@ jobs:
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git -c checkout.workers=0 checkout --detach FETCH_HEAD
 
-      - uses: ./.github/actions/setup-apt-mirrors
+      - if: inputs.arch == 'x64'
+        uses: ./.github/actions/setup-apt-mirrors
 
+      # A wait step takes no condition, so what it waits for always runs and ends early on ARM.
       - name: Start installing Linux desktop build libraries
         id: apt
         background: true
         timeout-minutes: 10
         shell: bash
         run: |
+          [[ "$ARCH" == x64 ]] || exit 0
           sudo apt-get update -o Acquire::Languages=none \
             -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
             -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
@@ -173,13 +185,14 @@ jobs:
         shell: bash
         run: |
           cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml \
-            --target x86_64-unknown-linux-gnu
+            --target "$RUST_TARGET"
 
       - name: Build Linux capture helpers
         id: capture_helpers
         background: true
         shell: bash
         run: |
+          [[ "$ARCH" == x64 ]] || exit 0
           for backend in kde hyprland; do
             nice -n 10 cargo build --locked --release --manifest-path "native/$backend-snap-shot/Cargo.toml" \
               --target x86_64-unknown-linux-gnu
@@ -214,11 +227,11 @@ jobs:
         run: |
           set -euo pipefail
           monitor_dir="$RUNNER_TEMP/cli-resource-monitor"
-          mkdir -p "$monitor_dir/linux-x64"
-          cp native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor "$monitor_dir/linux-x64/t3-resource-monitor"
+          mkdir -p "$monitor_dir/linux-$ARCH"
+          cp "native/resource-monitor/target/$RUST_TARGET/release/t3-resource-monitor" "$monitor_dir/linux-$ARCH/t3-resource-monitor"
           node scripts/build-cli-archive.ts \
             --platform linux \
-            --arch x64 \
+            --arch "$ARCH" \
             --version "$VERSION" \
             --resource-monitor-dir "$monitor_dir" \
             --output-dir release-cli
@@ -228,7 +241,7 @@ jobs:
         run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "$VERSION"
 
       - name: Upload WSL runtime
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.arch == 'x64'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: wsl-runtime-x64
@@ -241,6 +254,7 @@ jobs:
         wait: [apt, capture_helpers]
 
       - name: Build desktop artifact
+        if: inputs.arch == 'x64'
         shell: bash
         env:
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
@@ -255,7 +269,8 @@ jobs:
             --verbose
 
       - name: Collect release assets
-        if: github.event_name == 'workflow_dispatch'
+        # The ARM archive of a pull request stays for a day, to try it on a real Raspberry Pi.
+        if: github.event_name == 'workflow_dispatch' || inputs.arch == 'arm64'
         shell: bash
         run: |
           set -euo pipefail
@@ -268,9 +283,9 @@ jobs:
           ls -la release-publish
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || inputs.arch == 'arm64'
         with:
-          name: desktop-linux-x64
+          name: ${{ inputs.arch == 'x64' && 'desktop' || 'cli' }}-linux-${{ inputs.arch }}
           path: release-publish/*
           if-no-files-found: error
-          retention-days: 5
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 5 || 1 }}

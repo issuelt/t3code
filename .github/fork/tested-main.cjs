@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { compareNightlies, nightlyVersion } = require("../scripts/check-nightly-release.cjs");
 const repository = "issuelt/t3code";
 const linux = "ubuntu-24.04";
+const linuxArm = "ubuntu-24.04-arm";
 const packaging = "fork-nightly-package";
 const workflowNames = {
   [packaging]: "Issuelt Nightly Package",
@@ -183,6 +184,7 @@ async function tested({ github, context, sha }) {
     ["Select", [`Select package build ${synthetic}`]],
     ["version / version", []],
     ["linux / Build linux-x64", ["Build desktop artifact", `Smoke-test CLI archive ${synthetic}`]],
+    ["linux-arm64 / Build linux-arm64", [`Smoke-test CLI archive ${synthetic}`], [linuxArm]],
   ]);
   const { data: main } = await github.rest.git.getRef({ ...repo, ref: "heads/main" });
   assert.equal(main.object.sha, sha, "Main moved");
@@ -222,6 +224,13 @@ function platforms(sha) {
       [
         "signed-linux / Build linux-x64",
         ["Build desktop artifact", `Smoke-test CLI archive ${sha}`, "Upload WSL runtime"],
+      ],
+    ],
+    "cli-linux-arm64": [
+      [
+        "signed-linux-arm64 / Build linux-arm64",
+        ["Build CLI archive", `Smoke-test CLI archive ${sha}`],
+        [linuxArm],
       ],
     ],
     "desktop-mac-arm64": [
