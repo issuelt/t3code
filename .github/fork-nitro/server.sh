@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Starts a T3 server from this checkout with a fresh data folder, the showcase fixture
 # project and the Replay (dev) provider, then prints an emulator pairing URL.
-# Usage: server.sh <start|stop|pair> <base-dir> <port>
+# Usage: server.sh <start|stop|up|pair> <base-dir> <port>
 # Run it from the root of the checkout under test.
 set -euo pipefail
 
@@ -62,6 +62,11 @@ case "$command" in
     start
     pair
     ;;
+  # Starts it again on the same data, without seeding.
+  up)
+    workspace="$(node "$seed" workspace "$base")"
+    start
+    ;;
   pair) pair ;;
-  *) echo "Usage: $0 <start|stop|pair> <base-dir> <port>" >&2; exit 2 ;;
+  *) echo "Usage: $0 <start|stop|up|pair> <base-dir> <port>" >&2; exit 2 ;;
 esac

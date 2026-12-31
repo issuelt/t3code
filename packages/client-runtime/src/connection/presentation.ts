@@ -109,11 +109,13 @@ export function pairAgainAddress(
   entry: ConnectionCatalogEntry,
   state: SupervisorConnectionState,
 ): string | null {
-  // T3 Connect sign-in refusals are also "authentication"; a new pairing code doesn't fix those.
+  // T3 Connect sign-in refusals and a wrong clock are also "authentication"; a new pairing code
+  // doesn't fix those.
   const refused =
     state.phase === "blocked" &&
     state.lastFailure?.reason === "authentication" &&
-    state.lastFailure.via === "direct";
+    state.lastFailure.via === "direct" &&
+    state.lastFailure.failureCause !== "clock_skew";
   return refused ? pairedAddress(entry) : null;
 }
 

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 import { AuthAccessTokenType } from "@t3tools/contracts/auth";
 import type * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 
+import { DpopConnectionCredential } from "../src/connection/catalog.ts";
 import { BearerConnectionTarget, RelayConnectionTarget } from "../src/connection/model.ts";
 import { fakeClerkToken } from "../testkit/FakePlatform.ts";
 import type { StoryStep } from "../testkit/story/Runner.ts";
@@ -157,6 +159,40 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
       );
     },
   );
+
+  it.effect("a renewal under way does not overwrite a pairing made meanwhile", () => {
+    const lan = Story.Host.define("env-paired-meanwhile", {
+      label: "LAN Auth Box",
+      httpBaseUrl: "http://192.168.1.91:3773",
+      dpopEnabled: true,
+    });
+    const connectionId = `bearer:${lan.environmentId}:http://192.168.1.91:3773`;
+    const fresh = new DpopConnectionCredential({
+      accessToken: "paired-meanwhile",
+      expiresAtEpochMs: 3_600_000,
+    });
+    return Story.make({ name: "renewal-loses-to-new-pairing", hosts: [lan] })(
+      Auth.seedDirectDpop(lan, { accessToken: "expired-direct-token", expiresInMs: -1_000 }),
+      Story.do("the host answers the renewal after a new pairing was saved", (state) =>
+        state.host(lan).setHttpHandler("/oauth/token", () =>
+          Effect.sync(() => {
+            state.storage.credentials.set(connectionId, fresh);
+            return Response.json({
+              access_token: "renewed-old-pairing",
+              issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              token_type: "DPoP",
+              expires_in: 3_600,
+              scope: "orchestration:read",
+            });
+          }),
+        ),
+      ),
+      Auth.authorize(lan, { mode: "direct-dpop" }),
+      Story.do("the new pairing is still saved", (state) => {
+        expect(state.storage.credentials.get(connectionId)).toEqual(fresh);
+      }),
+    );
+  });
 
   it.effect(
     "preserves live WS across HTTP DPoP refresh and coalesces 6-way renewal despite initiator interruption",

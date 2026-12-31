@@ -44,6 +44,28 @@ export function isHostCredentialRefusal(error: ConnectionAttemptError): boolean 
   );
 }
 
+/** The host no longer knows this pairing. Unlike a revoked one, nobody ended it on purpose. */
+export function isEndedSignIn(error: ConnectionAttemptError): boolean {
+  return (
+    isHostCredentialRefusal(error) &&
+    error.reason === "authentication" &&
+    error.via === "direct" &&
+    (error.failureCause === undefined || error.failureCause === "session_expired")
+  );
+}
+
+/**
+ * A refusal that can pass without any signal on this device: the host set its clock, or a machine
+ * got its address back.
+ */
+export function canPassUnnoticed(error: ConnectionBlockedError): boolean {
+  return (
+    error.failureCause === "clock_skew" ||
+    isEndedSignIn(error) ||
+    (error.reason === "configuration" && error.hop === undefined)
+  );
+}
+
 export function environmentMismatchError(input: {
   readonly expected: EnvironmentId;
   readonly actual: EnvironmentId;

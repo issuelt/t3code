@@ -6,6 +6,8 @@ Steps 7 to 13 put the last React Native release on a clean slate, pair it, chang
 leave drafts, install Nitro over it and check that Nitro keeps the computer, its login, the
 settings and the drafts. One file cannot be read at first, so Nitro has to say so and fetch it on
 the next launch. Step 14 repeats the update with a damaged settings database.
+Steps p1 to p4 run before the update: a paired computer stays paired and listed when one address's
+pairing ends, the server or the phone restarts, or Android's Keystore does not answer.
 
 Usage: emulator_test.py <nitro.apk> <old-app.apk> <out-dir> <pairing-url> <server-base-dir>
 """
@@ -1387,7 +1389,145 @@ def damaged_database_check():
            f"notice={'shown' if notice is not None else 'absent'}; import log={import_log()}; texts={all_texts()[:20]}")
 
 
-for step, checks in (("upgrade", upgrade_checks), ("damaged database", damaged_database_check)):
+SECOND_PORT = "13999"
+
+
+def phone_sessions():
+    """The phone's sign-ins on the server, with the time each last opened a connection."""
+    database = fixture_database()
+    rows = database.execute("SELECT session_id, last_connected_at FROM auth_sessions "
+                            "WHERE proof_key_thumbprint IS NOT NULL AND revoked_at IS NULL").fetchall()
+    database.close()
+    return dict(rows)
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def connects(since, sessions=None, seconds=90):
+    """Waits until the phone opens a connection after `since`. A cached list would also show without one."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        for session, at in phone_sessions().items():
+            if (sessions is None or session in sessions) and at is not None and at > since:
+                return True
+        time.sleep(2)
+    return False
+
+
+def server_command(command):
+    port = str(urllib.parse.urlsplit(pairing_url.split("#", 1)[0]).port)
+    return subprocess.run(["bash", ".github/fork-nitro/server.sh", command, server_base, port],
+                          capture_output=True, text=True, timeout=180, check=True).stdout.strip()
+
+
+def still_paired():
+    """Whether the list shows the computer's threads and nothing asks to pair again."""
+    listed = wait_for(THREAD_TITLE, 60) is not None
+    asks = find(r"expired|^Pair again$|^No environments|^Connect locally instead$") is not None
+    return listed and not asks
+
+
+def pairing_checks():
+    # p1. The same computer is paired at a second address, then the first pairing ends and only the
+    # first address is left, like Wi-Fi with Tailscale off. The other pairing has to work there.
+    port = str(urllib.parse.urlsplit(pairing_url.split("#", 1)[0]).port)
+    first = set(phone_sessions())
+    adb("reverse", f"tcp:{SECOND_PORT}", f"tcp:{port}")
+    code = server_command("pair").splitlines()[-1].split("#token=", 1)[1]
+    adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW",
+        "-d", f"t3nitro://settings/environments/{environment_id()}", NITRO)
+    wait_for(r"^Routes$", 30)
+    row = scroll_to(r"^Add route$")
+    if row is not None:
+        tap(row)
+        time.sleep(3)
+    fields = editors(package=NITRO)
+    for field, value in zip(fields, (f"127.0.0.1:{SECOND_PORT}", code)):
+        tap(field)
+        time.sleep(1)
+        adb("shell", "input", "text", value)
+        time.sleep(1)
+    since = utc_now()
+    second = set()
+    for _ in range(3):
+        tap_action("Add route", NITRO)
+        time.sleep(8)
+        second = set(phone_sessions()) - first
+        if second:
+            break
+    added = bool(second) and connects(since, second, 60)
+    shot("p1a-second-address")
+    adb("shell", "am", "force-stop", NITRO)
+    time.sleep(2)
+    database = fixture_database()
+    with database:
+        database.executemany("UPDATE auth_sessions SET expires_at = '2026-01-01T00:00:00.000Z' WHERE session_id = ?",
+                             [(session,) for session in first])
+    database.close()
+    adb("reverse", "--remove", f"tcp:{SECOND_PORT}")
+    since = utc_now()
+    launch()
+    back = connects(since, second)
+    paired = still_paired()
+    record("p1", "p1-other-pairing", added and back and paired,
+           f"second address paired={added}; first pairing ended={len(first)}; connected with the other pairing={back}; "
+           f"listed without asking to pair={paired}; texts={all_texts()[:20]}")
+
+    # p2. The server is gone for a while and comes back.
+    server_command("stop")
+    time.sleep(20)
+    away = still_paired()
+    shot("p2a-server-off")
+    since = utc_now()
+    server_command("up")
+    back = connects(since)
+    record("p2", "p2-server-restarted", away and back and still_paired(),
+           f"listed while the server was off={away}; reconnected by itself={back}; texts={all_texts()[:20]}")
+
+    # p3. Android's Keystore does not answer while the app starts. The computers must not be gone,
+    # and must not be saved over, then or on the next launch.
+    adb("shell", "am", "force-stop", NITRO)
+    before = set(phone_sessions())
+    as_root("stop keystore2")
+    since = utc_now()
+    launch()
+    # Without its Keystore the app cannot read a sign-in, so a connection means nothing was tested.
+    out_of_reach = not connects(since, seconds=8) and adb("shell", "getprop", "init.svc.keystore2").strip() == "stopped"
+    shot("p3a-keystore-off")
+    since = utc_now()
+    as_root("start keystore2")
+    recovered = connects(since)
+    listed = still_paired()
+    adb("shell", "am", "force-stop", NITRO)
+    since = utc_now()
+    launch()
+    kept = connects(since) and still_paired()
+    record("p3", "p3-keystore", out_of_reach and recovered and listed and kept and set(phone_sessions()) == before,
+           f"Keystore off and no sign-in={out_of_reach}; connected once the Keystore was back={recovered}; listed={listed}; kept on the next launch={kept}; "
+           f"new sign-ins={len(set(phone_sessions()) - before)}; texts={all_texts()[:20]}")
+
+    # p4. The phone restarts.
+    adb("reboot")
+    time.sleep(10)
+    adb("wait-for-device")
+    deadline = time.time() + 180
+    while time.time() < deadline and adb("shell", "getprop", "sys.boot_completed", check=False).strip() != "1":
+        time.sleep(3)
+    time.sleep(15)
+    adb("shell", "svc", "power", "stayon", "true")
+    adb("shell", "input", "keyevent", "82")
+    clear_system_dialogs()
+    since = utc_now()
+    launch()
+    clear_system_dialogs()
+    back = connects(since)
+    record("p4", "p4-phone-restarted", back and still_paired(),
+           f"reconnected={back}; texts={all_texts()[:20]}")
+
+
+for step, checks in (("pairing", pairing_checks), ("upgrade", upgrade_checks), ("damaged database", damaged_database_check)):
     try:
         checks()
     except Exception as error:  # noqa: BLE001 - every failure must still reach results.json.

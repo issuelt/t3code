@@ -29,6 +29,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { msg } from "gt-i18n";
@@ -82,7 +83,11 @@ const makeCatalog = Effect.gen(function* () {
         return item;
       },
       catch: catalogError("load"),
-    });
+    }).pipe(
+      // Secure storage can be out for a while, such as right after a restart of the phone. An
+      // empty list instead would look as if every environment were gone.
+      Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }),
+    );
     const document: NitroCatalog =
       raw === undefined || raw.trim() === ""
         ? EMPTY_CONNECTION_CATALOG_DOCUMENT

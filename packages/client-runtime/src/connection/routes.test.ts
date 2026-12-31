@@ -20,6 +20,7 @@ import {
   insertRoute,
   entryWithRoutes,
   mergeLearnedRoutes,
+  pairedCredentialIds,
   isDirectUploadConnection,
   routeKeepsItsHost,
   routesAfterRemoving,
@@ -326,6 +327,28 @@ describe("learned routes", () => {
     })!;
     expect(ids(routesAfterRemoving(overLan, "lan"))).toEqual(["relay"]);
     expect(ids(routesAfterRemoving(overLan, "relay"))).toHaveLength(2);
+  });
+
+  it("counts no pairing made over T3 Connect, also through a learned route", () => {
+    const overConnect: ConnectionRoute = {
+      target: LAN.target,
+      profile: Option.some(
+        new BearerConnectionProfile({
+          ...(profileOf(LAN) as BearerConnectionProfile),
+          pairedOver: "t3-connect",
+        }),
+      ),
+    };
+    const learnedOver = (route: ConnectionRoute) =>
+      mergeLearnedRoutes({
+        entry: { ...relayOnly, target: route.target, profile: route.profile },
+        activeRoute: route,
+        reported: [{ httpBaseUrl: "https://desk.tail1234.ts.net/" }],
+        allowInsecure: true,
+      })!;
+    expect(learnedOver(overConnect).length).toBeGreaterThan(1);
+    expect(pairedCredentialIds([...learnedOver(overConnect), RELAY])).toEqual([]);
+    expect(pairedCredentialIds([...learnedOver(LAN), RELAY])).toEqual(["lan"]);
   });
 
   it("keeps pull request routing trust when a route is learned", () => {

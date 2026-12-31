@@ -75,6 +75,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -906,7 +907,9 @@ private object AndroidStartupPrefetch {
 
   fun start(appContext: Context) {
     executor.execute {
-      val raw = AndroidSecureStore.getWithContext(appContext, CATALOG_KEY) ?: return@execute
+      // Only a head start: the app itself reads the catalog again and handles a failure.
+      val raw = runCatching { AndroidSecureStore.getWithContext(appContext, CATALOG_KEY) }.getOrNull()
+        ?: return@execute
       val urls = extractDescriptorUrls(raw)
       for (url in urls.take(MAX_PREFETCH_HOSTS)) {
         beginPrefetch(url)
@@ -1021,6 +1024,8 @@ private object AndroidSecureStore {
   private const val AES_GCM = "AES/GCM/NoPadding"
   private const val IV_BYTES = 12
   private const val TAG_BITS = 128
+  private const val READ_ATTEMPTS = 3
+  private const val READ_RETRY_MS = 50L
 
   private val lock = Any()
   private val memoryCache = mutableMapOf<String, String?>()
@@ -1028,13 +1033,26 @@ private object AndroidSecureStore {
   private fun prefs(context: Context = AndroidHost.context.applicationContext) =
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-  private fun secretKey(): SecretKey {
-    val store = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-    (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+  private fun loadKey(): SecretKey? =
+    KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }.getKey(KEY_ALIAS, null) as? SecretKey
+
+  /** Null only when the key is gone for good. A Keystore that does not answer throws. */
+  private fun existingKey(): SecretKey? {
+    loadKey()?.let { return it }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return null
+    // Before Android 12 a Keystore that does not answer also looks like a missing key. Making a
+    // key fails then, so once that works a second look can be believed.
+    generateKey("$KEY_ALIAS.probe")
+    return loadKey()
+  }
+
+  private fun secretKey(): SecretKey = existingKey() ?: generateKey(KEY_ALIAS)
+
+  private fun generateKey(alias: String): SecretKey {
     val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
     generator.init(
       KeyGenParameterSpec.Builder(
-        KEY_ALIAS,
+        alias,
         KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
       )
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -1047,25 +1065,50 @@ private object AndroidSecureStore {
 
   fun get(key: String): String? = getWithContext(AndroidHost.context.applicationContext, key)
 
+  /**
+   * Null means that nothing is saved, and callers then save something new over it. So a value that
+   * is there but cannot be read right now throws instead.
+   */
   fun getWithContext(context: Context, key: String): String? = synchronized(lock) {
     if (memoryCache.containsKey(key)) return memoryCache[key]
     val encoded = prefs(context).getString(key, null) ?: run {
       memoryCache[key] = null
       return null
     }
-    return try {
-      val payload = Base64.decode(encoded, Base64.NO_WRAP)
-      if (payload.size <= IV_BYTES) return null
-      val iv = payload.copyOfRange(0, IV_BYTES)
-      val ciphertext = payload.copyOfRange(IV_BYTES, payload.size)
-      val cipher = Cipher.getInstance(AES_GCM)
-      cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(TAG_BITS, iv))
-      val plain = String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-      memoryCache[key] = plain
-      plain
-    } catch (_: Throwable) {
-      null
+    val value = decrypt(encoded)
+    if (value == null) keepUnreadable(context, key, encoded)
+    memoryCache[key] = value
+    value
+  }
+
+  /** Null when no later attempt can read it either. */
+  private fun decrypt(encoded: String): String? {
+    val payload = try {
+      Base64.decode(encoded, Base64.NO_WRAP)
+    } catch (_: IllegalArgumentException) {
+      return null
     }
+    if (payload.size <= IV_BYTES) return null
+    var attempt = 1
+    while (true) {
+      try {
+        val secretKey = existingKey() ?: return null
+        val cipher = Cipher.getInstance(AES_GCM)
+        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(TAG_BITS, payload, 0, IV_BYTES))
+        return String(cipher.doFinal(payload, IV_BYTES, payload.size - IV_BYTES), Charsets.UTF_8)
+      } catch (_: AEADBadTagException) {
+        return null
+      } catch (error: Exception) {
+        if (attempt == READ_ATTEMPTS) throw error
+        attempt += 1
+        SystemClock.sleep(READ_RETRY_MS)
+      }
+    }
+  }
+
+  private fun keepUnreadable(context: Context, key: String, encoded: String) {
+    Log.w("T3SecureStore", "$key can no longer be decrypted; kept a copy and starting without it")
+    prefs(context).edit().putString("$key.unreadable", encoded).apply()
   }
 
   fun set(key: String, value: String) = synchronized(lock) {

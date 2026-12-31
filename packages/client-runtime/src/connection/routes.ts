@@ -532,6 +532,20 @@ export function credentialConnectionId(connectionId: string): string {
     : connectionId;
 }
 
+/**
+ * The credentials this device got by pairing with the machine directly, one per paired address.
+ * Not one paired over T3 Connect, also when a learned route borrows it: a sign-out removes those.
+ */
+export function pairedCredentialIds(routes: ReadonlyArray<ConnectionRoute>): ReadonlyArray<string> {
+  const credentialId = (route: ConnectionRoute) =>
+    credentialConnectionId(connectionRouteId(route.target));
+  const overConnect = new Set(routes.filter(isPairedOverConnect).map(credentialId));
+  const paired = routes.filter(
+    (route) => route.target._tag === "BearerConnectionTarget" && !isRelayLearnedRoute(route),
+  );
+  return [...new Set(paired.map(credentialId))].filter((id) => !overConnect.has(id));
+}
+
 export function isLearned(route: ConnectionRoute): boolean {
   const profile = Option.getOrNull(route.profile);
   return profile?._tag === "BearerConnectionProfile" && profile.learned === true;

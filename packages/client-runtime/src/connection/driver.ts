@@ -22,12 +22,15 @@ import type {
   PreparedConnection,
 } from "./model.ts";
 import { ConnectionTransientError } from "./model.ts";
-import { isHostCredentialRefusal, mapRemoteEnvironmentError } from "./errors.ts";
+import * as ConnectionCredentialStore from "./credentialStore.ts";
+import { isEndedSignIn, isHostCredentialRefusal, mapRemoteEnvironmentError } from "./errors.ts";
 import * as ConnectionResolver from "./resolver.ts";
 import {
   connectionRouteId,
   connectionRouteKind,
   connectionRoutes,
+  credentialConnectionId,
+  pairedCredentialIds,
   routeEntry,
   routeHttpBaseUrl,
   routeKeepsItsHost,
@@ -90,6 +93,9 @@ const ROUTE_CHECK_HEAD_START_MS = 500;
 // even the one used last: a better-route check moves back to it if it answers.
 const NEARBY_ROUTE_GRACE_MS = 100;
 
+// What one connect may spend on other pairings before it starts no more of them, over all its
+// addresses. Slow refusals then leave setup time for the routes that follow.
+const OTHER_PAIRINGS_NANOS = Duration.toNanosUnsafe("10 seconds");
 const TICKET_ADDRESS_TTL_NANOS = Duration.toNanosUnsafe("1 hour");
 // How long a socket with headers has to open, and then to become ready, before a socket with a
 // ticket opens beside it. This is the most that a host which cannot handle one adds to a connect.
@@ -388,6 +394,7 @@ export const make = Effect.gen(function* () {
   const resolver = yield* ConnectionResolver.ConnectionResolver;
   const sessions = yield* RpcSession.RpcSessionFactory;
   const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+  const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
   const routeOrder = yield* ConnectionRouteOrder;
   const httpClient = yield* HttpClient.HttpClient;
   const connectivity = yield* Connectivity.Connectivity;
@@ -645,6 +652,55 @@ export const make = Effect.gen(function* () {
     return opened;
   });
 
+  /**
+   * The other key-bound pairings this device has with the same machine, newest first. A pairing
+   * belongs to the machine, not to the address it was made on. Bearer tokens stay where they were
+   * paired: whoever reads one off a plain HTTP address could use it.
+   */
+  const otherPairings = Effect.fnUntraced(function* (
+    entry: ConnectionCatalogEntry,
+    route: ConnectionRoute,
+  ) {
+    const ownId = credentialConnectionId(connectionRouteId(route.target));
+    const pairedIds = pairedCredentialIds(connectionRoutes(entry));
+    if (!pairedIds.includes(ownId)) return [];
+    const found: Array<{ readonly id: string; readonly expiresAtEpochMs: number }> = [];
+    for (const id of pairedIds) {
+      if (id === ownId) continue;
+      const credential = Option.getOrUndefined(yield* credentials.get(id));
+      if (credential?._tag !== "DpopConnectionCredential") continue;
+      found.push({ id, expiresAtEpochMs: credential.expiresAtEpochMs });
+    }
+    return found.sort((left, right) => right.expiresAtEpochMs - left.expiresAtEpochMs);
+  });
+
+  /**
+   * Signs in with the route's own pairing, and with the machine's others once that one ended.
+   * `spent` lasts for one connect.
+   */
+  const withPairings = <A, R>(
+    entry: ConnectionCatalogEntry,
+    route: ConnectionRoute,
+    spent: { nanos: bigint },
+    attempt: (credentialId?: string) => Effect.Effect<A, ConnectionAttemptError, R>,
+  ) =>
+    attempt().pipe(
+      Effect.catchIf(isEndedSignIn, (refusal) =>
+        Effect.gen(function* () {
+          const others = yield* otherPairings(entry, route).pipe(Effect.orElseSucceed(() => []));
+          for (const { id } of others) {
+            if (spent.nanos >= OTHER_PAIRINGS_NANOS) break;
+            const startedAt = yield* Clock.monotonicTimeNanos;
+            const result = yield* Effect.result(attempt(id));
+            spent.nanos += (yield* Clock.monotonicTimeNanos) - startedAt;
+            if (result._tag === "Success") return result.success;
+            if (!isHostCredentialRefusal(result.failure)) return yield* result.failure;
+          }
+          return yield* refusal;
+        }),
+      ),
+    );
+
   const connect = Effect.fn("ConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
     reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
@@ -657,16 +713,14 @@ export const make = Effect.gen(function* () {
       "connection.route.count": connectionRoutes(entry).length,
     });
     yield* reportProgress({ stage: "preparing" });
-    return yield* connectOverRoutes(
-      entry,
-      (route) => checkRoute(entry, route),
-      Effect.fnUntraced(function* (route) {
+    const dial = Effect.fnUntraced(
+      function* (route: ConnectionRoute, credentialId?: string) {
         yield* reportProgress({ stage: "preparing", target: route.target });
         // From before the address is checked, so that a renewed token does not outlive the check.
         const network = networkChange;
         // A failed route must not be blamed for time the next route's check spends.
         const socket = yield* resolver
-          .prepare(routeEntry(entry, route))
+          .prepare(routeEntry(entry, route), credentialId)
           .pipe(Effect.tapError(() => reportProgress({ stage: "preparing" })));
         const address = routeHttpBaseUrl(route);
         const { prepared, session } =
@@ -698,7 +752,22 @@ export const make = Effect.gen(function* () {
             );
         }
         return { prepared, session } satisfies RouteConnection;
-      }),
+      },
+      // A refused dial must not leave its sockets beside the next one's.
+      (dialed) =>
+        Effect.gen(function* () {
+          const scope = yield* Scope.fork(yield* Scope.Scope);
+          return yield* dialed.pipe(
+            Scope.provide(scope),
+            Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))),
+          );
+        }),
+    );
+    const spent = { nanos: 0n };
+    return yield* connectOverRoutes(
+      entry,
+      (route) => checkRoute(entry, route),
+      (route) => withPairings(entry, route, spent, (credentialId) => dial(route, credentialId)),
       routeOrder,
       options,
     );
@@ -709,9 +778,11 @@ export const make = Effect.gen(function* () {
       sendsTokenInClear(connectionRoutes(entry), route)
         ? Effect.succeed("silent" as const)
         : checkRoute(entry, route),
-      resolver
-        .prepare(routeEntry(entry, route))
-        .pipe(Effect.flatMap(ConnectionResolver.withTicket)),
+      withPairings(entry, route, { nanos: 0n }, (credentialId) =>
+        resolver
+          .prepare(routeEntry(entry, route), credentialId)
+          .pipe(Effect.flatMap(ConnectionResolver.withTicket)),
+      ),
     ).pipe(Effect.withSpan("ConnectionDriver.preflight"));
 
   return ConnectionDriver.of({ connect, preflight, checkHost });
