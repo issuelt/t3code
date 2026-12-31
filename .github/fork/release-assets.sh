@@ -12,7 +12,8 @@ set -euo pipefail
 # Keep in sync with the platforms fork-release.yml and fork-release-linux.yml build.
 missing() {
   local version="$1" names="$2" sums="$3" asset
-  for asset in "t3-$version-darwin-arm64.tar.gz" "t3-$version-linux-x64.tar.gz" "t3-$version-win32-x64.zip"; do
+  for asset in "t3-$version-darwin-arm64.tar.gz" "t3-$version-linux-arm64.tar.gz" \
+    "t3-$version-linux-x64.tar.gz" "t3-$version-win32-x64.zip"; do
     if ! grep -qxF "$asset" "$names" ||
       ! awk -v f="$asset" '{ sub(/^\*/, "", $2) } $2 == f { found = 1 } END { exit !found }' "$sums"; then
       echo "$asset"
