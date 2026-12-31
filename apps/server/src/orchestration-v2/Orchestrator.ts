@@ -10721,7 +10721,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     // A run whose turn is on its way up takes such a message too, also between two turns, as while
-    // it works on a goal. One that began to compact and declined it takes it once that ends.
+    // it works on a goal. One that began to compact and declined it takes it once that ends, and
+    // one whose last turn it missed takes it now.
     const startingRun = projection.runs.findLast(isActiveRun);
     if (
       deliverWhenReady &&
@@ -10732,7 +10733,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       askingProviderThreadId === undefined &&
       startingRun !== undefined &&
       (sentByUserFromClient || command.steerFollowUpOfRunId === startingRun.id) &&
-      (isStarting(startingRun) || (waitsForCompaction && startingRun.status === "running")) &&
+      (isStarting(startingRun) ||
+        (startingRun.status === "running" &&
+          (waitsForCompaction ||
+            (command.steerFollowUpOfRunId !== undefined && command.deliverWhenReady === true)))) &&
       takesMessages(startingRun) &&
       modelSelectionsEqual(startingRun.modelSelection, modelSelection) &&
       !followsClear

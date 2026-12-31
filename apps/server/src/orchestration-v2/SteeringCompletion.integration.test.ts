@@ -1099,3 +1099,51 @@ it.effect.each(["steer", "auto", "whenReady", "declined steer"] as const)(
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
 );
+
+it.effect("hands a steer that missed its turn to the one the run already moved on to", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:late-steer");
+    const inFlight = yield* Deferred.make<void>();
+    const turnEnded = yield* Deferred.make<void>();
+    let missed = false;
+    const { events, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "late-steer",
+      false,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      ({ providerThread, providerTurnId }) =>
+        Effect.gen(function* () {
+          if (missed) return;
+          missed = true;
+          yield* Deferred.succeed(inFlight, undefined);
+          yield* Deferred.await(turnEnded);
+          return yield* new ProviderAdapter.ProviderAdapterSteerRunError({
+            driver,
+            providerThreadId: providerThread.id,
+            providerTurnId,
+            cause: "turn already completed",
+          });
+        }),
+      threadId,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* startFirstTurn;
+      const first = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!;
+      const { providerTurn, send } = turnControls(orchestrator, events, threadId, first);
+      yield* send("one");
+      const steering = yield* worker.drain().pipe(Effect.forkScoped);
+      yield* Deferred.await(inFlight);
+      yield* providerTurn(first.id, "completed");
+      yield* providerTurn("provider-turn:next", "running");
+      yield* Deferred.succeed(turnEnded, undefined);
+      yield* Fiber.join(steering);
+      yield* send("two");
+      yield* worker.drain();
+      assert.deepEqual(steered, ["one", "one", "two"]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.scoped),
+);

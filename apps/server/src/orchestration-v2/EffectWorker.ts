@@ -471,10 +471,11 @@ export const layerExecutor: Layer.Layer<
                     }
                     const projection = yield* threads.getThreadRecords(
                       effect.threadId,
-                      ["messages", "runs"],
+                      ["messages", "runs", "providerTurns"],
                       {
                         messageIds: [effect.request.messageId],
                         runForMessageId: effect.request.messageId,
+                        runningProviderTurnsOnly: true,
                       },
                     );
                     const messageId = effect.request.messageId;
@@ -483,6 +484,10 @@ export const layerExecutor: Layer.Layer<
                     if (message === undefined || run === undefined) return yield* error;
                     // The end of the turn already requeued this steer as its own run.
                     if (run.userMessageId === message.id) return;
+                    const { providerTurnId } = effect.request;
+                    const missedItsTurn = !projection.providerTurns.some(
+                      (turn) => turn.id === providerTurnId,
+                    );
                     // A turn can complete while Stop is in flight. Keep the source run so the
                     // orchestrator checks its Stop marker instead of treating this as a new send.
                     yield* threads
@@ -492,6 +497,8 @@ export const layerExecutor: Layer.Layer<
                         threadId: effect.threadId,
                         messageId: message.id,
                         steerFollowUpOfRunId: run.id,
+                        // Too late rather than refused, so the run's next turn may take it.
+                        ...(missedItsTurn ? { deliverWhenReady: true as const } : {}),
                         ...(effect.request.steerFollowUpAfterRunOrdinal !== undefined
                           ? {
                               steerFollowUpAfterRunOrdinal:
