@@ -690,7 +690,7 @@ export interface ResolveGuestMessageInput extends ThreadCommandInput {
   readonly decision: "send" | "dismiss";
   readonly creationSource?: "web" | "mobile";
 }
-/** Send runs the guest's text as a normal turn; the server supplies the text, not the client. */
+/** Send hands the guest's text to the agent like the owner's own message; the server supplies the text, not the client. */
 export const resolveGuestMessage = Effect.fn("EnvironmentCommands.resolveGuestMessage")(function* (
   input: ResolveGuestMessageInput,
 ) {
@@ -711,6 +711,8 @@ export const resolveGuestMessage = Effect.fn("EnvironmentCommands.resolveGuestMe
     guestMessageId: input.guestMessageId,
     text: "",
     attachments: [],
+    // The owner approved it by pressing Send; nobody chose the queue.
+    deliverWhenReady: true,
     dispatchMode: { type: "queue_after_active" },
     createdBy: "user",
     creationSource: input.creationSource ?? "web",

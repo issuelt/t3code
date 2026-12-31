@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isSentWhileWaiting } from "@t3tools/shared/orchestrationV2Timeline";
 
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
@@ -243,7 +243,11 @@ describe("Spec: Queue and Holds", () => {
 
   it.effect("joins an unqueued send to the next turn of its own conversation only", () => {
     const t = Thread.ref("unqueued-conversation");
-    return Story.make({ name: "queue-unqueued-conversation" })(
+    // Without steering the message waits, so it is the starting turn that decides.
+    return Story.make({
+      name: "queue-unqueued-conversation",
+      providers: { codex: { capabilities: { turns: { supportsActiveSteering: false } } } },
+    })(
       Story.runningTurn(t, "start"),
       Story.when(
         Thread.queue(t, "daily check", {
@@ -265,6 +269,162 @@ describe("Spec: Queue and Holds", () => {
       Story.runs(t, ["completed", "completed", "completed", "cancelled"]),
     );
   });
+
+  const steered = (t: ReturnType<typeof Thread.ref>, text: string) => [
+    Story.call(Provider.steerTurn, { threadId: t, text }),
+    Story.succeed(Provider.steerTurn),
+  ];
+
+  it.effect("a send that waited for the turn is steered in when it arrives in time", () => {
+    const t = Thread.ref("late-when-ready");
+    return Story.make({ name: "queue-late-when-ready" })(
+      Story.runningTurn(t, "start"),
+      Story.when(Thread.queue(t, "late", { deliverWhenReady: true })),
+      ...steered(t, "late"),
+      Story.when(Thread.send(t, "then", { deliveryIntent: "steer" })),
+      ...steered(t, "then"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed"]),
+    );
+  });
+
+  it.effect("nothing sent later overtakes a send that still waits, even across /clear", () => {
+    const t = Thread.ref("when-ready-clear");
+    return Story.make({ name: "queue-when-ready-clear" })(
+      Story.runningTurn(t, "start"),
+      Story.when(
+        Thread.queue(t, "fresh words", { deliverWhenReady: true, freshContext: true }),
+        Thread.send(t, "after", { deliveryIntent: "steer" }),
+      ),
+      Story.projection(t, (p) => {
+        assert.deepEqual(queueCards(p), []);
+      }),
+      Story.runs(t, ["running", "queued", "queued"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "fresh words\n\nafter"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed", "completed", "cancelled"]),
+    );
+  });
+
+  it.effect(
+    "a send that waits for automatic compaction keeps its place ahead of a later one",
+    () => {
+      const t = Thread.ref("when-ready-compaction");
+      return Story.make({
+        name: "queue-when-ready-compaction",
+        providers: {
+          codex: { capabilities: { turns: { activeSteeringDuringCompaction: false } } },
+        },
+      })(
+        Story.runningTurn(t, "start"),
+        Story.emit(
+          Provider.turnItem(t, {
+            id: "compaction",
+            status: "running",
+            type: "compaction",
+            driver: ProviderDriverKind.make("codex"),
+          }),
+        ),
+        Story.when(
+          Thread.queue(t, "late", { deliverWhenReady: true }),
+          Thread.send(t, "then", { deliveryIntent: "steer" }),
+        ),
+        Story.runs(t, ["running", "queued", "queued"]),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, "late\n\nthen"),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.runs(t, ["completed", "completed", "cancelled"]),
+      );
+    },
+  );
+
+  it.effect.each(["steer", "auto", "Send now"] as const)(
+    "a %s during the start of a scheduled side session waits for the conversation",
+    (how) => {
+      const t = Thread.ref(`scheduled-start-${how.replace(" ", "-")}`);
+      return Story.make({
+        name: `queue-scheduled-start-${how.replace(" ", "-")}`,
+        providers: { codex: { scriptOpenSession: true } },
+      })(
+        Story.when(Thread.create(t)),
+        Story.when(
+          Thread.send(t, "daily", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("daily"),
+          }),
+        ),
+        Story.call(Provider.openSession, { threadId: t }),
+        ...(how === "Send now"
+          ? [Story.when(Thread.queue(t, "my text")), Story.when(Thread.promoteQueued(t))]
+          : [Story.when(Thread.send(t, "my text", { deliveryIntent: how }))]),
+        Story.projection(t, (p) => {
+          assert.deepEqual(queueCards(p), []);
+        }),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(t, /daily$/),
+        Story.runs(t, ["running", "queued"]),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, "my text"),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.runs(t, ["completed", "completed"]),
+      );
+    },
+  );
+
+  it.effect.each([
+    { held: "before the start", edited: false },
+    { held: "before the start", edited: true },
+    { held: "before the offer", edited: false },
+    { held: "before the offer", edited: true },
+    { held: "after the offer", edited: false },
+  ] as const)(
+    "a parked send held $held reaches the provider once (edited: $edited)",
+    ({ held, edited }) => {
+      const t = Thread.ref("parked-hold");
+      const offered = held === "after the offer";
+      const hold = [
+        Story.when(Thread.holdQueue(t)),
+        ...(edited ? [Story.when(Thread.editQueued(t, 0, { text: "mine, edited" }))] : []),
+      ];
+      return Story.make({
+        name: "queue-parked-hold",
+        providers: { codex: { scriptOpenSession: true, offerBeforeStartReply: offered } },
+      })(
+        Story.when(Thread.create(t)),
+        Story.when(Thread.send(t, "first")),
+        Story.call(Provider.openSession, { threadId: t }),
+        Story.when(Thread.send(t, "mine", { deliveryIntent: "steer" })),
+        ...(held === "before the start" ? hold : []),
+        Story.succeed(Provider.openSession),
+        ...(held === "before the start"
+          ? []
+          : [
+              Story.call(Provider.startTurn, { threadId: t, text: "first\n\nmine" }),
+              ...hold,
+              Story.succeed(Provider.startTurn),
+            ]),
+        ...(offered
+          ? // The provider has it: Resume must not send it again.
+            [
+              Story.emit(Provider.turnRunning(t)),
+              Story.runs(t, ["running", "cancelled"]),
+              Story.when(Thread.resumeQueue(t)),
+            ]
+          : [
+              Story.turnStarts(t, "first"),
+              Story.runs(t, ["running", "queued:held"]),
+              Story.projection(t, (p) => {
+                assert.deepEqual(queueCards(p), [edited ? "mine, edited" : "mine"]);
+              }),
+              Story.when(Thread.resumeQueue(t)),
+              ...steered(t, edited ? "mine, edited" : "mine"),
+            ]),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.runs(t, ["completed", "cancelled"]),
+      );
+    },
+  );
 
   it.effect("gives a waiting command its own turn, and later sends join after it in order", () => {
     const t = Thread.ref("unqueued-command");

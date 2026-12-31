@@ -15,6 +15,7 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
 import { hasClaudeSkillMention } from "../provider/Drivers/ClaudeSkillDispatch.ts";
+import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -74,6 +75,38 @@ export const canJoinTurn = (
   // Claude expands one skill per message, so a steer naming one keeps its own turn.
   !(driver === "claudeAgent" && hasClaudeSkillMention(message.text));
 
+/**
+ * The queued messages `targetRunId`'s turn may take, in order. A held one waits for the person. One
+ * that needs its own turn keeps whatever was sent after it waiting too.
+ */
+export const steersWaitingFor = (
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  targetRunId: OrchestrationV2Run["id"],
+): ReadonlyArray<OrchestrationV2Run> => {
+  const steers: Array<OrchestrationV2Run> = [];
+  for (const run of runs
+    .filter((run) => run.status === "queued" && run.queueHeld !== true)
+    .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal))) {
+    if (run.steerWhenReadyRunId === targetRunId) steers.push(run);
+    else if (run.deliverWhenReady === true) break;
+  }
+  return steers;
+};
+
+/** Whether the turn `message` starts may take other messages at all. */
+export const startsJoinableTurn = (
+  run: Pick<OrchestrationV2Run, "freshContext">,
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    "text" | "attachments" | "context" | "scheduledTaskId"
+  >,
+): boolean =>
+  !isNativeMaintenanceCommand(message) &&
+  // A call plays each answer by itself.
+  message.context?.voiceCall === undefined &&
+  // A scheduled fresh run is a side conversation.
+  !(run.freshContext === true && message.scheduledTaskId !== undefined);
+
 /** Adds the queued steers waiting for `run` to its first prompt, in order, while they fit. */
 export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaitingSteers")(
   function* (input: {
@@ -94,9 +127,7 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
     const { thread, runs } = yield* store.getThreadRecords(run.threadId, ["runs"], {
       runStatuses: ["queued"],
     });
-    const waiting = runs
-      .filter((queued) => queued.steerWhenReadyRunId === run.id)
-      .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal));
+    const waiting = steersWaitingFor(runs, run.id);
     if (waiting.length === 0) return { steers, promptText, attachments };
     const messages = yield* store.getMessagesById(
       run.threadId,
