@@ -339,6 +339,48 @@ describe("Spec: Queue and Holds", () => {
     },
   );
 
+  it.effect.each(["completed", "failed"] as const)(
+    "a send that waits for automatic compaction joins the turn once that has %s",
+    (outcome) => {
+      const t = Thread.ref(`when-ready-compaction-${outcome}`);
+      const compaction = (status: "running" | "completed" | "failed") =>
+        Provider.turnItem(t, {
+          id: "compaction",
+          status,
+          type: "compaction",
+          driver: ProviderDriverKind.make("codex"),
+        });
+      return Story.make({
+        name: `queue-when-ready-compaction-${outcome}`,
+        providers: {
+          codex: { capabilities: { turns: { activeSteeringDuringCompaction: false } } },
+        },
+      })(
+        Story.runningTurn(t, "start"),
+        Story.emit(compaction("running")),
+        Story.when(
+          Thread.queue(t, "first", { deliverWhenReady: true }),
+          Thread.queue(t, "second", { deliverWhenReady: true }),
+        ),
+        // Usage arrives while it still compacts.
+        Story.emit(Provider.turnRunning(t)),
+        Story.projection(t, (p) => {
+          assert.deepEqual(queueCards(p), []);
+        }),
+        Story.runs(t, ["running", "queued", "queued"]),
+        Story.emit(compaction(outcome)),
+        Story.call(Provider.steerTurn, { threadId: t, text: "first" }),
+        Story.succeed(Provider.steerTurn),
+        Story.call(Provider.steerTurn, { threadId: t, text: "second" }),
+        Story.succeed(Provider.steerTurn),
+        Story.when(Thread.queue(t, "third", { deliverWhenReady: true })),
+        Story.call(Provider.steerTurn, { threadId: t, text: "third" }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    },
+  );
+
   it.effect.each(["steer", "auto", "Send now"] as const)(
     "a %s during the start of a scheduled side session waits for the conversation",
     (how) => {
