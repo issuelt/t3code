@@ -504,7 +504,7 @@ export const layer: Layer.Layer<
                 Effect.gen(function* () {
                   if (isProviderTurnControlError(cause)) return yield* cause;
                   // The provider read the message before its answer failed. Sent again, it arrives twice.
-                  if (session.reportsSteerAcceptance) {
+                  if (session.reportsSteerAcceptance && requeueIfUnread(storedMessage)) {
                     const { turnItems } = yield* projections.getThreadRecords(
                       input.threadId,
                       ["turnItems"],

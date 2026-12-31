@@ -883,7 +883,11 @@ const turnControls = (
   threadId: ThreadId,
   first: OrchestrationV2ProviderTurn,
 ) => ({
-  send: (text: string, how: "steer" | "auto" | "whenReady" = "steer") =>
+  send: (
+    text: string,
+    how: "steer" | "auto" | "whenReady" = "steer",
+    by: "user" | "agent" = "user",
+  ) =>
     orchestrator.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(text),
@@ -893,8 +897,8 @@ const turnControls = (
       attachments: [],
       ...(how === "whenReady" ? { deliverWhenReady: true as const } : { deliveryIntent: how }),
       dispatchMode: { type: how === "whenReady" ? "queue_after_active" : "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
+      createdBy: by,
+      creationSource: by === "user" ? "web" : "mcp",
     }),
   providerTurn: (id: string, status: "running" | "completed") =>
     Effect.gen(function* () {
@@ -1104,6 +1108,8 @@ it.effect.each(["steer", "auto", "whenReady", "declined steer"] as const)(
 it.effect.each([
   ["hands a steer that missed its turn to the one the run already moved on to", false],
   ["never repeats a steer the provider read before its answer failed", true],
+  // Its status says only that the provider is done with it, also when it was turned away.
+  ["runs an outside agent's steer next when its answer failed", "outside agent"],
 ] as const)("%s", ([, read]) =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:late-steer");
@@ -1138,7 +1144,7 @@ it.effect.each([
       yield* startFirstTurn;
       const first = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!;
       const { providerTurn, send } = turnControls(orchestrator, events, threadId, first);
-      yield* send("one");
+      yield* send("one", "steer", read === "outside agent" ? "agent" : "user");
       const steering = yield* worker.drain().pipe(Effect.forkScoped);
       yield* Deferred.await(inFlight);
       if (read)
@@ -1158,7 +1164,10 @@ it.effect.each([
       yield* worker.drain();
       assert.deepEqual(steered, read ? ["one", "two"] : ["one", "one", "two"]);
       const { runs } = yield* orchestrator.getThreadProjection(threadId);
-      assert.isFalse(runs.some((run) => run.status === "queued"));
+      assert.deepEqual(
+        runs.flatMap((run) => (run.status === "queued" ? [run.userMessageId] : [])),
+        read === "outside agent" ? [MessageId.make("message:one")] : [],
+      );
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped),
 );
