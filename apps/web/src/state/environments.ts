@@ -18,7 +18,7 @@ import {
   environmentSummaries,
   useEnvironmentPresentation,
 } from "./presentation";
-import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
+import { primaryEnvironmentIdAtom, localEnvironmentIdAtom } from "./primaryEnvironment";
 import { relayEnvironmentDiscovery } from "./relay";
 import {
   providerUpdateCandidatesByEnvironmentAtom,
@@ -92,6 +92,11 @@ export function readEnvironmentProviders(environmentId: EnvironmentId) {
 
 export function usePrimaryEnvironmentId(): EnvironmentId | null {
   return useAtomValue(primaryEnvironmentIdAtom);
+}
+
+/** This computer's environment, also when it is a background service and not the app's own server. */
+export function useLocalEnvironmentId() {
+  return useAtomValue(localEnvironmentIdAtom);
 }
 
 export function readPrimaryEnvironmentId(): EnvironmentId | null {

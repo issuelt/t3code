@@ -4,7 +4,13 @@ import { page } from "vite-plus/test/browser";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import { EnvironmentId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  type ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { composerTargetKey, useComposerDraftStore } from "../composerDraftStore";
 import { encodeSpeechWav } from "@t3tools/shared/speech";
@@ -45,6 +51,7 @@ const mocks = vi.hoisted(() => ({
   canDictate: new Set<string>(),
   prepared: new Map<string, unknown>(),
   primaryEnvironmentId: "primary-env",
+  serviceEnvironmentId: null as string | null,
   local: false,
   statusRequests: [] as string[],
   statusUnavailable: false,
@@ -71,6 +78,7 @@ const mocks = vi.hoisted(() => ({
   storedDraft: "" as string | null,
   renders: 0,
   onLevel: undefined as ((level: number) => void) | undefined,
+  onReplyMath: undefined as (() => void) | undefined,
 }));
 
 vi.mock("../components/sidebar/mainAppLocation", () => ({
@@ -90,10 +98,12 @@ vi.mock("../state/session", () => ({
 }));
 vi.mock("../state/clientHostEnvironment", () => ({
   useIsClientHostEnvironment: (id: string | null) =>
-    mocks.local && id === mocks.primaryEnvironmentId,
+    mocks.local && id === (mocks.serviceEnvironmentId ?? mocks.primaryEnvironmentId),
 }));
 vi.mock("../state/environments", () => ({
-  usePrimaryEnvironmentId: () => mocks.primaryEnvironmentId,
+  useLocalEnvironmentId: () => mocks.serviceEnvironmentId ?? mocks.primaryEnvironmentId,
+  usePrimaryEnvironmentId: () =>
+    mocks.serviceEnvironmentId === null ? mocks.primaryEnvironmentId : null,
 }));
 vi.mock("../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -149,6 +159,11 @@ vi.mock("../hooks/useSettings", () => ({
         ),
       ),
     }),
+}));
+vi.mock("./readAloudMath", () => ({
+  prepareReadAloudMath: () => {
+    mocks.onReplyMath?.();
+  },
 }));
 vi.mock("./runEnvironmentSpeech", () => ({ runEnvironmentSpeech: Effect.runPromise }));
 vi.mock("../components/ui/toast", () => ({ toastManager: { add: vi.fn() } }));
@@ -266,6 +281,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   if (!options.destination) localStorage.removeItem("t3code:voice-audio-grant:v1");
   chooseTranscriptCleanup(false);
   mocks.primaryEnvironmentId = "primary-env";
+  mocks.serviceEnvironmentId = null;
   mocks.local = false;
   mocks.connected = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
   mocks.voiceCapable = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
@@ -295,6 +311,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.draft = "";
   mocks.appleSpeech = false;
   mocks.storedDraft = "";
+  mocks.onReplyMath = undefined;
 }
 
 function setDestination(environmentId: string | null) {
@@ -397,6 +414,200 @@ it("offers only the local host for a first call and respects a later opt-out", a
   expect(grantFirstLocalCall(id)).toBeNull();
   call.start();
   expect(mocks.microphoneRequests).toEqual([]);
+});
+
+/** The browser's speech engine with these voices. It records what it is given and plays nothing. */
+function silentSpeech(voices: Array<Partial<SpeechSynthesisVoice>>) {
+  const spoken: Array<{ readonly text: string; readonly voice: string | undefined }> = [];
+  class Utterance {
+    voice: SpeechSynthesisVoice | null = null;
+    onstart?: () => void;
+    onend?: () => void;
+    onerror?: () => void;
+    readonly text: string;
+    constructor(text: string) {
+      this.text = text;
+    }
+  }
+  const engine = { broken: false };
+  const resources = new DisposableStack();
+  resources.use(stubGlobal("SpeechSynthesisUtterance", Utterance));
+  resources.use(
+    stubGlobal("speechSynthesis", {
+      getVoices: () => voices,
+      speak: (utterance: Utterance) => {
+        if (engine.broken) return utterance.onerror?.();
+        spoken.push({ text: utterance.text, voice: utterance.voice?.voiceURI });
+        utterance.onstart?.();
+        utterance.onend?.();
+      },
+      cancel() {},
+      resume() {},
+      pause() {},
+    }),
+  );
+  return { spoken, engine, [Symbol.dispose]: () => resources.dispose() };
+}
+
+const DEVICE_VOICE = { voiceURI: "device-en", name: "Samantha", lang: "en-US", localService: true };
+const NETWORK_VOICE = {
+  voiceURI: "network-en",
+  name: "Network English",
+  lang: "en-US",
+  localService: false,
+  default: true,
+};
+
+/** Starts a call on env-a with read aloud off and returns once it listens. */
+async function startUnconfiguredCall() {
+  setup({ destination: "env-a" });
+  let destination: ReturnType<typeof useVoiceTranscriptionDestination>;
+  function CallDestination() {
+    const current = useVoiceTranscriptionDestination("call");
+    useLayoutEffect(() => {
+      destination = current;
+    });
+    return null;
+  }
+  await using _screen = await render(<CallDestination />);
+  const { grantId } = destination!;
+  assert.isNotNull(grantId);
+  const phase = vi.fn();
+  const failed = vi.fn();
+  const textOnly = vi.fn();
+  const call = createVoiceCall(
+    { ...destination!, grantId },
+    vi.fn(),
+    phase,
+    failed,
+    undefined,
+    textOnly,
+  );
+  call.start();
+  await vi.waitFor(() => expect(phase).toHaveBeenLastCalledWith("listening"));
+  type Projection = Parameters<typeof call.replies.update>[0];
+  const runs: Projection["runs"][number][] = [];
+  const messages: Projection["messages"][number][] = [];
+  /** `task` names the reply whose background task this one is the result of. */
+  const reply = async (text: string, task?: string) => {
+    phase.mockClear();
+    const question = MessageId.make(`question ${text}`);
+    const run = RunId.make(`run ${text}`);
+    const message = { runId: run, streaming: false };
+    if (!task) call.replies.sent(question);
+    runs.push({ id: run, userMessageId: question, status: "completed" });
+    messages.push(
+      {
+        ...message,
+        id: question,
+        role: "user",
+        text: "Question",
+        ...(task
+          ? { delegatedCompletion: { parentRunId: RunId.make(`run ${task}`) } as never }
+          : { context: { version: 1, records: [], voiceCall: { workModel: null } } as never }),
+      },
+      { ...message, id: MessageId.make(`answer ${text}`), role: "assistant", text },
+    );
+    call.replies.update({ runs, messages });
+    await vi.waitFor(() => expect(phase).toHaveBeenLastCalledWith("listening"));
+  };
+  return {
+    failed,
+    textOnly,
+    phase,
+    reply,
+    replies: call.replies,
+    // Queued playback takes a few promise turns.
+    settled: async () => {
+      for (let turn = 0; turn < 50; turn++) await Promise.resolve();
+    },
+    [Symbol.dispose]: () => call.stop(),
+  };
+}
+
+it("reads a call with a voice of this device while read aloud is off", async () => {
+  using speech = silentSpeech([NETWORK_VOICE, DEVICE_VOICE]);
+  using call = await startUnconfiguredCall();
+  await call.reply("The build passed.");
+  expect(speech.spoken).toEqual([{ text: "The build passed.", voice: "device-en" }]);
+  expect(call.textOnly).not.toHaveBeenCalled();
+
+  // A voice that stops working ends the reading, not the call.
+  speech.engine.broken = true;
+  await call.reply("The second build passed.");
+  await call.reply("The third build passed.");
+  expect(call.textOnly).toHaveBeenCalledOnce();
+  expect(call.failed).not.toHaveBeenCalled();
+});
+
+it("does not hand a call to a network voice when the device's own goes away", async () => {
+  const voices = [NETWORK_VOICE, DEVICE_VOICE];
+  using speech = silentSpeech(voices);
+  using call = await startUnconfiguredCall();
+  await call.reply("The first build passed.");
+  // The voice goes while the next reply is being prepared.
+  mocks.onReplyMath = () => voices.pop();
+  await call.reply("The second build passed.");
+  expect(speech.spoken).toEqual([{ text: "The first build passed.", voice: "device-en" }]);
+  expect(call.textOnly).toHaveBeenCalledOnce();
+});
+
+it("does not repeat a task result that failed to be read", async () => {
+  using speech = silentSpeech([DEVICE_VOICE]);
+  using call = await startUnconfiguredCall();
+  await call.reply("Task started.");
+  speech.engine.broken = true;
+  await call.reply("The task finished.", "Task started.");
+  call.phase.mockClear();
+  // The next question, before its answer.
+  call.replies.interrupt();
+  call.replies.resume();
+  await call.settled();
+  expect(call.phase).not.toHaveBeenCalled();
+});
+
+it("keeps a call going as text when only a network voice exists", async () => {
+  using speech = silentSpeech([NETWORK_VOICE]);
+  using call = await startUnconfiguredCall();
+  await call.reply("The build passed.");
+  expect(speech.spoken).toEqual([]);
+  expect(call.textOnly).toHaveBeenCalledOnce();
+  expect(call.failed).not.toHaveBeenCalled();
+});
+
+it("calls with this computer's background service when the app runs no server itself", async () => {
+  setup();
+  mocks.local = true;
+  mocks.appleSpeech = true;
+  mocks.serviceEnvironmentId = "env-a";
+  function Labels() {
+    const call = useVoiceTranscriptionDestination("call");
+    const dictation = useVoiceTranscriptionDestination();
+    return <output>{`${call.label} ${dictation.localDefaultEnvironmentId ?? "unset"}`}</output>;
+  }
+  await using _screen = await render(<Labels />);
+  await expect.element(page.getByText("env-a unset")).toBeVisible();
+});
+
+it("calls with Apple Speech when no environment on this Mac transcribes", async () => {
+  setup();
+  mocks.appleSpeech = true;
+  let destination: ReturnType<typeof useVoiceTranscriptionDestination>;
+  function CallDestination() {
+    const current = useVoiceTranscriptionDestination("call");
+    useLayoutEffect(() => {
+      destination = current;
+    });
+    return <output>{current.label ?? "None"}</output>;
+  }
+  await using _screen = await render(<CallDestination />);
+  await expect.element(page.getByText("Apple Speech")).toBeVisible();
+  expect(destination!).toMatchObject({ onDevice: true, grantId: null, prepared: null });
+  await act(() => grantFirstLocalCall(null));
+  expect(destination!.grantId).not.toBeNull();
+  await act(() => setDestination(null));
+  await expect.element(page.getByText("None")).toBeVisible();
+  expect(destination!).toMatchObject({ off: true });
 });
 
 it.each([["nothing is configured", {}]])(

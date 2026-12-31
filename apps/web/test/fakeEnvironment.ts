@@ -634,6 +634,7 @@ export function installFakeEnvironment(
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
     readonly scratchWorkspaceRoot?: string;
+    readonly capabilities?: Partial<ServerConfig["environment"]["capabilities"]>;
     /** Groups the project with its copy on another machine. */
     readonly repositoryIdentity?: OrchestrationProjectShell["repositoryIdentity"];
   },
@@ -648,6 +649,16 @@ export function installFakeEnvironment(
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
+  if (options?.capabilities) {
+    const { environment } = baseServerConfig;
+    baseServerConfig = {
+      ...baseServerConfig,
+      environment: {
+        ...environment,
+        capabilities: { ...environment.capabilities, ...options.capabilities },
+      },
+    };
+  }
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [

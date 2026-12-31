@@ -34,6 +34,31 @@ async function loadSystemVoices() {
   });
 }
 
+/**
+ * A voice for a call while read aloud is off, or undefined when this device has none of its own.
+ * Nobody chose a service then, so voices that send the text to one don't count.
+ */
+export async function deviceCallVoice() {
+  if (!("speechSynthesis" in window)) return undefined;
+  await loadSystemVoices();
+  const voices = speechSynthesis.getVoices().filter((voice) => voice.localService);
+  // Calls are in English. macOS lists its novelty voices beside the ordinary ones.
+  const english = voices.filter((voice) => /^en\b|^en_/iu.test(voice.lang));
+  const best = (from: SpeechSynthesisVoice[]) =>
+    from.find((voice) => voice.default) ??
+    from.find((voice) => /^(?:Samantha|Daniel)\b/u.test(voice.name)) ??
+    from[0];
+  return (best(english) ?? best(voices))?.voiceURI;
+}
+
+const deviceOnly = new Set<string>();
+
+/** Fails this call's replies when its voice is gone, where the browser would use its default one. */
+export function keepCallOnDevice(id: string, signal: AbortSignal) {
+  deviceOnly.add(id);
+  signal.addEventListener("abort", () => deviceOnly.delete(id), { once: true });
+}
+
 // Chromium's Linux speech engine stays silent after a cancel while paused, fails when a piece ends
 // while paused, and skips the rest of the piece on resume. There a pause cancels the speech instead,
 // and playing speaks again from the current position.
@@ -45,12 +70,15 @@ async function systemPlayback(
   speed: number,
   language: string,
   signal: AbortSignal,
+  onDevice: boolean,
 ): Promise<SpeechPlayback> {
   if (!("speechSynthesis" in window))
     throw new Error("System voices are not available in this browser.");
   if (voice) await loadSystemVoices();
   signal.throwIfAborted();
   const systemVoice = speechSynthesis.getVoices().find((entry) => entry.voiceURI === voice) ?? null;
+  if (onDevice && !systemVoice?.localService)
+    throw new Error("The system voice could not read this response.");
   // Chrome drops the events of an utterance nothing refers to.
   const utterances: SpeechSynthesisUtterance[] = [];
   const ready = Promise.withResolvers<void>();
@@ -174,7 +202,14 @@ export function primeAudio() {
 export const readAloudController = createReadAloudController(
   async (text, settings, signal, from, id) => {
     if (settings.provider === "system")
-      return systemPlayback(text, settings.voice, settings.speed, settings.language, signal);
+      return systemPlayback(
+        text,
+        settings.voice,
+        settings.speed,
+        settings.language,
+        signal,
+        id !== undefined && deviceOnly.has(id),
+      );
     const call = id && !from ? calls.get(id) : undefined;
     if (call && text.trim() === CALL_WAIT_MESSAGE) {
       // Local synthesis is single-threaded. The wait line must never queue ahead of the answer.

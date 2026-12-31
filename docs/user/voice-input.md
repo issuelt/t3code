@@ -6,11 +6,12 @@ Dictate into the composer, citation comments, diff/file annotations, PR comments
 
 On web or desktop, a call sends your words as messages automatically. Other people near the microphone can send messages too. Use headphones if the microphone picks up replies.
 
-1. In **Settings → Voice**, choose **Transcribe with** and set up **Read aloud**. For local English calls, download Parakeet Unified English and Kokoro.
-2. Open a new chat in a project or use an existing chat. Select the model you want to do the work. In a new chat, leave the composer empty.
-3. Click **Voice call** beside the microphone. To use a faster model for conversation, choose one from the same provider.
-4. Click **Start call**. If a local model is missing, download it from the call menu and click **Start call** again.
-5. Speak English and pause for half a second to send. A minute of continuous speech also starts a new message.
+You don't need to set anything up first. Until you choose **Transcribe with**, a call transcribes on this computer and keeps that choice. While **Speech provider** is **Off**, it reads replies with a system voice that runs on your device and leaves the setting alone. If the device has no such voice, replies appear only as text. For better local English calls, download Parakeet Unified English and Kokoro in **Settings → Voice**.
+
+1. Open a new chat in a project or use an existing chat. Select the model you want to do the work. In a new chat, leave the composer empty.
+2. Click **Voice call** beside the microphone. To use a faster model for conversation, choose one from the same provider.
+3. Click **Start call**. If a local model is missing, download it from the call menu and click **Start call** again.
+4. Speak English and pause for half a second to send. A minute of continuous speech also starts a new message.
 
 Starting a call in a new project chat creates a thread even if you hang up without speaking. If the chat needs a new worktree or a workspace choice, your first message starts the thread instead. The call prepares local speech models while you speak. You may hear a short wait message before the first answer.
 
