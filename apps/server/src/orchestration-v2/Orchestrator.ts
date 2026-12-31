@@ -22074,6 +22074,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const deliverParkedSteers = Effect.fn("Orchestrator.deliverParkedSteers")(function* (
     threadId: ThreadId,
     attemptId: OrchestrationV2ProviderTurn["runAttemptId"],
+    /** Sets this try apart from one that a new compaction already turned away. */
+    afterCompaction = "",
   ) {
     // A thread with no projection, like a nested subagent's, has no queued messages.
     const { runs } = yield* projectionStore
@@ -22101,7 +22103,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const queued of steers) {
       yield* dispatchWithReceiptEffect({
         type: "queued-message.promote-to-steer",
-        commandId: CommandId.make(`command:deferred-steer:${queued.id}:${run.id}:${attemptId}`),
+        commandId: CommandId.make(
+          `command:deferred-steer:${queued.id}:${run.id}:${attemptId}${afterCompaction}`,
+        ),
         threadId,
         queuedRunId: queued.id,
         targetRunId: run.id,
@@ -22117,7 +22121,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
-  const deliverToRunningTurn = (threadId: ThreadId): Effect.Effect<void> =>
+  const deliverToRunningTurn = (
+    threadId: ThreadId,
+    afterCompaction?: string,
+  ): Effect.Effect<void> =>
     projectionStore
       .getThreadRecords(threadId, ["runs", "providerTurns"], {
         runStatuses: ["running"],
@@ -22130,7 +22137,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
           return turn === undefined
             ? Effect.void
-            : deliverParkedSteers(threadId, turn.runAttemptId);
+            : deliverParkedSteers(threadId, turn.runAttemptId, afterCompaction);
         }),
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to deliver deferred steering", { threadId, cause }),
@@ -22778,10 +22785,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           event.payload.status !== "pending" &&
           event.payload.status !== "running",
       ),
-      Stream.runForEach(({ event: { threadId } }) =>
+      Stream.runForEach(({ sequence, event: { threadId } }) =>
         threadReactions.run(
           threadId,
-          threadDispatch.withLock(threadId, deliverToRunningTurn(threadId)),
+          threadDispatch.withLock(threadId, deliverToRunningTurn(threadId, `:${sequence}`)),
         ),
       ),
       withoutParentSpan,

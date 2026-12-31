@@ -17,6 +17,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { isSentWhileWaiting } from "@t3tools/shared/orchestrationV2Timeline";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -46,7 +47,7 @@ const runSelection = {
 const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function* (
   name: string,
   canRestart = false,
-  canSteer: boolean | "interruptsTools" = true,
+  canSteer: boolean | "interruptsTools" | "notWhileCompacting" = true,
   interruptTurn: Effect.Effect<void> = Effect.void,
   steeringAcceptsAttachments = true,
   nativeGoals?: boolean,
@@ -70,6 +71,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
       ...CodexProviderCapabilities.turns,
       supportsActiveSteering: canSteer !== false,
       ...(canSteer === "interruptsTools" ? { activeSteeringInterruptsTools: true } : {}),
+      ...(canSteer === "notWhileCompacting" ? { activeSteeringDuringCompaction: false } : {}),
       supportsSteeringByInterruptRestart: canRestart,
       activeSteeringAcceptsAttachments: steeringAcceptsAttachments,
       ...(nativeGoals === undefined ? {} : { supportsNativeGoals: nativeGoals }),
@@ -867,6 +869,105 @@ it.effect.each(
         started,
         state === "working" || state === "preparing" || state === "starting" ? 1 : 2,
       );
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.scoped),
+);
+
+it.effect("delivers a waiting send when another compaction starts while it is handed in", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:compacts-again");
+    const compactsAgain = yield* Deferred.make<void>();
+    let duringHandIn: Effect.Effect<void> = Effect.void;
+    const { events, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "compacts-again",
+      false,
+      "notWhileCompacting",
+      Effect.void,
+      true,
+      undefined,
+      undefined,
+      threadId,
+      [],
+      ({ text }) => (text === "one" ? duringHandIn : Effect.void).pipe(Effect.as(false)),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      yield* startFirstTurn;
+      const { runs, providerTurns } = yield* orchestrator.getThreadProjection(threadId);
+      const compaction = (id: string, status: "running" | "completed") =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const itemId = TurnItemId.make(id);
+          const seen = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "turn-item.updated" &&
+                event.payload.id === itemId &&
+                event.payload.status === status,
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* Queue.offer(events, {
+            type: "turn_item.updated",
+            driver,
+            turnItem: {
+              type: "compaction",
+              driver,
+              id: itemId,
+              status,
+              threadId,
+              runId: runs[0]!.id,
+              nodeId: runs[0]!.rootNodeId,
+              providerThreadId: providerTurns[0]!.providerThreadId,
+              providerTurnId: providerTurns[0]!.id,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: id === "first" ? 100 : 101,
+              title: null,
+              startedAt: now,
+              completedAt: status === "completed" ? now : null,
+              updatedAt: now,
+            },
+          });
+          yield* Fiber.join(seen);
+        }).pipe(Effect.scoped);
+      const send = (text: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(text),
+          threadId,
+          messageId: MessageId.make(`message:${text}`),
+          text,
+          attachments: [],
+          deliveryIntent: "steer",
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+      yield* compaction("first", "running");
+      yield* send("one");
+      duringHandIn = Effect.suspend(() => {
+        duringHandIn = Effect.void;
+        return compaction("second", "running").pipe(
+          Effect.andThen(Deferred.succeed(compactsAgain, undefined)),
+          Effect.asVoid,
+          Effect.orDie,
+        );
+      });
+      yield* compaction("first", "completed");
+      yield* Deferred.await(compactsAgain);
+      yield* executor.withLock(threadId, Effect.void);
+      assert.deepEqual(steered, []);
+
+      yield* compaction("second", "completed");
+      yield* send("two");
+      yield* worker.drain();
+      assert.deepEqual(steered, ["one", "two"]);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped),
 );
