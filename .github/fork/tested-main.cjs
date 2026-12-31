@@ -121,7 +121,7 @@ async function pullEvidence({ github, context, sha }) {
   assert.equal(
     merge.parents.length,
     2,
-    "Main's tip has one parent. Release from a pull request labelled full-tests and merged with a merge commit, not a squash",
+    "Expected a two-parent merge commit from a pull request labelled full-tests or on a sync/ branch. Avoid squash merges.",
   );
   const [base, head] = merge.parents.map((parent) => parent.sha);
   const tree = merge.commit.tree.sha;
