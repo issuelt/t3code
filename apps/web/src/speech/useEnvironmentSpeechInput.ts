@@ -42,7 +42,7 @@ import {
   useClientSettingsHydrated,
 } from "../hooks/useSettings";
 import { useIsClientHostEnvironment } from "../state/clientHostEnvironment";
-import { usePrimaryEnvironmentId } from "../state/environments";
+import { useLocalEnvironmentId, usePrimaryEnvironmentId } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
 import { useEnvironmentScope, usePreparedConnection } from "../state/session";
 import { useAppleSpeechLocales } from "./appleSpeech";
@@ -169,17 +169,20 @@ export function useVoiceTranscriptionDestination(mode: "call" | "dictation" = "d
   const appleSpeechAvailable = useAppleSpeechLocales().length > 0;
   const chosenDevice = hydrated && grant?.destination.kind === "device";
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const primaryIsClientHost = useIsClientHostEnvironment(primaryEnvironmentId);
-  const primaryTranscribes = useAtomValue(
-    primaryEnvironmentId === null
+  // Without a primary, a call also finds this computer's background service.
+  const thisComputerId = useLocalEnvironmentId();
+  const localEnvironmentId = mode === "call" ? thisComputerId : primaryEnvironmentId;
+  const localIsClientHost = useIsClientHostEnvironment(localEnvironmentId);
+  const localTranscribes = useAtomValue(
+    localEnvironmentId === null
       ? NULL_PRESENTATION_ATOM
-      : environmentPresentations.presentationAtom(primaryEnvironmentId),
+      : environmentPresentations.presentationAtom(localEnvironmentId),
     (presentation) =>
       presentation?.serverConfig?.environment.capabilities.voiceTranscription === true,
   );
   const localDefaultEnvironmentId =
-    hydrated && choice === null && primaryIsClientHost && primaryTranscribes
-      ? primaryEnvironmentId
+    hydrated && choice === null && localIsClientHost && localTranscribes
+      ? localEnvironmentId
       : null;
   const device =
     chosenDevice ||

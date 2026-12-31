@@ -51,6 +51,10 @@ export async function deviceCallVoice() {
   return (best(english) ?? best(voices))?.voiceURI;
 }
 
+/** Without its voice an utterance uses the browser's default, which can be a network voice. */
+export const hasDeviceVoice = (id: string) =>
+  speechSynthesis.getVoices().some((voice) => voice.voiceURI === id && voice.localService);
+
 // Chromium's Linux speech engine stays silent after a cancel while paused, fails when a piece ends
 // while paused, and skips the rest of the piece on resume. There a pause cancels the speech instead,
 // and playing speaks again from the current position.

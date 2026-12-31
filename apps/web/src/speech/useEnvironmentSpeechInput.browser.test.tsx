@@ -51,6 +51,7 @@ const mocks = vi.hoisted(() => ({
   canDictate: new Set<string>(),
   prepared: new Map<string, unknown>(),
   primaryEnvironmentId: "primary-env",
+  serviceEnvironmentId: null as string | null,
   local: false,
   statusRequests: [] as string[],
   statusUnavailable: false,
@@ -96,10 +97,12 @@ vi.mock("../state/session", () => ({
 }));
 vi.mock("../state/clientHostEnvironment", () => ({
   useIsClientHostEnvironment: (id: string | null) =>
-    mocks.local && id === mocks.primaryEnvironmentId,
+    mocks.local && id === (mocks.serviceEnvironmentId ?? mocks.primaryEnvironmentId),
 }));
 vi.mock("../state/environments", () => ({
-  usePrimaryEnvironmentId: () => mocks.primaryEnvironmentId,
+  useLocalEnvironmentId: () => mocks.serviceEnvironmentId ?? mocks.primaryEnvironmentId,
+  usePrimaryEnvironmentId: () =>
+    mocks.serviceEnvironmentId === null ? mocks.primaryEnvironmentId : null,
 }));
 vi.mock("../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -272,6 +275,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   if (!options.destination) localStorage.removeItem("t3code:voice-audio-grant:v1");
   chooseTranscriptCleanup(false);
   mocks.primaryEnvironmentId = "primary-env";
+  mocks.serviceEnvironmentId = null;
   mocks.local = false;
   mocks.connected = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
   mocks.voiceCapable = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
@@ -406,7 +410,7 @@ it("offers only the local host for a first call and respects a later opt-out", a
 });
 
 /** The browser's speech engine with these voices. It records what it is given and plays nothing. */
-function silentSpeech(voices: ReadonlyArray<Partial<SpeechSynthesisVoice>>) {
+function silentSpeech(voices: Array<Partial<SpeechSynthesisVoice>>) {
   const spoken: Array<{ readonly text: string; readonly voice: string | undefined }> = [];
   class Utterance {
     voice: SpeechSynthesisVoice | null = null;
@@ -474,28 +478,44 @@ async function startUnconfiguredCall() {
   );
   call.start();
   await vi.waitFor(() => expect(phase).toHaveBeenLastCalledWith("listening"));
-  const reply = async (text: string) => {
+  type Projection = Parameters<typeof call.replies.update>[0];
+  const runs: Projection["runs"][number][] = [];
+  const messages: Projection["messages"][number][] = [];
+  /** `task` names the reply whose background task this one is the result of. */
+  const reply = async (text: string, task?: string) => {
     phase.mockClear();
     const question = MessageId.make(`question ${text}`);
     const run = RunId.make(`run ${text}`);
     const message = { runId: run, streaming: false };
-    call.replies.sent(question);
-    call.replies.update({
-      runs: [{ id: run, userMessageId: question, status: "completed" }],
-      messages: [
-        {
-          ...message,
-          id: question,
-          role: "user",
-          text: "Question",
-          context: { version: 1, records: [], voiceCall: { workModel: null } } as never,
-        },
-        { ...message, id: MessageId.make(`answer ${text}`), role: "assistant", text },
-      ],
-    });
+    if (!task) call.replies.sent(question);
+    runs.push({ id: run, userMessageId: question, status: "completed" });
+    messages.push(
+      {
+        ...message,
+        id: question,
+        role: "user",
+        text: "Question",
+        ...(task
+          ? { delegatedCompletion: { parentRunId: RunId.make(`run ${task}`) } as never }
+          : { context: { version: 1, records: [], voiceCall: { workModel: null } } as never }),
+      },
+      { ...message, id: MessageId.make(`answer ${text}`), role: "assistant", text },
+    );
+    call.replies.update({ runs, messages });
     await vi.waitFor(() => expect(phase).toHaveBeenLastCalledWith("listening"));
   };
-  return { failed, textOnly, reply, [Symbol.dispose]: () => call.stop() };
+  return {
+    failed,
+    textOnly,
+    phase,
+    reply,
+    replies: call.replies,
+    // Queued playback takes a few promise turns.
+    settled: async () => {
+      for (let turn = 0; turn < 50; turn++) await Promise.resolve();
+    },
+    [Symbol.dispose]: () => call.stop(),
+  };
 }
 
 it("reads a call with a voice of this device while read aloud is off", async () => {
@@ -513,6 +533,30 @@ it("reads a call with a voice of this device while read aloud is off", async () 
   expect(call.failed).not.toHaveBeenCalled();
 });
 
+it("does not hand a call to a network voice when the device's own goes away", async () => {
+  const voices = [NETWORK_VOICE, DEVICE_VOICE];
+  using speech = silentSpeech(voices);
+  using call = await startUnconfiguredCall();
+  voices.pop();
+  await call.reply("The build passed.");
+  expect(speech.spoken).toEqual([]);
+  expect(call.textOnly).toHaveBeenCalledOnce();
+});
+
+it("does not repeat a task result that failed to be read", async () => {
+  using speech = silentSpeech([DEVICE_VOICE]);
+  using call = await startUnconfiguredCall();
+  await call.reply("Task started.");
+  speech.engine.broken = true;
+  await call.reply("The task finished.", "Task started.");
+  call.phase.mockClear();
+  // The next question, before its answer.
+  call.replies.interrupt();
+  call.replies.resume();
+  await call.settled();
+  expect(call.phase).not.toHaveBeenCalled();
+});
+
 it("keeps a call going as text when only a network voice exists", async () => {
   using speech = silentSpeech([NETWORK_VOICE]);
   using call = await startUnconfiguredCall();
@@ -520,6 +564,20 @@ it("keeps a call going as text when only a network voice exists", async () => {
   expect(speech.spoken).toEqual([]);
   expect(call.textOnly).toHaveBeenCalledOnce();
   expect(call.failed).not.toHaveBeenCalled();
+});
+
+it("calls with this computer's background service when the app runs no server itself", async () => {
+  setup();
+  mocks.local = true;
+  mocks.appleSpeech = true;
+  mocks.serviceEnvironmentId = "env-a";
+  function Labels() {
+    const call = useVoiceTranscriptionDestination("call");
+    const dictation = useVoiceTranscriptionDestination();
+    return <output>{`${call.label} ${dictation.localDefaultEnvironmentId ?? "unset"}`}</output>;
+  }
+  await using _screen = await render(<Labels />);
+  await expect.element(page.getByText("env-a unset")).toBeVisible();
 });
 
 it("calls with Apple Speech when no environment on this Mac transcribes", async () => {
