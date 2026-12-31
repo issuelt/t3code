@@ -1,12 +1,23 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isSentWhileWaiting } from "@t3tools/shared/orchestrationV2Timeline";
 
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 const altModel = { instanceId: ProviderInstanceId.make("codex_alt"), model: "gpt-5.5" };
 const claudeModel = { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" };
+
+/** The queued messages that clients list with a card. */
+const queueCards = ({
+  runs,
+  messages,
+}: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">): ReadonlyArray<string> =>
+  runs
+    .filter((run) => run.status === "queued" && !isSentWhileWaiting(run))
+    .flatMap((run) => messages.find((message) => message.id === run.userMessageId)?.text ?? []);
 
 describe("Spec: Queue and Holds", () => {
   it.effect.each(["provider_error", "usage_limit"] as const)(
@@ -229,6 +240,71 @@ describe("Spec: Queue and Holds", () => {
       );
     },
   );
+
+  it.effect("gives a waiting command its own turn, and later sends join after it in order", () => {
+    const t = Thread.ref("unqueued-command");
+    const cards = (expected: ReadonlyArray<string>) =>
+      Story.projection(t, (p) => {
+        assert.deepEqual(queueCards(p), expected);
+      });
+    return Story.make({ name: "queue-unqueued-command" })(
+      Story.runningTurn(t, "start"),
+      Story.when(Thread.queue(t, "chosen")),
+      Story.when(Thread.send(t, "/review", { deliveryIntent: "steer" })),
+      cards(["chosen"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "chosen"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "/review"),
+      cards([]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed", "completed", "completed"]),
+    );
+  });
+
+  it.effect.each(["stop", "usage limit"] as const)(
+    "a message held by a %s gets its card back",
+    (reason) => {
+      const t = Thread.ref(`unqueued-held-${reason.replace(" ", "-")}`);
+      const view = (expected: ReadonlyArray<string>) =>
+        Story.projection(t, (p) => {
+          assert.deepEqual(queueCards(p), expected);
+        });
+      return Story.make({ name: `queue-unqueued-held-${reason.replace(" ", "-")}` })(
+        Story.runningTurn(t, "start"),
+        Story.when(Thread.send(t, "/review", { deliveryIntent: "steer" })),
+        view([]),
+        ...(reason === "stop"
+          ? [Story.when(Thread.stop(t, Thread.ref("caller"))), Story.turnInterrupts(t)]
+          : [Story.emit(Provider.turnFailed(t, usageLimitReached))]),
+        view(["/review"]),
+        ...(reason === "stop"
+          ? [
+              Story.when(Thread.resumeQueue(t)),
+              Story.turnStarts(t, "/review"),
+              Story.emit(Provider.turnCompleted(t)),
+            ]
+          : []),
+      );
+    },
+  );
+
+  it.effect("a steer left unread by a usage limit waits with a card", () => {
+    const t = Thread.ref("unread-usage-limit");
+    return Story.make({
+      name: "queue-unread-usage-limit",
+      providers: { codex: { driver: "codex", reportsSteerAcceptance: true } },
+    })(
+      Story.runningTurn(t, "start"),
+      Story.when(Thread.send(t, "mine", { deliveryIntent: "steer" })),
+      Story.call(Provider.steerTurn, { threadId: t, text: "mine" }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.turnFailed(t, usageLimitReached)),
+      Story.projection(t, (p) => {
+        assert.deepEqual(queueCards(p), ["mine"]);
+      }),
+    );
+  });
 
   it.effect("drains a prompt sent after Send now while a usage-limited turn rewinds", () => {
     const story = Story.make({

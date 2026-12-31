@@ -333,6 +333,7 @@ describe("V2 environment commands", () => {
         ["auto", "start_immediately"],
         ["steer", "start_immediately"],
         ["restart", "start_immediately"],
+        ["whenReady", "queue_after_active"],
       ] as const) {
         yield* startThreadTurn({
           commandId: CommandId.make(`command-${mode}`),
@@ -353,8 +354,12 @@ describe("V2 environment commands", () => {
           type: "message.dispatch",
           titleSeed: mode,
           dispatchMode: { type: expectedType },
-          ...(mode === "queue" || mode === "start" ? {} : { deliveryIntent: mode }),
+          ...(mode === "queue" || mode === "start" || mode === "whenReady"
+            ? {}
+            : { deliveryIntent: mode }),
         });
+        // The server can tell a wait the person did not ask for from a chosen queue.
+        expect("deliverWhenReady" in commands.at(-1)!).toBe(mode === "whenReady");
       }
       expect(projectionRequests).toEqual([]);
     }).pipe(Effect.provide(layerTestRandom)),

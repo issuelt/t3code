@@ -38,6 +38,7 @@ import {
 import { deriveThreadStructureRuntime } from "./threadExecution.ts";
 import { mergeOlderHistoryIntoProjection } from "./threadHistoryMerge.ts";
 import { EMPTY_ENVIRONMENT_THREAD_STATE, ThreadSyncError } from "./threadState.ts";
+import { buildThreadFeed } from "../work-log/threadFeed.ts";
 
 const later = DateTime.makeUnsafe("2026-06-20T00:00:01.000Z");
 
@@ -762,6 +763,83 @@ describe("derived thread state through a streamed message", () => {
 
     thread.apply(messageUpdated({ ...queuedMessage, text: "Then run lint", updatedAt: later }));
     expect(thread.queue()?.queuedRuns.map((queued) => queued.text)).toEqual(["Then run lint"]);
+  });
+
+  it.each([
+    ["sent while the last turn finishes", { deliverWhenReady: true }, "sent"],
+    ["parked for a turn on its way up", { steerWhenReadyRunId: runId }, "sent"],
+    ["queued on purpose", {}, "card"],
+    ["held by Stop or a usage limit", { deliverWhenReady: true, queueHeld: true }, "card"],
+    ["held after a Send now", { steerWhenReadyRunId: runId, queueHeld: true }, "card"],
+  ] as const)("shows a message %s as %s", (_, fields, shown) => {
+    const message: OrchestrationV2ConversationMessage = {
+      ...queuedMessage,
+      attachments: [
+        { type: "image", id: "shot", name: "shot.png", mimeType: "image/png", sizeBytes: 1 },
+      ],
+      context: { version: 1, records: [] },
+    };
+    const run = { ...queuedRun, ...fields };
+    // A steer the last turn never read keeps its item while its run is queued again.
+    const { role: _role, streaming: _streaming, createdAt: _createdAt, ...sent } = message;
+    const unread: OrchestrationV2TurnItem = {
+      ...sent,
+      ...assistant,
+      id: TurnItemId.make("item-unread"),
+      runId: run.id,
+      type: "user_message",
+      messageId: message.id,
+      text: message.text,
+      inputIntent: "queued_turn",
+      status: "pending",
+      attachments: message.attachments,
+    } as OrchestrationV2TurnItem;
+    for (const turnItems of [[assistant], [assistant, unread]]) {
+      const projection = {
+        ...withItem(assistant),
+        turnItems,
+        runs: [run],
+        messages: [streamed, message],
+      };
+      const stateAtom = Atom.make(
+        AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(projection) }),
+      );
+      const details = createEnvironmentThreadDetailAtoms(() => stateAtom);
+      const registry = AtomRegistry.make();
+      using _registry = { [Symbol.dispose]: () => registry.dispose() };
+      for (const atom of [
+        details.timelineVisibleTurnItemsAtom(ref),
+        details.quietVisibleTurnItemsAtom(ref),
+      ]) {
+        registry.mount(atom);
+        const rows = registry.get(atom).filter(({ item }) => item.type === "user_message");
+        expect(rows.map(({ item }) => item)).toMatchObject(
+          shown === "sent"
+            ? [
+                {
+                  messageId: message.id,
+                  text: message.text,
+                  attachments: message.attachments,
+                  context: message.context,
+                },
+              ]
+            : [],
+        );
+      }
+      // The feed both mobile clients draw.
+      const feed = buildThreadFeed(
+        registry.get(details.timelineVisibleTurnItemsAtom(ref)) as never,
+        { attempts: [], nodes: [] },
+      );
+      expect(
+        feed.filter((entry) => entry.type === "message" && entry.message.role === "user"),
+      ).toHaveLength(shown === "sent" ? 1 : 0);
+      registry.mount(details.queueWorkflowAtom(ref));
+      registry.mount(details.queuedCountAtom(ref));
+      const cards = shown === "sent" ? 0 : 1;
+      expect(registry.get(details.queueWorkflowAtom(ref))?.queuedRuns).toHaveLength(cards);
+      expect(registry.get(details.queuedCountAtom(ref))).toBe(cards);
+    }
   });
 
   it("keeps checkpoint summaries through streamed text and follows new assistant messages and checkpoints", () => {
