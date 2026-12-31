@@ -956,11 +956,13 @@ export function useThreadComposerState(input: {
     const setupRunning = [selectedThreadActivityRun?.status, selectedThreadRuntime?.status].some(
       (status) => status === "preparing" || status === "starting",
     );
-    const followUpDispatchMode = setupRunning
-      ? "queue"
-      : followUpAction === "auto"
-        ? null
-        : followUpAction;
+    // Setup has no provider session to say that it steers, so the message waits for the turn.
+    const followUpDispatchMode =
+      setupRunning && followUpAction !== "queue"
+        ? "whenReady"
+        : followUpAction === "auto"
+          ? null
+          : followUpAction;
 
     // A redirect belongs to the approval it answers; the armed session waits for the next message.
     const freshContext = beforeDispatch === undefined && isFreshSessionPending(threadKey);
@@ -989,7 +991,7 @@ export function useThreadComposerState(input: {
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
       ...(compactBeforeSend
-        ? { compactBeforeSend, dispatchMode: "queue" as const }
+        ? { compactBeforeSend, dispatchMode: "whenReady" as const }
         : followUpDispatchMode === null
           ? {}
           : { dispatchMode: followUpDispatchMode }),

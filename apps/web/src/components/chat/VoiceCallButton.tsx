@@ -178,7 +178,7 @@ function CallControls(
             context: { version: 1, records: [], voiceCall: { workModel } },
           },
           // Separate roots let playback discard a slow answer even before its first token.
-          dispatchMode: "queue",
+          dispatchMode: "whenReady",
           resendAfterSocketLoss: false,
         },
       });

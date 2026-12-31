@@ -15,6 +15,7 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
 import { hasClaudeSkillMention } from "../provider/Drivers/ClaudeSkillDispatch.ts";
+import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -42,11 +43,69 @@ const promptPartText = (
     : text;
 };
 
-const canJoinPrompt = (message: OrchestrationV2ConversationMessage) =>
+type JoiningMessage = Pick<
+  OrchestrationV2ConversationMessage,
+  "text" | "attachments" | "context" | "notification" | "askingProviderThreadId" | "idleCompaction"
+> & { readonly delegatedCompletion?: unknown } & Pick<
+    OrchestrationV2Run,
+    "freshContext" | "outputSchema"
+  >;
+
+const canJoinPrompt = (
+  message: Pick<JoiningMessage, "text" | "attachments" | "notification" | "delegatedCompletion">,
+) =>
   message.delegatedCompletion === undefined &&
   message.notification === undefined &&
   !isSlashCommand(message) &&
   !isProviderCommand(message);
+
+/** Whether a waiting message may join another message's turn; the rest wait for one of their own. */
+export const canJoinTurn = (
+  message: JoiningMessage,
+  /** The turn's provider. */
+  driver: ProviderAdapterSessionRuntime["driver"],
+): boolean =>
+  canJoinPrompt(message) &&
+  message.askingProviderThreadId === undefined &&
+  message.idleCompaction === undefined &&
+  // A call plays each answer by itself.
+  message.context?.voiceCall === undefined &&
+  message.freshContext !== true &&
+  message.outputSchema === undefined &&
+  // Claude expands one skill per message, so a steer naming one keeps its own turn.
+  !(driver === "claudeAgent" && hasClaudeSkillMention(message.text));
+
+/**
+ * The queued messages `targetRunId`'s turn may take, in order. A held one waits for the person.
+ * What was sent after a waiting /clear belongs to the new conversation.
+ */
+export const steersWaitingFor = (
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  targetRunId: OrchestrationV2Run["id"],
+): ReadonlyArray<OrchestrationV2Run> => {
+  const steers: Array<OrchestrationV2Run> = [];
+  for (const run of runs
+    .filter((run) => run.status === "queued" && run.queueHeld !== true)
+    .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal))) {
+    if (run.steerWhenReadyRunId === targetRunId) steers.push(run);
+    else if (run.deliverWhenReady === true && run.freshContext === true) break;
+  }
+  return steers;
+};
+
+/** Whether the turn `message` starts may take other messages at all. */
+export const startsJoinableTurn = (
+  run: Pick<OrchestrationV2Run, "freshContext">,
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    "text" | "attachments" | "context" | "scheduledTaskId"
+  >,
+): boolean =>
+  !isNativeMaintenanceCommand(message) &&
+  // A call plays each answer by itself.
+  message.context?.voiceCall === undefined &&
+  // A scheduled fresh run is a side conversation.
+  !(run.freshContext === true && message.scheduledTaskId !== undefined);
 
 /** Adds the queued steers waiting for `run` to its first prompt, in order, while they fit. */
 export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaitingSteers")(
@@ -68,9 +127,7 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
     const { thread, runs } = yield* store.getThreadRecords(run.threadId, ["runs"], {
       runStatuses: ["queued"],
     });
-    const waiting = runs
-      .filter((queued) => queued.steerWhenReadyRunId === run.id)
-      .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal));
+    const waiting = steersWaitingFor(runs, run.id);
     if (waiting.length === 0) return { steers, promptText, attachments };
     const messages = yield* store.getMessagesById(
       run.threadId,
@@ -81,15 +138,11 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
       const message = messages.get(queued.userMessageId);
       if (
         message === undefined ||
-        !canJoinPrompt(message) ||
-        queued.freshContext === true ||
-        queued.outputSchema !== undefined ||
+        !canJoinTurn({ ...queued, ...message }, session.driver) ||
         !modelSelectionsEqual(
           (message.followsThreadSelection === true ? thread : queued).modelSelection,
           run.modelSelection,
-        ) ||
-        // Claude expands one skill per message, so a steer naming one keeps its own turn.
-        (session.driver === "claudeAgent" && hasClaudeSkillMention(message.text))
+        )
       )
         break;
       const text = promptPartText(

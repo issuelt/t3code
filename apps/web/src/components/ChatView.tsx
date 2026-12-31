@@ -181,6 +181,7 @@ import { projectScriptCwd, resolveProjectScripts } from "@t3tools/shared/project
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isSentWhileWaiting } from "@t3tools/shared/orchestrationV2Timeline";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
@@ -3998,7 +3999,10 @@ export default function ChatView(props: ChatViewProps) {
         !serverProjection?.messages.some((committed) => committed.id === message.id),
     );
   const threadOwesWorkStable = useStableCallback(
-    () => hasQueuedTurns || backgroundWorkHoldsCompletion(pendingBackgroundTasks),
+    () =>
+      hasQueuedTurns ||
+      serverProjection?.runs.some(isSentWhileWaiting) === true ||
+      backgroundWorkHoldsCompletion(pendingBackgroundTasks),
   );
   const scrollToEndSummary =
     [

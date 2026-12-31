@@ -1583,8 +1583,9 @@ export function planComposerTurn(input: {
     !COMPACT_COMMAND_PATTERN.test(input.messageText);
   const dispatchMode =
     input.freshContext && (input.dispatchMode === "steer" || input.dispatchMode === "restart")
-      ? "queue"
+      ? "whenReady"
       : input.dispatchMode;
+  const waitingMode = dispatchMode === "queue" ? ("queue" as const) : ("whenReady" as const);
   return {
     // In worktree mode, require an explicit base branch so we don't silently
     // fall back to local execution when branch selection is missing.
@@ -1603,12 +1604,14 @@ export function planComposerTurn(input: {
     compactBeforeSend,
     turnDispatchMode:
       compactBeforeSend || (input.sendQueuesBehindSetup && dispatchMode !== "steer")
-        ? ("queue" as const)
+        ? waitingMode
         : dispatchMode,
     shouldQueueBehindActiveRun:
-      compactBeforeSend ||
-      input.sendQueuesBehindSetup ||
-      ((input.phase === "running" || input.phase === "connecting") && dispatchMode === "queue"),
+      dispatchMode === "queue" &&
+      (compactBeforeSend ||
+        input.sendQueuesBehindSetup ||
+        input.phase === "running" ||
+        input.phase === "connecting"),
   };
 }
 

@@ -19,8 +19,8 @@ describe("resolveComposerSendPresentation", () => {
       followUpBehavior: "steer",
     });
 
-    expect(presentation.label).toBe("Queue");
-    expect(presentation.action).toBe("queue");
+    expect(presentation.label).toBe("Send");
+    expect(presentation.action).toBeNull();
     expect(presentation.alternate).toBeNull();
     expect(presentation.offersFollowUpChoice).toBe(false);
   });

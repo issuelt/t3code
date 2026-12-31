@@ -235,7 +235,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly interactionMode: ProviderInteractionMode;
   readonly bootstrap?: StartThreadBootstrap;
   readonly sourceProposedPlan?: { readonly threadId: ThreadId; readonly planId: PlanId };
-  readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
+  readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "whenReady" | "start";
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
@@ -690,7 +690,10 @@ export interface ResolveGuestMessageInput extends ThreadCommandInput {
   readonly decision: "send" | "dismiss";
   readonly creationSource?: "web" | "mobile";
 }
-/** Send runs the guest's text as a normal turn; the server supplies the text, not the client. */
+/**
+ * Send hands the guest's text to the agent like the owner's own message. The server supplies the
+ * text, not the client.
+ */
 export const resolveGuestMessage = Effect.fn("EnvironmentCommands.resolveGuestMessage")(function* (
   input: ResolveGuestMessageInput,
 ) {
@@ -711,6 +714,8 @@ export const resolveGuestMessage = Effect.fn("EnvironmentCommands.resolveGuestMe
     guestMessageId: input.guestMessageId,
     text: "",
     attachments: [],
+    // The owner approved it by pressing Send; nobody chose the queue.
+    deliverWhenReady: true,
     dispatchMode: { type: "queue_after_active" },
     createdBy: "user",
     creationSource: input.creationSource ?? "web",
@@ -1078,7 +1083,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   }
 
   const dispatchMode =
-    requestedMode === "queue"
+    requestedMode === "queue" || requestedMode === "whenReady"
       ? ({ type: "queue_after_active" } as const)
       : ({ type: "start_immediately" } as const);
   return yield* dispatchMessage(
@@ -1101,7 +1106,11 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
       ...(input.freshContext ? { freshContext: true } : {}),
-      ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
+      ...(requestedMode === "whenReady"
+        ? { deliverWhenReady: true as const }
+        : requestedMode === "queue"
+          ? {}
+          : { deliveryIntent: requestedMode }),
       dispatchMode,
     },
     resend,
