@@ -13,7 +13,10 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2ProviderTurn } from "@t3tools/contracts/orchestrationV2";
+import {
+  type OrchestrationV2ProviderTurn,
+  withMessageSenderNote,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { isSentWhileWaiting } from "@t3tools/shared/orchestrationV2Timeline";
@@ -1106,11 +1109,10 @@ it.effect.each(["steer", "auto", "whenReady", "declined steer"] as const)(
 );
 
 it.effect.each([
-  ["hands a steer that missed its turn to the one the run already moved on to", false],
-  ["never repeats a steer the provider read before its answer failed", true],
-  // Its status says only that the provider is done with it, also when it was turned away.
+  ["hands a steer that missed its turn to the one the run already moved on to", "missed"],
+  ["never repeats a steer the provider read before its answer failed", "read"],
   ["runs an outside agent's steer next when its answer failed", "outside agent"],
-] as const)("%s", ([, read]) =>
+] as const)("%s", ([, scenario]) =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:late-steer");
     const inFlight = yield* Deferred.make<void>();
@@ -1119,7 +1121,7 @@ it.effect.each([
     const { events, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
       "late-steer",
       false,
-      read ? "confirmsReading" : true,
+      scenario === "missed" ? true : "confirmsReading",
       Effect.void,
       true,
       undefined,
@@ -1144,10 +1146,12 @@ it.effect.each([
       yield* startFirstTurn;
       const first = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!;
       const { providerTurn, send } = turnControls(orchestrator, events, threadId, first);
-      yield* send("one", "steer", read === "outside agent" ? "agent" : "user");
+      const outsideAgent = scenario === "outside agent";
+      yield* send("one", "steer", outsideAgent ? "agent" : "user");
       const steering = yield* worker.drain().pipe(Effect.forkScoped);
       yield* Deferred.await(inFlight);
-      if (read)
+      // Codex also emits completed on failure for steers without requeuedIfUnread.
+      if (scenario !== "missed")
         yield* Queue.offer(events, {
           type: "steer.updated",
           driver,
@@ -1162,11 +1166,14 @@ it.effect.each([
       yield* Fiber.join(steering);
       yield* send("two");
       yield* worker.drain();
-      assert.deepEqual(steered, read ? ["one", "two"] : ["one", "one", "two"]);
+      const one = outsideAgent
+        ? withMessageSenderNote({ createdBy: "agent", creationSource: "mcp" }, "one")
+        : "one";
+      assert.deepEqual(steered, scenario === "missed" ? [one, one, "two"] : [one, "two"]);
       const { runs } = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(
         runs.flatMap((run) => (run.status === "queued" ? [run.userMessageId] : [])),
-        read === "outside agent" ? [MessageId.make("message:one")] : [],
+        outsideAgent ? [MessageId.make("message:one")] : [],
       );
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped),
