@@ -49,7 +49,7 @@ const runSelection = {
 const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function* (
   name: string,
   canRestart = false,
-  canSteer: boolean | "interruptsTools" | "notWhileCompacting" = true,
+  canSteer: boolean | "interruptsTools" | "notWhileCompacting" | "confirmsReading" = true,
   interruptTurn: Effect.Effect<void> = Effect.void,
   steeringAcceptsAttachments = true,
   nativeGoals?: boolean,
@@ -152,6 +152,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
               updatedAt: now,
             }),
           resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+          ...(canSteer === "confirmsReading" ? { reportsSteerAcceptance: true } : {}),
           startTurn,
           compactThread: startTurn,
           steerTurn: (turn) =>
@@ -1100,7 +1101,10 @@ it.effect.each(["steer", "auto", "whenReady", "declined steer"] as const)(
     }).pipe(Effect.scoped),
 );
 
-it.effect("hands a steer that missed its turn to the one the run already moved on to", () =>
+it.effect.each([
+  ["hands a steer that missed its turn to the one the run already moved on to", false],
+  ["never repeats a steer the provider read before its answer failed", true],
+] as const)("%s", ([, read]) =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:late-steer");
     const inFlight = yield* Deferred.make<void>();
@@ -1109,7 +1113,7 @@ it.effect("hands a steer that missed its turn to the one the run already moved o
     const { events, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
       "late-steer",
       false,
-      true,
+      read ? "confirmsReading" : true,
       Effect.void,
       true,
       undefined,
@@ -1137,13 +1141,24 @@ it.effect("hands a steer that missed its turn to the one the run already moved o
       yield* send("one");
       const steering = yield* worker.drain().pipe(Effect.forkScoped);
       yield* Deferred.await(inFlight);
+      if (read)
+        yield* Queue.offer(events, {
+          type: "steer.updated",
+          driver,
+          threadId,
+          runId: (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id,
+          messageId: MessageId.make("message:one"),
+          status: "completed",
+        });
       yield* providerTurn(first.id, "completed");
       yield* providerTurn("provider-turn:next", "running");
       yield* Deferred.succeed(turnEnded, undefined);
       yield* Fiber.join(steering);
       yield* send("two");
       yield* worker.drain();
-      assert.deepEqual(steered, ["one", "one", "two"]);
+      assert.deepEqual(steered, read ? ["one", "two"] : ["one", "one", "two"]);
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      assert.isFalse(runs.some((run) => run.status === "queued"));
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped),
 );
