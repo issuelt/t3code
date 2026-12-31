@@ -516,7 +516,13 @@ export const layer: Layer.Layer<
           Effect.timeout("6 minutes"),
           Effect.onInterrupt(() => Cache.invalidate(preparationAttempts, cwd)),
           Effect.tap(() => Cache.invalidate(captureTimeouts, cwd)),
-          Effect.tap(() => Effect.sync(() => capturePauses.delete(cwd))),
+          // Worth another try now, but only a real capture proves the folder fits the time.
+          Effect.tap(() =>
+            Effect.sync(() => {
+              const paused = capturePauses.get(cwd);
+              if (paused !== undefined) capturePauses.set(cwd, { ...paused, until: null });
+            }),
+          ),
           Effect.catch((error) =>
             Effect.logWarning("Checkpoint object preparation failed", { errorTag: error._tag }),
           ),
@@ -576,7 +582,7 @@ export const layer: Layer.Layer<
               : Effect.andThen(
                   Cache.invalidate(captureTimeouts, input.cwd),
                   noteCapture(input.cwd, false),
-                ).pipe(Effect.tap(() => Effect.sync(() => capturePauses.delete(input.cwd)))),
+                ),
           ),
         );
       },

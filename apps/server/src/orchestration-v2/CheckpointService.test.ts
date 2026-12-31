@@ -310,7 +310,9 @@ it.effect("a failed background preparation can retry only after a checkpoint suc
       observed: 2,
     });
     const prepare = Ref.updateAndGet(attempts, (n) => n + 1).pipe(
-      Effect.flatMap((attempt) => Effect.fail(attempt === 2 ? tooLarge : timeout)),
+      Effect.flatMap((attempt) =>
+        attempt === 4 ? Effect.void : Effect.fail(attempt === 2 ? tooLarge : timeout),
+      ),
     );
     let canStage = false;
     const layerTest = CheckpointService.layer.pipe(
@@ -392,6 +394,17 @@ it.effect("a failed background preparation can retry only after a checkpoint suc
       const saved = yield* capture(6);
       assert.strictEqual(saved.status, "ready");
       assert.isFalse(yield* checkpoints.hitSizeLimit(saved));
+
+      // A preparation that succeeds earns one more try, not a new count of timeouts.
+      canStage = false;
+      assert.strictEqual((yield* capture(7)).status, "error");
+      yield* TestClock.adjust(0);
+      assert.strictEqual(yield* Ref.get(attempts), 4);
+      assert.strictEqual((yield* capture(8)).status, "error");
+      canStage = true;
+      assert.strictEqual((yield* capture(9)).status, "error");
+      yield* TestClock.adjust("5 minutes");
+      assert.strictEqual((yield* capture(9)).status, "ready");
     }).pipe(Effect.provide(layerTest));
   }),
 );
