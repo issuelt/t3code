@@ -8663,6 +8663,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
     readonly askingProviderThreadId?: OrchestrationV2ConversationMessage["askingProviderThreadId"];
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
+    /** The person never asked to queue the message that waited. */
+    readonly neverQueued?: true;
     readonly forceRestart: boolean;
     readonly stopRuledOut?: boolean;
   }) {
@@ -8881,7 +8883,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           type: "user_message",
           messageId: input.messageId,
           inputIntent:
-            input.command.type === "queued-message.promote-to-steer"
+            input.command.type === "queued-message.promote-to-steer" && !input.neverQueued
               ? "promoted_queued_to_steer"
               : "steer",
           text: input.text,
@@ -16054,6 +16056,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { idleCompaction: queuedMessage.idleCompaction }),
       ...(askingSession === undefined ? {} : { askingProviderThreadId: askingSession.id }),
+      ...(queuedRun.deliverWhenReady ? { neverQueued: true as const } : {}),
       forceRestart: false,
     });
   });

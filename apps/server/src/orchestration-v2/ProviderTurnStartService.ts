@@ -249,7 +249,10 @@ export const findBaselineSourceOrdinal = Effect.fn("findBaselineSourceOrdinal")(
       previous.status === "cancelled" && previous.checkpointId === null
         ? yield* readPrompt(previous.userMessageId)
         : null;
-    if (prompt?.type === "user_message" && prompt.inputIntent === "promoted_queued_to_steer") {
+    if (
+      prompt?.type === "user_message" &&
+      (prompt.inputIntent === "promoted_queued_to_steer" || prompt.inputIntent === "steer")
+    ) {
       owners.push(prompt.runId);
       continue;
     }
@@ -1020,11 +1023,11 @@ export const layer: Layer.Layer<
           completedAt: now,
           type: "user_message",
           messageId: message.id,
-          inputIntent: "promoted_queued_to_steer",
+          inputIntent: queued.deliverWhenReady ? "steer" : "promoted_queued_to_steer",
         };
         joined.push(item);
         const cancelled = {
-          ...Struct.omit(queued, ["steerWhenReadyRunId", "queueHeld"]),
+          ...Struct.omit(queued, ["steerWhenReadyRunId", "deliverWhenReady", "queueHeld"]),
           ...settled,
           queuePosition: null,
         };
