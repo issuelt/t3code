@@ -16008,7 +16008,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (!projection.providerTurns.some(
             (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
           ) ||
+            // One that already waited goes in: parked again, it would count as handed over.
             (command.unattended !== true &&
+              queuedRun.steerWhenReadyRunId !== target.id &&
               (yield* compactionRefusesSteers(projection).pipe(mapDispatchError(command))))))) &&
       !(yield* stopReachedRun(command, command.threadId, target.id))
     ) {
@@ -22074,8 +22076,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const deliverParkedSteers = Effect.fn("Orchestrator.deliverParkedSteers")(function* (
     threadId: ThreadId,
     attemptId: OrchestrationV2ProviderTurn["runAttemptId"],
-    /** Sets this try apart from one that a new compaction already turned away. */
-    afterCompaction = "",
   ) {
     // A thread with no projection, like a nested subagent's, has no queued messages.
     const { runs } = yield* projectionStore
@@ -22103,9 +22103,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const queued of steers) {
       yield* dispatchWithReceiptEffect({
         type: "queued-message.promote-to-steer",
-        commandId: CommandId.make(
-          `command:deferred-steer:${queued.id}:${run.id}:${attemptId}${afterCompaction}`,
-        ),
+        commandId: CommandId.make(`command:deferred-steer:${queued.id}:${run.id}:${attemptId}`),
         threadId,
         queuedRunId: queued.id,
         targetRunId: run.id,
@@ -22121,10 +22119,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
-  const deliverToRunningTurn = (
-    threadId: ThreadId,
-    afterCompaction?: string,
-  ): Effect.Effect<void> =>
+  const deliverToRunningTurn = (threadId: ThreadId): Effect.Effect<void> =>
     projectionStore
       .getThreadRecords(threadId, ["runs", "providerTurns"], {
         runStatuses: ["running"],
@@ -22137,7 +22132,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
           return turn === undefined
             ? Effect.void
-            : deliverParkedSteers(threadId, turn.runAttemptId, afterCompaction);
+            : deliverParkedSteers(threadId, turn.runAttemptId);
         }),
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to deliver deferred steering", { threadId, cause }),
@@ -22785,10 +22780,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           event.payload.status !== "pending" &&
           event.payload.status !== "running",
       ),
-      Stream.runForEach(({ sequence, event: { threadId } }) =>
+      Stream.runForEach(({ event: { threadId } }) =>
         threadReactions.run(
           threadId,
-          threadDispatch.withLock(threadId, deliverToRunningTurn(threadId, `:${sequence}`)),
+          threadDispatch.withLock(threadId, deliverToRunningTurn(threadId)),
         ),
       ),
       withoutParentSpan,
