@@ -18,7 +18,7 @@ import {
 import {
   CALL_WAIT_MESSAGE,
   deviceCallVoice,
-  hasDeviceVoice,
+  keepCallOnDevice,
   missingCallVoice,
   openCallAudio,
   primeAudio,
@@ -79,23 +79,19 @@ export function createVoiceCall(
     voice = null;
     onTextOnly?.();
   };
-  const currentVoice = () => {
-    if (readAloudOff && voice && !hasDeviceVoice(voice.voice)) readAsText();
-    return voice;
-  };
   const findDeviceVoice = async () => {
     const id = await deviceCallVoice();
     if (signal.aborted) return;
-    if (id === undefined) readAsText();
-    else
-      voice = {
-        ...settings.readAloud,
-        provider: "system",
-        environmentId: null,
-        model: "",
-        voice: id,
-        language: "auto",
-      };
+    if (id === undefined) return readAsText();
+    keepCallOnDevice(playbackId, signal);
+    voice = {
+      ...settings.readAloud,
+      provider: "system",
+      environmentId: null,
+      model: "",
+      voice: id,
+      language: "auto",
+    };
   };
   const silence = () => {
     generation++;
@@ -105,9 +101,7 @@ export function createVoiceCall(
   };
   // A wait message is interruptible feedback. It never occupies the answer queue.
   const acknowledge = (text: string, current: number) => {
-    if (current !== generation || signal.aborted || !hasAudioConsent()) return;
-    const voice = currentVoice();
-    if (!voice) return;
+    if (!voice || current !== generation || signal.aborted || !hasAudioConsent()) return;
     waiting = true;
     phase("speaking");
     void readAloudController
@@ -130,7 +124,6 @@ export function createVoiceCall(
     playback = playback
       .then(async () => {
         if (signal.aborted || current !== generation) return;
-        const voice = currentVoice();
         if (!voice) {
           started?.();
           phase("listening");

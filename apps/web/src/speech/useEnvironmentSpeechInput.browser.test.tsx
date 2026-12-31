@@ -78,6 +78,7 @@ const mocks = vi.hoisted(() => ({
   storedDraft: "" as string | null,
   renders: 0,
   onLevel: undefined as ((level: number) => void) | undefined,
+  onReplyMath: undefined as (() => void) | undefined,
 }));
 
 vi.mock("../components/sidebar/mainAppLocation", () => ({
@@ -158,6 +159,11 @@ vi.mock("../hooks/useSettings", () => ({
         ),
       ),
     }),
+}));
+vi.mock("./readAloudMath", () => ({
+  prepareReadAloudMath: () => {
+    mocks.onReplyMath?.();
+  },
 }));
 vi.mock("./runEnvironmentSpeech", () => ({ runEnvironmentSpeech: Effect.runPromise }));
 vi.mock("../components/ui/toast", () => ({ toastManager: { add: vi.fn() } }));
@@ -305,6 +311,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.draft = "";
   mocks.appleSpeech = false;
   mocks.storedDraft = "";
+  mocks.onReplyMath = undefined;
 }
 
 function setDestination(environmentId: string | null) {
@@ -537,9 +544,11 @@ it("does not hand a call to a network voice when the device's own goes away", as
   const voices = [NETWORK_VOICE, DEVICE_VOICE];
   using speech = silentSpeech(voices);
   using call = await startUnconfiguredCall();
-  voices.pop();
-  await call.reply("The build passed.");
-  expect(speech.spoken).toEqual([]);
+  await call.reply("The first build passed.");
+  // The voice goes while the next reply is being prepared.
+  mocks.onReplyMath = () => voices.pop();
+  await call.reply("The second build passed.");
+  expect(speech.spoken).toEqual([{ text: "The first build passed.", voice: "device-en" }]);
   expect(call.textOnly).toHaveBeenCalledOnce();
 });
 
