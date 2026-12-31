@@ -241,6 +241,31 @@ describe("Spec: Queue and Holds", () => {
     },
   );
 
+  it.effect("joins an unqueued send to the next turn of its own conversation only", () => {
+    const t = Thread.ref("unqueued-conversation");
+    return Story.make({ name: "queue-unqueued-conversation" })(
+      Story.runningTurn(t, "start"),
+      Story.when(
+        Thread.queue(t, "daily check", {
+          freshContext: true,
+          scheduledTaskId: ScheduledTaskId.make("daily"),
+        }),
+        Thread.queue(t, "chosen"),
+        Thread.queue(t, "mine", { deliverWhenReady: true }),
+      ),
+      Story.projection(t, (p) => {
+        assert.deepEqual(queueCards(p), ["daily check", "chosen"]);
+      }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /daily check$/),
+      Story.runs(t, ["completed", "running", "queued", "queued"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "chosen\n\nmine"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed", "completed", "completed", "cancelled"]),
+    );
+  });
+
   it.effect("gives a waiting command its own turn, and later sends join after it in order", () => {
     const t = Thread.ref("unqueued-command");
     const cards = (expected: ReadonlyArray<string>) =>

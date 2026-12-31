@@ -4293,7 +4293,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const joining: Array<OrchestrationV2Run> = [];
       if (
         !isNativeMaintenanceCommand(queuedMessage) &&
-        queuedMessage.context?.voiceCall === undefined
+        queuedMessage.context?.voiceCall === undefined &&
+        // A scheduled fresh run is a side conversation.
+        !(freshContext && queuedMessage.scheduledTaskId !== undefined)
       ) {
         for (const waiting of queuedRunsInDeliveryOrder(projection)) {
           if (
@@ -10690,6 +10692,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         startingMessage !== undefined &&
         !isNativeMaintenanceCommand(startingMessage) &&
         startingMessage.context?.voiceCall === undefined &&
+        !(startingRun.freshContext === true && startingMessage.scheduledTaskId !== undefined) &&
         canJoinTurn(command, adapter.driver) &&
         !(yield* limitForbidsParkedSteer) &&
         !(yield* stopReachedRun(command, command.threadId, startingRun.id))
