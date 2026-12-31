@@ -29,7 +29,7 @@ def inventory(version):
     match = re.fullmatch(rf'{number}\.{number}\.{number}-nightly\.([0-9]{{8}})\.[1-9][0-9]*', version)
     require(match, 'expected bare nightly version')
     datetime.datetime.strptime(match[1], '%Y%m%d')
-    cli = {f't3-{version}-{suffix}' for suffix in ('darwin-arm64.tar.gz', 'linux-x64.tar.gz', 'win32-x64.zip')}
+    cli = {f't3-{version}-{suffix}' for suffix in ('darwin-arm64.tar.gz', 'linux-arm64.tar.gz', 'linux-x64.tar.gz', 'win32-x64.zip')}
     prefix = f'T3-Code-{version}-'
     feeds = {
         'nightly-mac.yml': [prefix + 'arm64.zip', prefix + 'arm64.dmg'],
@@ -96,7 +96,10 @@ def groups_for(version):
         'desktop-linux-x64': ('nightly-linux.yml', 'linux-x64.tar.gz'),
         'desktop-win-x64': ('nightly.yml', 'win32-x64.zip'),
     }
-    expected = {'android-apk': {prefix + 'android.apk'}}
+    expected = {
+        'android-apk': {prefix + 'android.apk'},
+        'cli-linux-arm64': {f't3-{version}-linux-arm64.tar.gz'},
+    }
     for group, (feed, archive) in groups.items():
         targets = feeds[feed]
         expected[group] = {feed, f't3-{version}-{archive}', *targets}
