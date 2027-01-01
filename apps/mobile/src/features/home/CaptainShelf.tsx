@@ -55,6 +55,10 @@ export interface CaptainUI {
   captains: CaptainClient;
   Row: ComponentType<CaptainRowProps>;
   copy: Record<
+    | "enableHome"
+    | "disableHome"
+    | "confirmDisable"
+    | "cancel"
     | "technical"
     | "machines"
     | "preferred"

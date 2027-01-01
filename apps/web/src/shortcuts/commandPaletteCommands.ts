@@ -1,4 +1,3 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { AnyRouter } from "@tanstack/react-router";
 import { msg, mSource, select, type M } from "gt-react";
 
@@ -17,9 +16,8 @@ import { readPagePanelRef } from "../state/pagePanel";
 import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { readPrimaryEnvironmentId } from "../state/environments";
 import { hasFleetChiefsAtom } from "../state/fleet";
-import { primaryServerSettingsAtom } from "../state/server";
+import { homeSelectionAtom } from "../state/homeSelection";
 import { buildThreadRouteParams, resolveThreadRouteTarget } from "../threadRoutes";
 
 function consume(event: KeyboardEvent): void {
@@ -124,14 +122,13 @@ export function installCommandPaletteCommands(
         void router.navigate({ to: "/decisions" });
       },
       "home.open": (event) => {
-        const environmentId = readPrimaryEnvironmentId();
-        const homeThreadId = appAtomRegistry.get(primaryServerSettingsAtom).home.threadId;
-        if (environmentId === null || homeThreadId === null) return false;
+        const home = appAtomRegistry.get(homeSelectionAtom).home;
+        if (!home) return false;
         consume(event);
         dispatchCommandPalette({ _tag: "SetOpen", open: false });
         void router.navigate({
           to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(scopeThreadRef(environmentId, homeThreadId)),
+          params: buildThreadRouteParams(home),
         });
       },
       "fleet.open": (event) => {

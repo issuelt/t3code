@@ -141,7 +141,8 @@ import { desktopLocalBackendId } from "../connection/desktopLocal";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
-import { serverEnvironment, primaryServerSettingsAtom } from "../state/server";
+import { homeSelectionAtom } from "../state/homeSelection";
+import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
@@ -547,10 +548,7 @@ function OpenCommandPaletteDialog(props: {
   });
   const desktopLocalBootstraps = useDesktopLocalBootstraps();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const homeThreadId = useAtomValue(
-    primaryServerSettingsAtom,
-    (settings) => settings.home.threadId,
-  );
+  const currentHome = useAtomValue(homeSelectionAtom, (s) => s.home);
   const hasFleetChiefs = useAtomValue(hasFleetChiefsAtom);
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
@@ -2168,7 +2166,7 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
-  if (primaryEnvironmentId !== null && homeThreadId !== null) {
+  if (currentHome) {
     actionItems.push({
       kind: "action",
       value: "action:home",
@@ -2179,7 +2177,7 @@ function OpenCommandPaletteDialog(props: {
       run: async () => {
         await navigate({
           to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(scopeThreadRef(primaryEnvironmentId, homeThreadId)),
+          params: buildThreadRouteParams(currentHome),
         });
       },
     });

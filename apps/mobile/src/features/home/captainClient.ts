@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { createHomeEnvironmentAtoms } from "@t3tools/client-runtime/state/home";
 import { coordinatorCommand } from "@t3tools/client-runtime/state/coordinators";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
@@ -73,6 +74,8 @@ export function appearanceInput(
 }
 
 type Shortcut = {
+  soleHome?: boolean;
+  disabledHomes?: readonly EnvironmentId[];
   previousHost?: EnvironmentId | undefined;
   thread: { environmentId: EnvironmentId; id: string };
   connectionState: string;
@@ -80,9 +83,9 @@ type Shortcut = {
 
 export const rosterHostAtom = Atom.make<EnvironmentId | null>(null).pipe(Atom.keepAlive);
 
-function selectedHome(filter: EnvironmentId | null, selectedKey: string | null) {
+function selectedHome(selectedKey: string | null) {
   const ref = selectedKey ? parseScopedThreadKey(selectedKey) : null;
-  return filter ?? (ref && isHomeThreadId(ref.threadId) ? ref.environmentId : null);
+  return ref && isHomeThreadId(ref.threadId) ? ref : null;
 }
 
 export function rosterEnvironment(
@@ -91,17 +94,16 @@ export function rosterEnvironment(
   selectedKey: string | null,
   retained: EnvironmentId | null = null,
 ) {
-  const host = selectedHome(filter, selectedKey) ?? retained;
+  const sole = shortcuts.length === 1 && shortcuts[0]?.soleHome !== false;
+  const selected = selectedHome(selectedKey);
+  const chosen = (sole ? null : filter) ?? selected?.environmentId ?? retained;
+  const host = chosen && !shortcuts[0]?.disabledHomes?.includes(chosen) ? chosen : null;
   return shortcuts.find(
     ({ thread, connectionState, previousHost }) =>
       connectionState === "connected" &&
-      (host === null ||
+      ((host === null && sole) ||
         thread.environmentId === host ||
-        (filter === null &&
-          previousHost === host &&
-          (!selectedKey ||
-            !selectedHome(null, selectedKey) ||
-            parseScopedThreadKey(selectedKey)?.threadId === thread.id))),
+        (host !== null && previousHost === host && (!selected || selected.threadId === thread.id))),
   )?.thread.environmentId;
 }
 
@@ -114,7 +116,7 @@ export function useRosterEnvironment(
   const registry = useContext(RegistryContext);
   const retained = useAtomValue(rosterHostAtom);
   const expanded = rosterEnvironment(shortcuts, filter, selectedKey, retained);
-  const host = expanded ?? selectedHome(filter, selectedKey);
+  const host = expanded ?? selectedHome(selectedKey)?.environmentId;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Phone navigation drops the selected row when Home is covered.
   useEffect(() => {
     if (visible && host) registry.set(rosterHostAtom, host);
@@ -200,6 +202,7 @@ export function importedReceiptBatches(rows: ThreadStructure["visibleTurnItems"]
 export function createCaptainCommands<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, E>,
 ) {
+  const home = createHomeEnvironmentAtoms(runtime);
   const list = createEnvironmentRpcCommand(runtime, {
     label: "captain.list",
     tag: WS_METHODS.captainList,
@@ -238,6 +241,8 @@ export function createCaptainCommands<R, E>(
   });
 
   return {
+    enableHome: home.enable,
+    disableHome: home.disable,
     list,
     ensure,
     set,
@@ -253,6 +258,8 @@ export function createCaptainCommands<R, E>(
 
 export function createCaptainClient<R, E>(
   {
+    enableHome,
+    disableHome,
     list,
     ensure,
     set,
@@ -336,6 +343,8 @@ export function createCaptainClient<R, E>(
   );
   return {
     coordinator: coordinatorCommand(configure, ensure),
+    enableHome,
+    disableHome,
     list,
     ensure,
     set,

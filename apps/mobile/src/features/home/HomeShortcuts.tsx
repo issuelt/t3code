@@ -17,12 +17,16 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { cn } from "../../lib/cn";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { createHomeShortcutsAtom } from "@t3tools/client-runtime/state/home-shortcuts";
+import {
+  createHomeShortcutsAtom,
+  homeShortcutVisible,
+} from "@t3tools/client-runtime/state/home-shortcuts";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
 import { workspaceConnections } from "../../state/workspace";
 
 export const homeShortcutsAtom = createHomeShortcutsAtom({
+  isReadyAtom: workspaceConnections.isReadyAtom,
   environmentsAtom: workspaceConnections.environmentsAtom,
   settingsValueAtom: serverEnvironment.settingsValueAtom,
   threadShellAtom: environmentThreadShells.threadShellAtom,
@@ -49,11 +53,7 @@ export function HomeShortcuts(props: {
   return (
     <View>
       {shortcuts
-        .filter(
-          ({ thread }) =>
-            props.selectedEnvironmentId === null ||
-            thread.environmentId === props.selectedEnvironmentId,
-        )
+        .filter((shortcut) => homeShortcutVisible(shortcut, props.selectedEnvironmentId))
         .map(({ label, connectionState, thread }) => {
           const key = scopedThreadKey(thread.environmentId, thread.id);
           const selected = props.selectedThreadKey === key;

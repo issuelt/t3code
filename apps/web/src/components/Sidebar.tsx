@@ -1248,7 +1248,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     excludedEnvironmentIds.size === 0
       ? allThreads
       : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
-  const homeTarget = useHomeTarget(excludedEnvironmentIds);
+  const homeTarget = useHomeTarget();
   const { home } = homeTarget;
   // A paired Home can be present on both hosts during a partition. Keep the
   // legacy shortcut only for servers outside the captain host selector.

@@ -31,16 +31,6 @@ export const configureCaptains = createEnvironmentRpcCommand(connectionAtomRunti
   tag: "captain.configure",
 });
 
-export const enableHome = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "home.enable",
-  tag: "home.enable",
-});
-
-export const disableHome = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "home.disable",
-  tag: "home.disable",
-});
-
 export const captainRouting = createGuardedEnvironmentRpcQuery(connectionAtomRuntime, {
   label: "captain.routing",
   tag: "captain.routing",

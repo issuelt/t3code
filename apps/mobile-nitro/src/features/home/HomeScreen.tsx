@@ -1,3 +1,4 @@
+import { homeShortcutVisible } from "@t3tools/client-runtime/state/home-shortcuts";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
@@ -1549,9 +1550,8 @@ function ChatsContent() {
     const homeRows: ListItem<Rows>[] = searching
       ? []
       : homeShortcuts
-          .filter(
-            ({ thread }) =>
-              environmentFilter === "all" || thread.environmentId === environmentFilter,
+          .filter((shortcut) =>
+            homeShortcutVisible(shortcut, environmentFilter === "all" ? null : environmentFilter),
           )
           .map(({ label, connectionState, thread }) => {
             const key = `${thread.environmentId}:${thread.id}`;

@@ -209,6 +209,10 @@ export function useCaptainUI() {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const copy: CaptainUI["copy"] = {
+    enableHome: m(msg("Enable Home")),
+    disableHome: m(msg("Disable Home")),
+    confirmDisable: m(msg("Confirm disable")),
+    cancel: m(msg("Cancel")),
     technical: m(msg("Technical CoS")),
     machines: m(msg("Machines")),
     preferred: m(msg("Preferred")),

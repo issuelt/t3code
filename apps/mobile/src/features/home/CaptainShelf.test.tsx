@@ -25,7 +25,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { createCaptainClient, rosterHostAtom, useRosterEnvironment } from "./captainClient";
 import { useDeliveryJump } from "./deliveryJump";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
-import { CaptainMachines } from "./CaptainMachines";
+import { CaptainMachines, PhoneHomeSettings } from "./CaptainMachines";
 import { CaptainPanel, CaptainReceipts } from "./CaptainPanel";
 import { CaptainShelf, type CaptainRowProps, type CaptainUI } from "./CaptainShelf";
 
@@ -43,7 +43,10 @@ function command(label: string) {
         ? routingAllowed
         : label === "captain.activity"
           ? activityAllowed
-          : label === "captain.ensure" || label === "captain.set"
+          : label === "captain.ensure" ||
+              label === "captain.set" ||
+              label === "home.enable" ||
+              label === "home.disable"
             ? operateAllowed
             : allowed,
     requiredScopes: () => [],
@@ -108,6 +111,8 @@ function setup(selectedKey: string | null = null, clones = false) {
   const captains = createCaptainClient(
     {
       generation: () => generation,
+      enableHome: command("home.enable"),
+      disableHome: command("home.disable"),
       list: command("captain.list"),
       routing: command("captain.routing"),
       configure: command("captain.configure"),
@@ -733,6 +738,8 @@ it("keeps the selected host while its shortcut is missing and the phone has no s
     return useRosterEnvironment(shortcuts, null, selected ?? null, true) ?? "offline";
   }
   await view.render(<Probe ids={[environmentId, peer]} />);
+  expect(view.container.textContent).toBe("offline");
+  await view.render(<Probe ids={[environmentId, peer]} selected={scopedThreadKey(home)} />);
   expect(view.container.textContent).toBe(environmentId);
   await view.render(<Probe ids={[peer]} />);
   expect(view.container.textContent).toBe("offline");
@@ -942,6 +949,89 @@ it("follows only the verified successor when the old Home is selected", async ()
   await view.render(<Probe />);
   expect(view.container.textContent).toBe(peer);
   expect(view.registry.get(rosterHostAtom)).toBe(peer);
+});
+
+it("waits for both phone connections and only enables or disables Home on explicit confirmation", async () => {
+  using view = setup();
+  const environments = Atom.make(
+    [environmentId, peer].map((id) => ({
+      environmentId: id,
+      environmentLabel: id,
+      isEnabled: true,
+      connectionState: "connected" as const,
+    })),
+  );
+  const ready = Atom.make(false);
+  const off = {
+    ...view.config(true),
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultModelSelection: { instanceId: "codex", model: "local" },
+    },
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        enabled: true,
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        models: [{ slug: "local", isCustom: false, capabilities: null }],
+      },
+    ],
+  } as unknown as ServerConfig;
+  view.registry.set(view.configs, new Map([[environmentId, off]]));
+  const copy = {
+    ...view.ui.copy,
+    enableHome: "Enable Home",
+    disableHome: "Disable Home",
+    confirmDisable: "Confirm disable",
+    cancel: "Cancel",
+  };
+  calls.mockImplementation((tag) =>
+    tag === "home.enable" ? { threadId: home.threadId } : undefined,
+  );
+  await view.render(
+    <PhoneHomeSettings
+      {...view.ui}
+      copy={copy}
+      environmentsAtom={environments}
+      isReadyAtom={ready}
+    />,
+  );
+  await act(async () => view.registry.set(ready, true));
+  expect(view.container.textContent).not.toContain("Enable Home");
+  await act(async () =>
+    view.registry.set(
+      view.configs,
+      new Map([
+        [environmentId, off],
+        [peer, view.config(true)],
+      ]),
+    ),
+  );
+  expect(view.container.textContent).not.toContain("Enable Home");
+  expect(calls).not.toHaveBeenCalled();
+  await view.click("Disable Home");
+  expect(calls).not.toHaveBeenCalled();
+  await view.click("Confirm disable");
+  expect(calls).toHaveBeenLastCalledWith("home.disable", { environmentId: peer, input: {} });
+  await act(async () =>
+    view.registry.set(
+      view.configs,
+      new Map([
+        [environmentId, off],
+        [peer, off],
+      ]),
+    ),
+  );
+  await view.click("Enable Home");
+  expect(calls).toHaveBeenLastCalledWith("home.enable", {
+    environmentId,
+    input: { modelSelection: off.settings.defaultModelSelection },
+  });
+  await act(async () => view.registry.set(operateAllowed, false));
+  expect(view.container.textContent).not.toContain("Enable Home");
 });
 
 it("configures routing and explicitly accepts the matching offer before enabling a phone backup", async () => {
