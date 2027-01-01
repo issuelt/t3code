@@ -13882,7 +13882,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const run = sql.literal(alias);
       return sql`EXISTS (
         SELECT 1 FROM orchestration_v2_projection_messages wake
-        WHERE wake.message_id = json_extract(${readableRunPayload(alias)}, '$.userMessageId')
+        WHERE wake.message_id = json_extract(${run}.payload_json, '$.userMessageId')
           AND json_extract(wake.payload_json, '$.notification.source.kind')
             IN ('background_task', 'background_command', 'command', 'monitor')
           AND json_extract(wake.payload_json, '$.notification.source.work') IS NULL
@@ -14125,7 +14125,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ) AS terminal_failure_payload_json,
               blocked.run_id AS blocking_run_id,
               blocked.requested_at AS blocking_run_requested_at,
-              json_extract(${readableRunPayload("blocked")}, '$.startedAt') AS blocking_run_started_at,
+              json_extract(blocked.payload_json, '$.startedAt') AS blocking_run_started_at,
               blocked.completed_at AS blocking_run_completed_at,
               EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_turn_items stop_request
@@ -14141,7 +14141,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE item.thread_id = t.thread_id
                   AND item.run_id = blocked.run_id
                   AND item.type = 'error' AND item.status = 'failed'
-                  AND item.node_id IS json_extract(${readableRunPayload("blocked")}, '$.rootNodeId')
+                  AND item.node_id IS json_extract(blocked.payload_json, '$.rootNodeId')
                 ORDER BY item.updated_at DESC, item.ordinal DESC, item.turn_item_id DESC
                 LIMIT 1
               ) AS blocking_failure_payload_json,
@@ -14220,7 +14220,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             )
             LEFT JOIN ${readableRuns} presented
               ON presented.run_id = ${presentedShellRunId(sql.literal("t.thread_id"))}
-            LEFT JOIN orchestration_v2_projection_runs blocked ON blocked.run_id = ${lastExecutedShellRunId}
+            LEFT JOIN ${readableRuns} blocked ON blocked.run_id = ${lastExecutedShellRunId}
               AND blocked.status = 'failed'
             WHERE t.deleted_at IS NULL${
               listedOnly

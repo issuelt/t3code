@@ -181,6 +181,19 @@ jobs:
         name: Setup Vite+
         uses: ./.github/actions/setup-fork-server-tests
 
+      # Ubuntu 24.04 restricts user namespaces. Only the SDK helper needs one for its sandbox.
+      - name: Allow the Cursor SDK sandbox on this runner
+        run: |
+          sandbox=$(realpath -e node_modules/@cursor/sdk-linux-x64/bin/cursorsandbox)
+          test -x "$sandbox"
+          sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile t3-cursor-sandbox "$sandbox" flags=(unconfined) {
+            userns,
+          }
+          EOF
+
       - name: Test
         env:
           WORKSPACES: "./packages/*"
