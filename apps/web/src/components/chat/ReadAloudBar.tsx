@@ -83,7 +83,7 @@ export function ReadAloudBar() {
                 {gt`Jump to current`}
               </Badge>
             ) : null}
-            <div className="flex w-12 items-center">
+            <div className="flex w-12 items-center max-[360px]:hidden">
               <VoiceWaveform level={paused ? 0 : level} />
             </div>
             {/* As wide as the widest speed, so picking one never moves the waveform. */}

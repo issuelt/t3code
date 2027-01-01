@@ -556,3 +556,27 @@ it("drops an unseen cold reply when the next question is sent, keeping the older
   });
   expect(spoken).toEqual(["second.", "Tests passed."]);
 });
+
+it("returns to listening once when the latest question ends without a spoken answer", () => {
+  const events: string[] = [];
+  const call = callReplies(
+    (text) => events.push(text),
+    () => events.push("listening"),
+  );
+  const runId = RunId.make("call");
+  const id = MessageId.make("question");
+  const messages = [
+    { id, runId, role: "user" as const, text: "Question", streaming: false, context },
+  ];
+  call.sent(id);
+  call.update({ runs: [{ id: runId, userMessageId: id, status: "running" }], messages });
+  const interrupted = {
+    runs: [{ id: runId, userMessageId: id, status: "interrupted" as const }],
+    messages,
+  };
+  call.update(interrupted);
+  call.update(interrupted);
+  call.sent(MessageId.make("next"));
+  call.update(interrupted);
+  expect(events).toEqual(["listening"]);
+});

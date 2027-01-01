@@ -564,6 +564,7 @@ export interface ChatComposerProps {
   activeThread: Thread | undefined;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
   voiceCallReady?: boolean;
+  voiceCallActive?: boolean;
   onVoiceCallActiveChange?: (active: boolean) => void;
   voiceCallPreparing?: boolean;
   sendVoiceDraft?: SendVoiceDraft | undefined;
@@ -1532,6 +1533,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isMobileViewport &&
     keys.length === 0 &&
     !forceExpandedOnMobile &&
+    !props.voiceCallActive &&
     !isComposerFocused &&
     !hasMultilinePrompt &&
     pendingUserInputs.length === 0;
@@ -2490,7 +2492,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     projectId: activeProjectId,
     projectName,
     ownerKey: questionAttachmentTarget ?? composerDraftTargetKey,
-    disabled: dictationDisabled,
+    disabled: dictationDisabled || props.voiceCallActive === true,
     label: activeThread?.title ?? null,
     presented: !hiddenThread,
     allowDraftEdits: true,
@@ -2619,7 +2621,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (!activePendingProgress && (noProviderAvailable || projectSelectionRequired));
   const composerSuggestionsVisible =
     composerMenuOpen && !hiddenThread && !speechInput.freezesEditor;
-  const micDisabled = dictationDisabled && !speechInput.destinationDisconnected;
+  const micDisabled =
+    props.voiceCallActive || (dictationDisabled && !speechInput.destinationDisconnected);
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
@@ -5644,7 +5647,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div
                 data-chat-composer-footer="true"
                 className={cn(
-                  "flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
+                  "flex min-w-0 items-center overflow-visible px-2 pb-2",
+                  props.voiceCallActive && "max-sm:flex-wrap max-sm:gap-y-2",
                   pendingUserInputs.length > 0 && "pt-2",
                   showMobilePendingAnswerActions &&
                     keys.length === 0 &&
@@ -5671,13 +5675,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   data-chat-composer-primary-actions-compact={
                     isComposerPrimaryActionsCompact ? "true" : "false"
                   }
-                  className="relative flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-2"
+                  className={cn(
+                    "relative flex min-w-0 flex-1 items-center justify-end gap-2",
+                    props.voiceCallActive && "max-sm:contents",
+                  )}
                 >
                   <div
                     ref={attachExpandedComposerControls}
                     data-chat-composer-controls="footer"
                     data-chat-composer-footer-controls="true"
-                    className={cn("relative flex min-w-0 flex-1 items-center justify-end gap-0.5")}
+                    className={cn(
+                      "relative flex min-w-0 flex-1 items-center justify-end gap-0.5",
+                      props.voiceCallActive && "max-sm:me-2",
+                    )}
                   >
                     {composerControls}
                   </div>
@@ -5741,7 +5751,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
-                    {speechControls}
+                    {!props.voiceCallActive && speechControls}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}
