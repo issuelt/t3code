@@ -2,9 +2,11 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import {
   callModel,
+  MICROPHONE_PERMISSION_ERROR,
   downloadEnvironmentSpeechModel,
   downloadSpeechSynthesisModel,
 } from "@t3tools/client-runtime/voice-input";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -14,7 +16,7 @@ import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { T, useGT, useMessages } from "gt-react";
-import { PhoneIcon, PhoneOffIcon } from "lucide-react";
+import { MicIcon, PhoneIcon, PhoneOffIcon, Volume2Icon } from "lucide-react";
 import { useEffect, useLayoutEffect, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -57,7 +59,8 @@ export function VoiceCallButton(props: CallProps) {
       key={JSON.stringify([
         destination.environmentId,
         destination.cloudProvider,
-        voice,
+        // The playback bar changes speed during a call without changing its destination.
+        { ...voice, speed: undefined },
         props.runtimeMode,
         props.selection.instanceId,
       ])}
@@ -131,7 +134,7 @@ function CallControls(
   const ready = Boolean(destination.prepared || destination.onDevice);
   const openTranscriptionSettings = () =>
     void navigate({ to: "/settings/voice", hash: "voice-transcription-destination" });
-  if (call && call.grantId !== destination.grantId) setCall(null);
+  if (call && (!ready || call.grantId !== destination.grantId)) setCall(null);
   const end = () => {
     call?.stop();
     setCall(null);
@@ -150,10 +153,8 @@ function CallControls(
   useEffect(() => {
     if (call && projection) call.replies.update(projection);
   }, [call, projection]);
-  const front = callModel(
-    props.selection,
-    override ?? props.models.find((entry) => entry.slug === props.selection.model),
-  );
+  const chatModel = props.models.find((entry) => entry.slug === props.selection.model);
+  const front = callModel(props.selection, override ?? chatModel);
   const send = useStableCallback(
     async (messageId: MessageId, text: string, signal: AbortSignal) => {
       if (props.disabled) throw new Error(gt`Failed to send message.`);
@@ -199,13 +200,19 @@ function CallControls(
         { ...destination, grantId },
         send,
         setPhase,
-        (description, model) => {
+        (error, model) => {
           setCall(null);
           if (model) {
             setMissing(model);
             setOpen(true);
             return;
           }
+          const description =
+            error instanceof DOMException && error.name === "NotAllowedError"
+              ? m(MICROPHONE_PERMISSION_ERROR)
+              : error instanceof DOMException && error.name === "NotFoundError"
+                ? gt`No microphone found.`
+                : (errorDisplayMessage(error, m) ?? String(error));
           toastManager.add({ type: "error", title: gt`Voice call ended`, description });
         },
         async (signal) => {
@@ -235,17 +242,25 @@ function CallControls(
     };
     const jobs = projection?.subagents.filter((job) => call.replies.owns(job.runId)) ?? [];
     return (
-      <>
+      <div className="flex min-w-0 items-center gap-2 rounded-full bg-muted ps-3 pe-1 py-1 max-sm:order-first max-sm:basis-full">
         {supportsCallSession && canOperate && phase !== "starting" && created && (
           <CallSession threadRef={props.threadRef} selection={front} />
         )}
-        <span role="status" className="text-xs text-muted-foreground">
-          {labels[phase]}
+        <span
+          role="status"
+          className="flex min-w-0 flex-auto items-center gap-1.5 text-sm font-medium sm:text-xs"
+        >
+          {phase === "speaking" ? (
+            <Volume2Icon aria-hidden="true" className="size-4" />
+          ) : (
+            <MicIcon aria-hidden="true" className="size-4" />
+          )}
+          <span className="truncate">{labels[phase]}</span>
         </span>
         {jobs.length > 0 && (
           <Popover>
             <PopoverTrigger
-              render={<Button variant="ghost" size="xs" />}
+              render={<Button type="button" variant="ghost" size="sm-touch" />}
             >{gt`Tasks (${{ count: jobs.length }})`}</PopoverTrigger>
             <PopoverPopup width="md" side="top" align="end">
               <PopoverTitle>
@@ -266,14 +281,15 @@ function CallControls(
         )}
         <Button
           type="button"
-          size="icon-sm"
+          size="icon-pill"
+          className="max-sm:size-11"
           variant="destructive"
           aria-label={gt`End call`}
           onClick={end}
         >
           <PhoneOffIcon />
         </Button>
-      </>
+      </div>
     );
   }
   return (
@@ -288,7 +304,7 @@ function CallControls(
         render={
           <Button
             type="button"
-            size="icon-sm"
+            size="icon-pill"
             variant="ghost"
             disabled={props.disabled || props.busy}
             aria-label={gt`Voice call`}
@@ -298,7 +314,7 @@ function CallControls(
         <PhoneIcon />
       </PopoverTrigger>
       <PopoverPopup width="md" side="top" align="end">
-        <div className="flex flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-3 wrap-anywhere">
           <PopoverTitle>
             <T>Voice call</T>
           </PopoverTitle>
@@ -314,13 +330,22 @@ function CallControls(
                 </div>
               </div>
               {canDownload ? (
-                <Button size="sm" disabled={downloading} onClick={() => void download()}>
+                <Button
+                  type="button"
+                  size="sm-touch"
+                  disabled={downloading}
+                  onClick={() => void download()}
+                >
                   {downloading
                     ? gt`Downloading…`
                     : gt`Download ${{ size: formatSize(missing.size) }}`}
                 </Button>
               ) : (
-                <Button size="sm" onClick={() => void navigate({ to: "/settings/voice" })}>
+                <Button
+                  type="button"
+                  size="sm-touch"
+                  onClick={() => void navigate({ to: "/settings/voice" })}
+                >
                   <T>Voice settings</T>
                 </Button>
               )}
@@ -334,8 +359,14 @@ function CallControls(
                 </p>
               )}
               <Select value={override?.slug ?? ""} onValueChange={(value) => setModel(value ?? "")}>
-                <SelectTrigger size="sm" aria-label={gt`Call model`}>
-                  <SelectValue>{override?.name ?? gt`Use chat model`}</SelectValue>
+                <SelectTrigger size="sm" className="max-sm:h-11" aria-label={gt`Call model`}>
+                  <SelectValue>
+                    {override?.name ?? (
+                      <>
+                        {gt`Use chat model`} ({chatModel?.name ?? props.selection.model})
+                      </>
+                    )}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   <SelectItem value="">
@@ -348,7 +379,12 @@ function CallControls(
                   ))}
                 </SelectPopup>
               </Select>
-              <Button size="sm" disabled={props.disabled || props.busy} onClick={begin}>
+              <Button
+                type="button"
+                size="sm-touch"
+                disabled={props.disabled || props.busy}
+                onClick={begin}
+              >
                 <PhoneIcon />
                 <T>Start call</T>
               </Button>
@@ -362,7 +398,7 @@ function CallControls(
                     ? gt`${{ destination: destination.label ?? gt`The chosen environment` }} can’t transcribe right now. Check that it is connected, or change “Transcribe with”.`
                     : gt`Nothing on this device can transcribe speech. Choose another machine under “Transcribe with”.`}
               </p>
-              <Button size="sm" onClick={openTranscriptionSettings}>
+              <Button type="button" size="sm-touch" onClick={openTranscriptionSettings}>
                 <T>Voice settings</T>
               </Button>
             </>

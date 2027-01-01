@@ -2208,3 +2208,53 @@ it("keeps an unused side chat with an unsent draft when closing its tab", async 
     expect(dispatchedCommands().map((command) => command.type)).toContain("thread.delete"),
   );
 });
+
+it("keeps a phone call on the same microphone when the composer loses focus", async () => {
+  const thread = threadWithHistory("call-focus", 1);
+  using _environment = installFakeEnvironment([thread], {
+    capabilities: { voiceTranscription: true },
+  });
+  await page.viewport(320, 740);
+  using _choice = {
+    [Symbol.dispose]: () => window.localStorage.removeItem("t3code:voice-audio-grant:v1"),
+  };
+  chooseAudioDestination({ kind: "environment", environmentId: ENVIRONMENT_ID });
+  const fetch = globalThis.fetch;
+  using _voice = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
+    String(input instanceof Request ? input.url : input).endsWith("/api/voice/status")
+      ? Response.json({
+          supported: true,
+          state: "ready",
+          modelId: "test",
+          model: "Test",
+          size: 1,
+          supportsStreaming: false,
+          supportsTranslation: false,
+          acceleration: "auto",
+          modelUnloadTimeout: "min_15",
+          gpuDevices: [],
+        })
+      : fetch(input, init),
+  );
+  using _speech = stubGlobal("speechSynthesis", {
+    getVoices: () => [{ localService: true, lang: "en", voiceURI: "device" }],
+  });
+  const permission = Promise.withResolvers<MediaStream>();
+  using mic = vi.spyOn(navigator.mediaDevices, "getUserMedia").mockReturnValue(permission.promise);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await userEvent.click(page.getByRole("button", { name: "Voice call", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "Start call" }));
+  await vi.waitFor(() => expect(mic).toHaveBeenCalledOnce());
+  await userEvent.click(editor);
+  await userEvent.click(page.getByText("Answer 0 for call-focus."));
+  await expect
+    .element(page.getByRole("button", { name: "Start voice input" }))
+    .not.toBeInTheDocument();
+  await userEvent.click(page.getByRole("button", { name: "End call" }));
+  const stop = vi.fn();
+  permission.resolve({ getTracks: () => [{ stop }] } as unknown as MediaStream);
+  await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+  expect(mic).toHaveBeenCalledOnce();
+});

@@ -48,7 +48,7 @@ export function createVoiceCall(
   destination: Destination & { grantId: string },
   send: (id: MessageId, text: string, signal: AbortSignal) => Promise<void>,
   phase: (value: CallPhase) => void,
-  failed: (reason: string, download?: CallDownload) => void,
+  failed: (reason: unknown, download?: CallDownload) => void,
   prepareThread?: (signal: AbortSignal) => Promise<void>,
   /** Read aloud is off and no voice on this device works, so replies only appear in the chat. */
   onTextOnly?: () => void,
@@ -73,7 +73,7 @@ export function createVoiceCall(
   const fail = (error: unknown) => {
     if (signal.aborted) return;
     stop();
-    failed(error instanceof Error ? error.message : String(error), download);
+    failed(error, download);
   };
   const readAsText = () => {
     voice = null;
@@ -93,6 +93,10 @@ export function createVoiceCall(
       language: "auto",
     };
   };
+  const atCurrentSpeed = (settings: ReadAloudSettings) => ({
+    ...settings,
+    speed: getClientSettings().readAloud.speed,
+  });
   const silence = () => {
     generation++;
     window.clearTimeout(reminder);
@@ -105,7 +109,7 @@ export function createVoiceCall(
     waiting = true;
     phase("speaking");
     void readAloudController
-      .start(playbackId, text, voice)
+      .start(playbackId, text, atCurrentSpeed(voice))
       .catch(() => {})
       .then(() => {
         if (current !== generation || !waiting) return;
@@ -113,14 +117,16 @@ export function createVoiceCall(
         phase("thinking");
       });
   };
-  const say: Parameters<typeof callReplies>[0] = (text, started) => {
-    const current = generation;
+  const stopReminder = () => {
     window.clearTimeout(reminder);
     if (waiting) {
       waiting = false;
       readAloudController.stopMessage(playbackId);
     }
-
+  };
+  const say: Parameters<typeof callReplies>[0] = (text, started) => {
+    const current = generation;
+    stopReminder();
     playback = playback
       .then(async () => {
         if (signal.aborted || current !== generation) return;
@@ -137,7 +143,7 @@ export function createVoiceCall(
             if (state.id === playbackId && state.status === "playing") started();
           });
         try {
-          await readAloudController.start(playbackId, text, voice, "call");
+          await readAloudController.start(playbackId, text, atCurrentSpeed(voice), "call");
         } finally {
           unsubscribe?.();
         }
@@ -152,7 +158,11 @@ export function createVoiceCall(
       })
       .catch(fail);
   };
-  const replies = callReplies(say);
+  const replies = callReplies(say, () => {
+    if (signal.aborted) return;
+    stopReminder();
+    phase("listening");
+  });
 
   type Audio = Float32Array<ArrayBuffer>[];
   const transcribe = async (frames: Audio) => {
@@ -179,10 +189,7 @@ export function createVoiceCall(
       if (signal.aborted || !hasAudioConsent()) return;
       if (isPlaybackEcho(text, playbackText)) {
         if (current === generation) {
-          if (waiting) {
-            waiting = false;
-            readAloudController.stopMessage(playbackId);
-          }
+          stopReminder();
           phase("listening");
         }
         return;
@@ -258,7 +265,7 @@ export function createVoiceCall(
     }),
     onPcm,
     onLevel: () => {},
-    onError: (error: { message: string }) => fail(error.message),
+    onError: fail,
   };
   const platform = prepared
     ? createBrowserVoiceInputPlatform({
@@ -304,6 +311,13 @@ export function createVoiceCall(
   function start() {
     if (signal.aborted || !hasAudioConsent()) return;
     readAloudController.stop();
+    const unsubscribe = readAloudController.subscribe(() => {
+      const state = readAloudController.getSnapshot();
+      if (state.id !== playbackId) return;
+      if (state.status === "paused") phase("listening");
+      if (state.status === "playing") phase("speaking");
+    });
+    signal.addEventListener("abort", unsubscribe, { once: true });
     if (voice && voice.provider !== "system") primeAudio();
     ready = platform.transcriber.prepare({ signal });
     const voiceReady = voice ? missingCallVoice(voice, signal) : findDeviceVoice();

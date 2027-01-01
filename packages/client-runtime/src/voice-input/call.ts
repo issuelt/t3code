@@ -130,18 +130,23 @@ type CallProjection = {
   >[];
 };
 
-export function callReplies(say: (text: string, started?: () => void) => void) {
+export function callReplies(
+  say: (text: string, started?: () => void) => void,
+  onSilentEnd?: () => void,
+) {
   const sent = new Set<MessageId>();
   const callRuns = new Set<RunId>();
   const mixedRuns = new Set<RunId>();
   const spoken = new Set<RunId>();
   const pendingSummaries = new Set<RunId>();
   let latest: MessageId | undefined;
+  let awaitingAnswer = false;
   let paused = false;
   let snapshot: CallProjection | undefined;
   return {
     sent(id: MessageId) {
       latest = id;
+      awaitingAnswer = true;
       sent.add(id);
     },
     interrupt() {
@@ -250,6 +255,18 @@ export function callReplies(say: (text: string, started?: () => void) => void) {
               /^\d+[.)](?:\s|$)/u.test(text))
           )
             continue;
+        }
+        if (
+          !parent &&
+          awaitingAnswer &&
+          (text ||
+            status === "completed" ||
+            status === "interrupted" ||
+            status === "cancelled" ||
+            status === "rolled_back")
+        ) {
+          awaitingAnswer = false;
+          if (!text) onSilentEnd?.();
         }
         if (!text) continue;
         spoken.add(run);

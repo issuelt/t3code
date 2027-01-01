@@ -4619,6 +4619,7 @@ export default function ChatView(props: ChatViewProps) {
                                   worktreeSetupBlocksSend ||
                                   (threadDetailLoading && !threadLoadError)
                                 }
+                                voiceCallActive={voiceCallActive}
                                 onVoiceCallActiveChange={setVoiceCallActive}
                                 voiceCallReady={
                                   !needsLoadBalancing &&
