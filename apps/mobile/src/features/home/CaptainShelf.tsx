@@ -2,12 +2,15 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import {
   coordinatorProjects,
+  visibleCaptain,
+  coordinatorRecovery,
+  type CoordinatorRecovery,
   type CoordinatorProject,
 } from "@t3tools/client-runtime/state/coordinators";
 import type { CaptainRouting } from "@t3tools/contracts/captainRouting";
 import { isScratchProject, withoutHomeProjects } from "@t3tools/client-runtime/state/projects";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef, ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { Captain, CaptainEnsureInput } from "@t3tools/contracts/home";
 import {
@@ -72,6 +75,7 @@ export interface CaptainUI {
     | "warning"
     | "provider"
     | "projects"
+    | "replaceCoordinator"
     | "enableCoordinator"
     | "disableCoordinator"
     | "more"
@@ -215,6 +219,9 @@ function Host(
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [limit, setLimit] = useState(0);
+  const [recovery, setRecovery] = useState<CoordinatorRecovery | null>(null);
+  const projects = useAtomValue(captains.projects);
+  const config = useAtomValue(captains.configs).get(id);
   const pending = useRef<AbortController | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A late launch must not navigate after the list disappears.
   useEffect(() => () => pending.current?.abort(), []);
@@ -222,7 +229,10 @@ function Host(
   const local = id === home.environmentId;
   const leader =
     local && roster.data?.home && sameThread(home, roster.data.home) ? roster.data.home : null;
-  const profiles = roster.data?.captains.filter((c) => c.environmentId === id) ?? [];
+  const profiles =
+    roster.data?.captains.filter(
+      (c) => c.environmentId === id && visibleCaptain(c, projects, config),
+    ) ?? [];
   const technical = profiles.find((c) => c.role === "technical");
   const isSelected = (c: Captain) => props.selectedKey === id + ":" + c.threadId;
   const projectProfiles = profiles.filter((c) => c.role !== "technical");
@@ -264,7 +274,13 @@ function Host(
     registry.update(captains.revision(id), (n) => n + 1);
     open({ environmentId: id, threadId: captain.threadId }, captain.name);
   };
-  const change = async (project: CoordinatorProject, host: ScopedProjectRef, enabled: boolean) => {
+  const change = async (
+    project: CoordinatorProject,
+    host: ScopedProjectRef,
+    enabled: boolean,
+    deleted?: ThreadId,
+  ) => {
+    setRecovery(null);
     if (pending.current || !registry.get(captains.access(home.environmentId))?.configure) return;
     const controller = new AbortController();
     pending.current = controller;
@@ -273,7 +289,7 @@ function Host(
     const result = await runAtomCommand(
       registry,
       captains.coordinator,
-      { home, project, host, enabled },
+      { home, project, host, enabled, ...(deleted ? { deleted } : {}) },
       { signal: controller.signal, reportFailure: false },
     );
     pending.current = null;
@@ -283,6 +299,7 @@ function Host(
     if (result._tag === "Failure") {
       const cause = squashAtomCommandFailure(result);
       setError(cause instanceof Error ? cause.message : copy.failure);
+      if (enabled) setRecovery(coordinatorRecovery(project, host, cause));
     } else if (
       result.value &&
       registry.get(captains.access(home.environmentId))?.home === home.threadId &&
@@ -367,6 +384,14 @@ function Host(
       ) : null}
       {projectProfiles.filter((c) => c.pinned).map((c) => row(c))}
       {error ? <Row title={error} danger /> : null}
+      {recovery && access.configure ? (
+        <Row
+          title={copy.replaceCoordinator}
+          detail={recovery.project.title}
+          disabled={busy}
+          onPress={() => void change(recovery.project, recovery.host, true, recovery.deleted)}
+        />
+      ) : null}
       {access.projects && roster.data && (local || unpinned.length > 0) ? (
         <>
           <Row

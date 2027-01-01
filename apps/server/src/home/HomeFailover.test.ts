@@ -1186,6 +1186,20 @@ it.effect.each([false, true])(
       expect(error.message).toContain("active project");
       yield* a.sql`INSERT INTO captain_routes(home_id,thread_id,request_id,worker_id,role,delivery_run_id)
       VALUES(${primary},${homeThreadId},'delivered',${backup},'technical','original-run')`;
+      yield* routing.configure({
+        homeThreadId,
+        coordinator: {
+          ...choice,
+          enabled: false,
+          threadId: ThreadId.make("captain:missing"),
+        },
+      });
+      // A previous promotion can leave both a stale opt-in and an overlapping host.
+      for (const key of [choice.key, "old-key"]) {
+        const stale = { ...choice, key, enabled: true, threadId: "captain:stale" };
+        yield* b.sql`INSERT INTO project_coordinators(home_id,project_key,route_json)
+          VALUES(${backup},${key},${JSON.stringify(stale)})`;
+      }
       if (before) {
         yield* a.service.configure(offer);
         yield* b.service.configure({ ...incoming, sessionId: b.caller.sessionId });
@@ -1207,7 +1221,7 @@ it.effect.each([false, true])(
         (yield* promoted.select(next, replay, false, null).pipe(Effect.flip)).message,
       ).toContain("previous Home");
       expect((yield* promoted.read()).coordinators).toMatchObject([
-        { host, threadId: "captain:missing" },
+        { host, enabled: false, threadId: "captain:missing" },
       ]);
       yield* promoted.select(next, task, false, null).pipe(Effect.flip);
       expect(

@@ -293,9 +293,14 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           yield* sql`DELETE FROM captain_workers WHERE home_id=${here}`;
           for (const row of rows) yield* sql`INSERT INTO captain_workers ${sql.insert(row)}`;
-          // The new Home keeps the original host. Its own worker grants still apply.
-          for (const route of replica.coordinators ?? []) {
-            yield* sql`INSERT OR IGNORE INTO project_coordinators(home_id,project_key,route_json)
+          // Only the current checkpoint grants opt-ins. For a legacy checkpoint, keep any
+          // saved destinations disabled so re-enabling cannot silently switch hosts.
+          const routes =
+            replica.coordinators ??
+            (yield* coordinatorRoutes(sql, here)).map((route) => ({ ...route, enabled: false }));
+          yield* sql`DELETE FROM project_coordinators WHERE home_id=${here}`;
+          for (const route of routes) {
+            yield* sql`INSERT INTO project_coordinators(home_id,project_key,route_json)
               VALUES(${here},${route.key},${yield* encodeRoute(route)})`;
           }
           if (replica.appearance)

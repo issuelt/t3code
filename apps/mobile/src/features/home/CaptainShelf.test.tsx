@@ -11,6 +11,7 @@ import {
   finishThreadMessageJump,
   pendingThreadMessageJump,
 } from "@t3tools/client-runtime/thread-message-jump";
+import { HomeUnavailableError } from "@t3tools/contracts/home";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/models";
 import * as Atom from "effect/reactivity/Atom";
@@ -77,14 +78,14 @@ function setup(selectedKey: string | null = null) {
   const container = document.createElement("div");
   const root = createRoot(container);
   const connected = Atom.make<readonly EnvironmentId[]>([environmentId, peer]).pipe(Atom.keepAlive);
-  const config = (modern: boolean, routing = modern) =>
+  const config = (modern: boolean, routing = modern, shared = modern) =>
     ({
       settings: { home: { threadId: home.threadId } },
       environment: {
         capabilities: {
           captainHome: modern,
           captainProjects: modern,
-          sharedCoordinators: modern,
+          sharedCoordinators: shared,
           captainRouting: routing,
           captainReceipts: modern,
         },
@@ -142,6 +143,7 @@ function setup(selectedKey: string | null = null) {
     activity: "Activity",
     projects: "Projects",
     disableCoordinator: "Disable coordinator",
+    replaceCoordinator: "Replace deleted coordinator",
     enableCoordinator: "Enable coordinator",
     handed: (name: string) => "Sent to " + name,
     unavailable: "Unavailable",
@@ -271,6 +273,54 @@ it("keeps projects folded, opens existing chats directly and only ensures Techni
   expect(view.container.textContent).toBe("Classic");
 });
 
+it("hides .245 scratch coordinators but keeps pinned specialists", async () => {
+  using view = setup(scopedThreadKey(coordinator));
+  const dispatch = calls.getMockImplementation()!;
+  view.registry.set(
+    view.configs,
+    new Map([
+      [
+        environmentId,
+        {
+          ...view.config(true, true, false),
+          scratchWorkspaceRoot: "/example",
+        },
+      ],
+    ]),
+  );
+  calls.mockImplementation((tag, arg) => {
+    const value = dispatch(tag, arg);
+    if (tag !== "captain.list") return value;
+    return {
+      ...value,
+      captains: [
+        {
+          ...coordinator,
+          projectId,
+          role: "coordinator",
+          name: "Scratch",
+          pinned: true,
+          status: "attention",
+        },
+        {
+          ...coordinator,
+          projectId,
+          threadId: "specialist",
+          role: "specialist",
+          pinned: true,
+          name: "Specialist",
+          status: "idle",
+        },
+      ],
+    };
+  });
+  await view.render(view.shelf);
+  expect(view.container.textContent).toContain("Specialist");
+  expect(view.container.textContent).not.toContain("Scratch");
+  await view.click("Projects");
+  expect(view.container.textContent).not.toContain("Example");
+});
+
 it("opens the saved host directly, then opts out and reuses its exact thread", async () => {
   using view = setup();
   const dispatch = calls.getMockImplementation()!;
@@ -302,6 +352,55 @@ it("opens the saved host directly, then opts out and reuses its exact thread", a
   });
   expect(saved).toMatchObject({ enabled: true, threadId: coordinator.threadId });
   expect(view.open).toHaveBeenCalledTimes(2);
+});
+
+it("requires confirmation after deletion and only accepts the verified successor", async () => {
+  using view = setup();
+  const dispatch = calls.getMockImplementation()!;
+  const host = { environmentId, projectId };
+  const saved = {
+    key: "saved",
+    host,
+    members: [host],
+    threadId: coordinator.threadId,
+    enabled: false,
+  };
+  const replacement = ThreadId.make("captain:replacement");
+  let verified = false;
+  calls.mockImplementation((tag, arg) => {
+    const value = dispatch(tag, arg);
+    if (tag === "captain.routing") return { ...value, coordinators: [saved] };
+    if (tag !== "captain.ensure") return value;
+    if (!arg.input.replaceDeleted)
+      throw new HomeUnavailableError({
+        message: "Deleted",
+        deletedCoordinator: coordinator.threadId,
+      });
+    return {
+      ...value,
+      threadId: replacement,
+      ...(verified ? { replacesThreadId: coordinator.threadId } : {}),
+    };
+  });
+  await view.render(view.shelf);
+  await view.click("Projects");
+  await view.click("Example");
+  expect(view.container.textContent).toContain("Replace deleted coordinator");
+  await view.click("Replace deleted coordinator");
+  expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.configure");
+  expect(view.open).not.toHaveBeenCalled();
+  verified = true;
+  await view.click("Example");
+  await view.click("Replace deleted coordinator");
+  expect(calls).toHaveBeenCalledWith("captain.configure", {
+    environmentId,
+    input: {
+      homeThreadId: home.threadId,
+      replacesThreadId: coordinator.threadId,
+      coordinator: { ...saved, enabled: true, threadId: replacement },
+    },
+  });
+  expect(view.open).toHaveBeenCalledWith({ environmentId, threadId: replacement }, "Example");
 });
 
 it("opens a specialist's paired blocker without expanding Projects or starting work", async () => {

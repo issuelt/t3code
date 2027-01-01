@@ -416,7 +416,7 @@ import {
   CaptainActivityResult,
   CaptainListInput,
   CaptainListResult,
-  Captain,
+  CaptainEnsureResult,
   CaptainEnsureInput,
   CaptainSetInput,
   HomeActivityInput,
@@ -2381,7 +2381,7 @@ const WsCaptainListRpc = Rpc.make(WS_METHODS.captainList, {
 
 const WsCaptainEnsureRpc = Rpc.make(WS_METHODS.captainEnsure, {
   payload: CaptainEnsureInput,
-  success: Captain,
+  success: CaptainEnsureResult,
   error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
 });
 

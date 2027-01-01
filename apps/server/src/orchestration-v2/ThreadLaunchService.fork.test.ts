@@ -1382,10 +1382,24 @@ it.effect(
       });
       assert.isFalse((yield* service.list()).captains.some((item) => item.threadId === a.threadId));
       yield* service.consult(home, task).pipe(Effect.flip);
-      yield* service.ensure({ ...optIn, expectedThreadId: a.threadId }).pipe(Effect.flip);
+      const reopen = { ...optIn, expectedThreadId: a.threadId };
+      const deleted = yield* service.ensure(reopen).pipe(Effect.flip);
+      assert.equal(deleted.deletedCoordinator, a.threadId);
+      const recover = { ...reopen, replaceDeleted: true } as const;
+      yield* service.ensure({ ...recover, expectedThreadId: technical.threadId }).pipe(Effect.flip);
+      yield* sql`CREATE TRIGGER lose_recovery BEFORE UPDATE OF active ON captains
+        WHEN NEW.role='coordinator' AND NEW.active=1 BEGIN SELECT RAISE(ABORT, 'lost activation'); END`;
+      yield* service.ensure(recover).pipe(Effect.flip);
+      yield* sql`DROP TRIGGER lose_recovery`;
       const [replacement, again] = yield* Effect.all(
-        [service.ensure(optIn), service.ensure(optIn)],
+        [service.ensure(recover), service.ensure(recover)],
         { concurrency: 2 },
+      );
+      assert.equal(replacement.replacesThreadId, a.threadId);
+      assert.equal(again.replacesThreadId, a.threadId);
+      assert.equal(
+        (yield* service.ensure(reopen).pipe(Effect.flip)).deletedCoordinator,
+        a.threadId,
       );
       assert.notEqual(replacement.threadId, a.threadId);
       assert.equal(again.threadId, replacement.threadId);

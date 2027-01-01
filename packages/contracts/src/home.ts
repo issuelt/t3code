@@ -148,7 +148,7 @@ export type HomeThreadResult = typeof HomeThreadResult.Type;
 
 export class HomeUnavailableError extends Schema.TaggedError<HomeUnavailableError>()(
   "HomeUnavailableError",
-  { message: Schema.String },
+  { message: Schema.String, deletedCoordinator: Schema.optionalKey(ThreadId) },
 ) {}
 
 // Fleet operations: what Home can do in any environment.
@@ -483,7 +483,13 @@ export const CaptainListResult = Schema.Struct({
 });
 export type CaptainListResult = typeof CaptainListResult.Type;
 const CaptainRole = Schema.Literals(["technical", "coordinator"]);
+export const CaptainEnsureResult = Schema.Struct({
+  ...Captain.fields,
+  replacesThreadId: Schema.optionalKey(ThreadId),
+});
+export type CaptainEnsureResult = typeof CaptainEnsureResult.Type;
 export const CaptainEnsureInput = Schema.Struct({
+  replaceDeleted: Schema.optionalKey(Schema.Literal(true)),
   optIn: Schema.optionalKey(Schema.Literal(true)),
   expectedThreadId: Schema.optionalKey(ThreadId),
   role: CaptainRole,

@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   CaptainRouting,
   CaptainConfigureInput,
@@ -9,11 +9,13 @@ import {
   HomeUnavailableError,
   type Captain,
   type CaptainEnsureInput,
+  type CaptainEnsureResult,
 } from "@t3tools/contracts/home";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type { EnvironmentProject } from "./models.ts";
-import { deriveRepositoryRelativeProjectPath } from "./projectGrouping.ts";
+import { coordinatorRepositoryKey } from "@t3tools/shared/repositoryProjects";
 import { isScratchProject, withoutHomeProjects } from "./projects.ts";
 import type { AtomCommand } from "./runtime.ts";
 
@@ -23,6 +25,43 @@ export interface CoordinatorProject {
   members: ScopedProjectRef[];
   hosts: ScopedProjectRef[];
   route: CoordinatorRoute | undefined;
+}
+
+export function visibleCaptain(
+  captain: Captain,
+  projects: readonly EnvironmentProject[],
+  config: ServerConfig | undefined,
+) {
+  if (captain.role !== "coordinator") return true;
+  const project = projects.find(
+    (p) => p.environmentId === captain.environmentId && p.id === captain.projectId,
+  );
+  // Legacy hosts can still return pinned Scratch roles. Wait for their project snapshot.
+  return project
+    ? !isScratchProject(project, config?.scratchWorkspaceRoot)
+    : config?.environment.capabilities.sharedCoordinators === true;
+}
+
+export type CoordinatorRecovery = {
+  project: CoordinatorProject;
+  host: ScopedProjectRef;
+  deleted: ThreadId;
+};
+
+const isHomeUnavailable = Schema.is(HomeUnavailableError);
+
+export function coordinatorRecovery(
+  project: CoordinatorProject,
+  host: ScopedProjectRef,
+  cause: unknown,
+): CoordinatorRecovery | null {
+  if (
+    !isHomeUnavailable(cause) ||
+    !cause.deletedCoordinator ||
+    (project.route?.threadId && cause.deletedCoordinator !== project.route.threadId)
+  )
+    return null;
+  return { project, host, deleted: cause.deletedCoordinator };
 }
 
 export function coordinatorProjects(
@@ -44,16 +83,11 @@ export function coordinatorProjects(
     )
       continue;
     const ref = { environmentId: p.environmentId, projectId: p.id };
-    const path = deriveRepositoryRelativeProjectPath(p);
-    const key =
-      p.repositoryIdentity && path !== null
-        ? JSON.stringify(["repo", p.repositoryIdentity.canonicalKey, path])
-        : JSON.stringify(["project", p.environmentId, p.id]);
-    const route = routing.coordinators?.find(
-      (r) =>
-        r.key === key ||
+    const key = coordinatorRepositoryKey(p) ?? JSON.stringify(["project", p.environmentId, p.id]);
+    const route =
+      routing.coordinators?.find((r) =>
         r.members.some((m) => m.environmentId === p.environmentId && m.projectId === p.id),
-    );
+      ) ?? routing.coordinators?.find((r) => r.key === key);
     const group: CoordinatorProject = groups.get(route?.key ?? key) ?? {
       key: route?.key ?? key,
       title: p.title,
@@ -78,19 +112,32 @@ type Command<I, A, E> = AtomCommand<{ environmentId: EnvironmentId; input: I }, 
 
 export function coordinatorCommand<E, F>(
   configure: Command<CaptainConfigureInput, CaptainRouting, E>,
-  ensure: Command<CaptainEnsureInput, Captain, F>,
+  ensure: Command<CaptainEnsureInput, CaptainEnsureResult, F>,
 ): AtomCommand<
-  { home: ScopedThreadRef; project: CoordinatorProject; host: ScopedProjectRef; enabled: boolean },
+  {
+    home: ScopedThreadRef;
+    project: CoordinatorProject;
+    host: ScopedProjectRef;
+    enabled: boolean;
+    deleted?: ThreadId;
+  },
   ScopedThreadRef | null,
   E | F | HomeUnavailableError
 > {
   return {
     label: "captain.coordinator",
-    run: Effect.fn("Coordinator.change")(function* (registry, { home, project, host, enabled }) {
-      const save = (coordinator: CoordinatorRoute) =>
+    run: Effect.fn("Coordinator.change")(function* (
+      registry,
+      { home, project, host, enabled, deleted },
+    ) {
+      const save = (coordinator: CoordinatorRoute, replacesThreadId?: ThreadId) =>
         configure.run(registry, {
           environmentId: home.environmentId,
-          input: { homeThreadId: home.threadId, coordinator },
+          input: {
+            homeThreadId: home.threadId,
+            coordinator,
+            ...(replacesThreadId ? { replacesThreadId } : {}),
+          },
         });
       const previous = project.route;
       if (!enabled) {
@@ -105,7 +152,11 @@ export function coordinatorCommand<E, F>(
           role: "coordinator",
           projectId: host.projectId,
           optIn: true,
-          ...(previous?.threadId ? { expectedThreadId: previous.threadId } : {}),
+          ...(deleted
+            ? { expectedThreadId: deleted, replaceDeleted: true as const }
+            : previous?.threadId
+              ? { expectedThreadId: previous.threadId }
+              : {}),
         },
       });
       if (
@@ -113,12 +164,14 @@ export function coordinatorCommand<E, F>(
         captain.projectId !== host.projectId ||
         captain.role !== "coordinator" ||
         captain.status === "unavailable" ||
-        (previous?.threadId && previous.threadId !== captain.threadId)
+        (deleted
+          ? captain.replacesThreadId !== deleted || captain.threadId === deleted
+          : previous?.threadId && previous.threadId !== captain.threadId)
       )
         return yield* new HomeUnavailableError({
           message: "The project coordinator is unavailable.",
         });
-      yield* save({ ...choice, enabled: true, threadId: captain.threadId });
+      yield* save({ ...choice, enabled: true, threadId: captain.threadId }, deleted);
       return { environmentId: host.environmentId, threadId: captain.threadId };
     }),
   };

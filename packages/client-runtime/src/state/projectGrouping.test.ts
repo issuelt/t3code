@@ -626,7 +626,8 @@ it("excludes three No project roots and Home, and only shares a coordinator acro
       {
         key: first.key,
         host,
-        members: first.members,
+        // Only the host existed at opt-in. A later read-only clone still opens the saved chat.
+        members: [host],
         enabled: true,
         threadId: ThreadId.make("captain:shared"),
       },
@@ -636,7 +637,7 @@ it("excludes three No project roots and Home, and only shares a coordinator acro
     all.filter((p) => p.environmentId === environmentId),
     configs,
     saved,
-    new Set([environmentId]),
+    new Set(),
   );
   expect(disconnected).toMatchObject([{ hosts: [], route: { host, threadId: "captain:shared" } }]);
 });

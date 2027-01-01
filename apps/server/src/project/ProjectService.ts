@@ -177,7 +177,7 @@ export class ProjectService extends Context.Service<
     readonly delete: (input: ProjectDeleteInput) => Effect.Effect<Project, ProjectServiceError>;
     readonly getById: (
       projectId: ProjectId,
-      options?: { readonly includeDeleted?: boolean },
+      options?: { readonly includeDeleted?: boolean; readonly resolveRepository?: boolean },
     ) => Effect.Effect<Option.Option<Project>, ProjectOperationError>;
     readonly getByWorkspaceRoot: (
       workspaceRoot: string,
@@ -550,10 +550,29 @@ export const make = Effect.gen(function* () {
     return yield* hydrate(row.value);
   });
 
+  const catalogProject = (row: ProjectStore.ProjectRow) =>
+    // A catalog lookup needs repository identities. Refreshing every project's folders
+    // here competes with turn startup for the same filesystem workers.
+    projectEnrichment.getAvailable(row.workspaceRoot).pipe(
+      Effect.map((enrichment) => toProject(row, enrichment)),
+      Effect.filterOrElse(
+        (project) => project.repositoryIdentity !== null,
+        (project) =>
+          projectEnrichment
+            .readRepositoryIdentity(project.workspaceRoot)
+            .pipe(Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity }))),
+      ),
+    );
+
   const getById: ProjectService["Service"]["getById"] = Effect.fn("ProjectService.getById")(
     function* (projectId, options) {
       const row = yield* readRow(projectId, options);
-      return Option.isNone(row) ? Option.none() : Option.some(yield* hydrate(row.value));
+      if (Option.isNone(row)) return Option.none();
+      return Option.some(
+        yield* options?.resolveRepository && row.value.deletedAt === null
+          ? catalogProject(row.value)
+          : hydrate(row.value),
+      );
     },
   );
 
@@ -1129,23 +1148,9 @@ export const make = Effect.gen(function* () {
   const listPage: ProjectService["Service"]["listPage"] = Effect.fn("ProjectService.listPage")(
     function* ({ cursor, limit }) {
       const rows = yield* listRows({ page: { cursor, limit: limit + 1 } });
-      const projects = yield* Effect.forEach(
-        rows.slice(0, limit),
-        (row) =>
-          // A catalog lookup needs repository identities. Refreshing every project's folders
-          // here competes with turn startup for the same filesystem workers.
-          projectEnrichment.getAvailable(row.workspaceRoot).pipe(
-            Effect.map((enrichment) => toProject(row, enrichment)),
-            Effect.filterOrElse(
-              (project) => project.repositoryIdentity !== null,
-              (project) =>
-                projectEnrichment
-                  .readRepositoryIdentity(project.workspaceRoot)
-                  .pipe(Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity }))),
-            ),
-          ),
-        { concurrency: 8 },
-      );
+      const projects = yield* Effect.forEach(rows.slice(0, limit), catalogProject, {
+        concurrency: 8,
+      });
       return { projects, nextCursor: rows.length > limit ? cursor + limit : null };
     },
   );

@@ -203,7 +203,11 @@ export const make = Effect.gen(function* () {
               (!previous && threadId) ||
               (previous &&
                 (!sameProject(previous.host, host) ||
-                  (previous.threadId && previous.threadId !== threadId))) ||
+                  (previous.threadId &&
+                    previous.threadId !== threadId &&
+                    (previous.enabled ||
+                      !enabled ||
+                      input.replacesThreadId !== previous.threadId)))) ||
               saved.some(
                 (r) =>
                   r.key !== key && r.members.some((a) => members.some((b) => sameProject(a, b))),
@@ -269,6 +273,7 @@ export const make = Effect.gen(function* () {
     input: CaptainConsultInput,
     allowLinks: boolean,
     runId: RunId | null,
+    resolveKey?: (ref: ScopedProjectRef) => Effect.Effect<string | undefined, HomeUnavailableError>,
   ) {
     const { role, clientRequestId, environmentId } = input;
     const privateAdvice = role === "coordinator" && !!input.message && !input.task;
@@ -289,13 +294,22 @@ export const make = Effect.gen(function* () {
     const here = yield* environment.getEnvironmentId;
     if (actor.environmentId !== here || !isHomeThreadId(actor.threadId))
       return yield* new HomeUnavailableError({ message: "Only local Home can route a task." });
-    const route = input.projectId
-      ? (yield* coordinatorRoutes(sql, here)).find((r) =>
-          r.members.some(
-            (m) => m.environmentId === (environmentId ?? here) && m.projectId === input.projectId,
-          ),
-        )
-      : undefined;
+    const routes = input.projectId ? yield* coordinatorRoutes(sql, here) : [];
+    const origin = environmentId ?? here;
+    let route = routes.find((r) =>
+      r.members.some((m) => m.environmentId === origin && m.projectId === input.projectId),
+    );
+    // A clone may have joined after opt-in. Resolve it at dispatch without changing membership.
+    if (
+      !route &&
+      input.projectId &&
+      resolveKey &&
+      routes.length &&
+      (origin === here || allowLinks)
+    ) {
+      const key = yield* resolveKey({ environmentId: origin, projectId: input.projectId });
+      if (key) route = (yield* coordinatorRoutes(sql, here)).find((r) => r.key === key);
+    }
     if (role === "coordinator" && (!route?.enabled || !route.threadId))
       return yield* new HomeUnavailableError({
         message: "Enable a coordinator for this active project in Home first.",

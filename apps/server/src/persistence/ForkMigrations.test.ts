@@ -1,3 +1,5 @@
+import createCaptains from "./ForkMigrations/013_Captains.ts";
+import addProjects from "./ForkMigrations/015_CaptainProjects.ts";
 import createFailover from "./ForkMigrations/017_HomeFailover.ts";
 import trackDispatch from "./ForkMigrations/019_HomeDispatch.ts";
 import createActivity from "./ForkMigrations/006_HomeActivity.ts";
@@ -65,6 +67,7 @@ const expectUpstreamHistoryAndTaskGraphs = Effect.gen(function* () {
       "HomeDispatch",
       "RetiredCaptainPairs",
       "ProjectCoordinators",
+      "CoordinatorRecovery",
     ],
   );
   const tables = yield* sql`SELECT name FROM sqlite_master WHERE name = 'task_graphs'`;
@@ -74,6 +77,25 @@ const expectUpstreamHistoryAndTaskGraphs = Effect.gen(function* () {
 const memory = NodeSqliteClient.layer({ filename: ":memory:" });
 
 describe("fork migrations", () => {
+  it.effect("keeps .245 pins and history without opting any project into routing", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* createCaptains;
+      yield* addProjects;
+      yield* sql`INSERT INTO captains(thread_id,name,job,shape,color,face,active,revision,role,project_id,pinned)
+        VALUES ('legacy','Project coordinator','job','disk','red','pixel',1,4,'coordinator','scratch',1)`;
+      yield* sql`INSERT INTO captain_messages(home_environment_id,home_thread_id,environment_id,thread_id,sender,kind,text,request_id,part)
+        VALUES ('here','home:1','here','legacy','home','private','context','one','request')`;
+      yield* migrateAll;
+      assert.deepStrictEqual(
+        yield* sql`SELECT thread_id,revision,pinned,replaces_thread_id FROM captains`,
+        [{ thread_id: "legacy", revision: 4, pinned: 1, replaces_thread_id: null }],
+      );
+      assert.deepStrictEqual(yield* sql`SELECT text FROM captain_messages`, [{ text: "context" }]);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM project_coordinators`, []);
+    }).pipe(Effect.provide(memory)),
+  );
+
   it.effect("keeps an older witness reservation and its key fenced across upgrades", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

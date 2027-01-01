@@ -187,6 +187,11 @@ it.effect("resolves only the requested active project page in creation order", (
         new Set(yield* Ref.get(inspected)),
         new Set(["/work/page-0", "/work/page-2", "/work/page-sentinel"]),
       );
+      const late = yield* service.getById(ProjectId.make("page:5"), { resolveRepository: true });
+      assert.equal(
+        Option.getOrThrow(late).repositoryIdentity?.canonicalKey,
+        "example.test/work/page-5",
+      );
       const second = yield* service.listPage({ cursor: first.nextCursor!, limit: 2 });
       assert.deepEqual(
         second.projects.map((project) => project.id),

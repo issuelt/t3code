@@ -1,3 +1,5 @@
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { useEffect, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
@@ -13,6 +15,9 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import {
   coordinatorCommand,
   coordinatorProjects,
+  visibleCaptain,
+  coordinatorRecovery,
+  type CoordinatorRecovery,
   type CoordinatorProject,
 } from "@t3tools/client-runtime/state/coordinators";
 import { environmentServerConfigsAtom } from "~/state/server";
@@ -259,7 +264,14 @@ function Roster({
       : null;
   const [view, setView] = useState<"crew" | "activity" | "editor" | null>(null);
   const [selected, setSelected] = useState<ThreadId>();
-  const captains = query.data?.captains.filter((c) => c.environmentId === environmentId) ?? [];
+  const projects = useProjects();
+  const config = useAtomValue(environmentServerConfigsAtom).get(environmentId);
+  const currentProject =
+    projectId && projects.find((p) => p.environmentId === environmentId && p.id === projectId);
+  const captains =
+    query.data?.captains.filter(
+      (c) => c.environmentId === environmentId && visibleCaptain(c, projects, config),
+    ) ?? [];
   const editingHome = !!leader && selected === leader.threadId;
   const profile = editingHome ? leader : captains.find((c) => c.threadId === selected);
   const shell = useQuietThreadShell(
@@ -480,20 +492,22 @@ function Roster({
         </button>
       ))}
       {visible.map(renderCaptain)}
-      {write && projectId && (
-        <Button
-          size="sm-touch"
-          variant="ghost-muted"
-          disabled={!query.data}
-          onClick={() => {
-            setSelected(undefined);
-            setView("editor");
-          }}
-        >
-          <PlusIcon />
-          <T>New captain</T>
-        </Button>
-      )}
+      {write &&
+        currentProject &&
+        !isScratchProject(currentProject, config?.scratchWorkspaceRoot) && (
+          <Button
+            size="sm-touch"
+            variant="ghost-muted"
+            disabled={!query.data}
+            onClick={() => {
+              setSelected(undefined);
+              setView("editor");
+            }}
+          >
+            <PlusIcon />
+            <T>New captain</T>
+          </Button>
+        )}
       <Dialog
         open={view !== null && (selected === undefined || !!current)}
         onOpenChange={(v) => {
@@ -632,6 +646,7 @@ function ProjectCaptains({
   const configs = useAtomValue(environmentServerConfigsAtom);
   const all = useProjects();
   const writable = useEnvironmentsWithScope(target.choices, AuthOrchestrationOperateScope);
+  const [recovery, setRecovery] = useState<CoordinatorRecovery | null>(null);
   const run = useAtomCommand(changeCoordinator, { reportFailure: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -640,15 +655,24 @@ function ProjectCaptains({
   if (!routing) return null;
   const groups = coordinatorProjects(all, configs, routing, writable);
   if (!groups.length) return null;
-  const change = async (project: CoordinatorProject, host: ScopedProjectRef, enabled: boolean) => {
+  const change = async (
+    project: CoordinatorProject,
+    host: ScopedProjectRef,
+    enabled: boolean,
+    deleted?: ThreadId,
+  ) => {
+    setRecovery(null);
     if (busy) return;
     setBusy(true);
     setError("");
-    const result = await run({ home, project, host, enabled });
+    const result = await run({ home, project, host, enabled, ...(deleted ? { deleted } : {}) });
     setBusy(false);
     target.refresh();
-    if (result._tag === "Failure") setError(formatEnvironmentQueryError(result.cause, resolve));
-    else if (result.value) props.onOpen(result.value);
+    if (result._tag === "Failure") {
+      setError(formatEnvironmentQueryError(result.cause, resolve));
+      if (enabled)
+        setRecovery(coordinatorRecovery(project, host, squashAtomCommandFailure(result)));
+    } else if (result.value) props.onOpen(result.value);
   };
   const label = (host: ScopedProjectRef) =>
     routing.workers.find((w) => w.environmentId === host.environmentId)?.label ??
@@ -670,6 +694,17 @@ function ProjectCaptains({
         <p role="alert" className="text-xs text-destructive">
           {error}
         </p>
+      )}
+      {recovery && (
+        <Button
+          size="sm-touch"
+          variant="ghost-muted"
+          disabled={busy}
+          onClick={() => void change(recovery.project, recovery.host, true, recovery.deleted)}
+        >
+          <T>Replace deleted coordinator</T>
+          <span className="truncate">{recovery.project.title}</span>
+        </Button>
       )}
       {groups.map((project) => {
         const { route } = project;

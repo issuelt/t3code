@@ -308,9 +308,19 @@ it.effect(
       yield* save({ ...enabled, enabled: false });
       peer = link;
       yield* resumed.select(home, project, true, null).pipe(Effect.flip);
-      yield* save(enabled);
+      const recover = {
+        homeThreadId: home.threadId,
+        coordinator: { ...enabled, threadId: ThreadId.make("captain:replacement") },
+        replacesThreadId: enabled.threadId,
+      };
+      yield* resumed
+        .configure({ ...recover, replacesThreadId: ThreadId.make("wrong") })
+        .pipe(Effect.flip);
+      yield* resumed.configure(recover);
+      yield* resumed.configure(recover);
+      yield* save(enabled).pipe(Effect.flip);
       expect((yield* resumed.select(home, project, true, null)).coordinator?.threadId).toBe(
-        enabled.threadId,
+        recover.coordinator.threadId,
       );
     }).pipe(Effect.provide(layer(() => [peer])));
   },

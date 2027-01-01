@@ -9,6 +9,7 @@ import {
 import {
   type Captain,
   type CaptainEnsureInput,
+  type CaptainEnsureResult,
   type CaptainProfile,
   type CaptainActivityInput,
   type CaptainActivityItem,
@@ -74,7 +75,9 @@ export class CaptainService extends Context.Service<
     readonly list: (
       input?: CaptainListInput,
     ) => Effect.Effect<CaptainListResult, HomeUnavailableError>;
-    readonly ensure: (input: CaptainEnsureInput) => Effect.Effect<Captain, HomeUnavailableError>;
+    readonly ensure: (
+      input: CaptainEnsureInput,
+    ) => Effect.Effect<CaptainEnsureResult, HomeUnavailableError>;
     readonly set: (
       input: CaptainSetInput,
     ) => Effect.Effect<CaptainListResult, HomeUnavailableError>;
@@ -288,7 +291,13 @@ const make = Effect.gen(function* () {
   });
 
   const ensureRole = Effect.fn("CaptainService.ensure")(function* (
-    { role, projectId: requested, optIn, expectedThreadId: expected }: CaptainEnsureInput,
+    {
+      role,
+      projectId: requested,
+      optIn,
+      expectedThreadId: expected,
+      replaceDeleted,
+    }: CaptainEnsureInput,
     explicit = true,
   ) {
     if (role === "coordinator" && explicit && !optIn)
@@ -302,7 +311,8 @@ const make = Effect.gen(function* () {
           role === "technical"
             ? sql`role='technical'`
             : sql`role='coordinator' AND project_id=${requested!}`;
-        const read = sql<ProfileRow>`SELECT ${fields} FROM captains WHERE ${key}`.pipe(
+        const read = sql<ProfileRow & { replacesThreadId: ThreadId | null }>`SELECT ${fields},
+          replaces_thread_id AS replacesThreadId FROM captains WHERE ${key}`.pipe(
           Effect.map((rows) => rows[0]),
           Effect.mapError(storage),
         );
@@ -328,9 +338,24 @@ const make = Effect.gen(function* () {
         const project = found.value;
         if (role === "coordinator" && (yield* folders.isScratchProject(projectId)))
           return yield* fail("Choose a project outside Scratch.");
+        // Only an explicit recovery may resume a replacement after a lost launch or Home reply.
+        const replacing = explicit && role === "coordinator" && !!expected && replaceDeleted;
+        const resumed = replacing && existing?.replacesThreadId === expected;
+        if (
+          explicit &&
+          role === "coordinator" &&
+          expected &&
+          existing?.replacesThreadId === expected &&
+          !resumed
+        )
+          return yield* new HomeUnavailableError({
+            message: "The coordinator was deleted. Resume its replacement on the same host?",
+            deletedCoordinator: expected,
+          });
         if (
           role === "coordinator" &&
-          (!explicit || expected) &&
+          (!explicit || expected || replaceDeleted) &&
+          !resumed &&
           (!expected || !existing || existing.threadId !== expected || existing.active !== 1)
         )
           return yield* fail("Open the enabled coordinator in Home first.");
@@ -338,7 +363,8 @@ const make = Effect.gen(function* () {
           return yield* fail("Choose a project outside Home.");
         if (existing?.active === 1) {
           const captain = yield* describe(existing);
-          if (captain && captain.status !== "unavailable") return captain;
+          if (captain && captain.status !== "unavailable")
+            return resumed ? { ...captain, replacesThreadId: expected } : captain;
         }
         const deleted =
           existing &&
@@ -348,8 +374,13 @@ const make = Effect.gen(function* () {
           ))[0];
         if (existing?.active === 1 && !deleted)
           return yield* fail("The original captain thread is unavailable.");
-        if (deleted && (!explicit || expected))
+        if (deleted && (!explicit || resumed))
           return yield* fail("Open the role to replace the deleted captain thread.");
+        if (deleted && role === "coordinator" && !replacing)
+          return yield* new HomeUnavailableError({
+            message: "The coordinator was deleted. Create a new conversation on the same host?",
+            deletedCoordinator: existing.threadId,
+          });
         const defaults = resolveProjectSettings(current, projectId, project).settings;
         const homeModel = available(home) ? home.modelSelection : null;
         const modelSelection =
@@ -398,7 +429,8 @@ const make = Effect.gen(function* () {
           const replacement = ThreadId.make(
             "captain:" + (yield* random.uuidV4().pipe(Effect.orDie)),
           );
-          yield* sql`UPDATE captains SET thread_id=${replacement}, active=0,revision=revision+1
+          yield* sql`UPDATE captains SET thread_id=${replacement}, replaces_thread_id=${existing.threadId},
+            active=0,revision=revision+1
             WHERE thread_id=${existing.threadId} AND revision=${existing.revision}`.pipe(
             Effect.mapError(storage),
           );
@@ -428,7 +460,9 @@ const make = Effect.gen(function* () {
         yield* sql`UPDATE captains SET active=1 WHERE thread_id=${threadId}`.pipe(
           Effect.mapError(storage),
         );
-        return captain;
+        return replacing && reserved.replacesThreadId === expected
+          ? { ...captain, replacesThreadId: expected }
+          : captain;
       }),
     );
   }, Effect.scoped);

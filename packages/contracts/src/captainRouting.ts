@@ -39,7 +39,11 @@ export const CaptainRouting = Schema.Struct({
 export type CaptainRouting = typeof CaptainRouting.Type;
 
 export const CaptainConfigureInput = Schema.Union([
-  Schema.Struct({ coordinator: CoordinatorRoute, homeThreadId: ThreadId }),
+  Schema.Struct({
+    coordinator: CoordinatorRoute,
+    homeThreadId: ThreadId,
+    replacesThreadId: Schema.optionalKey(ThreadId),
+  }),
   Schema.Struct({
     coordinationOnly: Schema.Boolean,
     workers: Schema.Array(WorkerSetting),

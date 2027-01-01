@@ -237,6 +237,7 @@ export function useCaptainUI() {
     projects: m(msg("Projects")),
     enableCoordinator: m(msg("Enable coordinator")),
     disableCoordinator: m(msg("Disable coordinator")),
+    replaceCoordinator: m(msg("Replace deleted coordinator")),
     more: m(msg("Show more")),
     retry: m(msg("Try again")),
     failure: m(msg("Could not load Home.")),
