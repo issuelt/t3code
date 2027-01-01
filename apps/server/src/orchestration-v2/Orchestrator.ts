@@ -20758,9 +20758,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const task of openTasks) {
       // A cancelled task does not wait for the work its cancel is stopping.
       const cancelled = task.cancelledRunId !== undefined;
+      // Nor does one its parent stopped wait for a message only the user can release.
+      const stoppedWithParent =
+        progress.onlyAwaitsUserRun && task.completionDelivery?.state === "disposed";
       if (
         task.id === forkedFrom.nodeId &&
-        (cancelled ? cancelAwaitsWork : progress.state !== "result_available")
+        (cancelled ? cancelAwaitsWork : progress.state !== "result_available" && !stoppedWithParent)
       )
         continue;
       yield* finalizeAppOwnedSubagentTask(childControls, {
@@ -22344,6 +22347,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
         return yield* replayCommandReceipt(command, receipt.value);
+      }
+      // A parent's Stop also ends its task in a child that an earlier Stop left nothing to do in.
+      if (command.type === "thread.stop" && command.stopDelegatedTasks === false) {
+        yield* threadReactions.run(
+          command.threadId,
+          parentUpdates.run(command.threadId, updateDelegatedParentTask(command.threadId)),
+        );
       }
       return {
         sequence: resultSequence,
