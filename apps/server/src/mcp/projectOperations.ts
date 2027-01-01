@@ -19,6 +19,7 @@ import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { withVisibleDel } from "../orchestration-v2/ContextHandoffDelivery.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Project from "../project/ProjectService.ts";
@@ -177,7 +178,12 @@ export const searchThreads = Effect.fn("mcp.searchThreads")(function* (
       : {}),
     matches: matches.map((match) => ({
       ...match,
-      link: formatThreadLink({ environmentId, threadId: match.threadId }, match.title),
+      title: withVisibleDel(match.title),
+      link: formatThreadLink(
+        { environmentId, threadId: match.threadId },
+        withVisibleDel(match.title),
+      ),
+      ...(match.snippet === undefined ? {} : { snippet: withVisibleDel(match.snippet) }),
     })),
   };
 });

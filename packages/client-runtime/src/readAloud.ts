@@ -18,6 +18,7 @@ import {
   prepareSpeechSynthesis,
   speakSpeechMath,
   startSpeechSynthesis,
+  stopSpeechSynthesis,
 } from "./voice-input/index.ts";
 import { markdownMathRanges } from "@t3tools/shared/markdownMath";
 import {
@@ -434,7 +435,12 @@ export function createEnvironmentReadAloud(options: {
         }),
         signal,
       );
+      // Ends a stopped reading at once: tunnels report its closed requests late. Environments
+      // without this answer 404 and end it once its requests close.
+      const cancel = () => void options.run(stopSpeechSynthesis(prepared, token)).catch(() => {});
+      if (signal.aborted) cancel();
       signal.throwIfAborted();
+      signal.addEventListener("abort", cancel, { once: true });
       // Audio a provider already sped up plays at 1×; later speed changes are relative to it.
       return {
         url,

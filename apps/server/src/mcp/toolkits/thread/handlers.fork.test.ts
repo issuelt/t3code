@@ -42,6 +42,7 @@ const layer = McpToolAccess.HandlersLayer.layer(ThreadHandlers.layer).pipe(
             instanceId,
             driver: ProviderDriverKind.make("codex"),
             getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+            needsOwnTurn: ({ text }) => Effect.succeed(text.startsWith("$review")),
             planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
             openSession: () => Effect.die("No provider turn runs in this test."),
           },
@@ -164,7 +165,8 @@ it.effect(
       const refused = yield* call("t3_thread_organize", { threadId, action: "settle" });
       expect(refused).toMatchObject({
         code: "orchestration_error",
-        message: `Thread ${threadId} has a queued message. Send it or remove it from the queue before settling. t3_queue with this threadId lists it; cancel removes it.`,
+        message:
+          "This thread has a queued message. Send it or remove it from the queue before settling. t3_queue with this threadId lists it; cancel removes it.",
       });
       expect(yield* call("t3_queue", { threadId, action: "list" })).toEqual({
         items: [{ queuedRunId: queued!.id, text: "queued", truncated: false }],
@@ -199,5 +201,30 @@ it.effect("t3_queue cannot park an agent promotion for a turn that cannot steer 
       message: expect.stringContaining("stays queued"),
     });
     expect((yield* runs(threadId))[1]?.steerWhenReadyRunId).toBeUndefined();
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("t3_queue interrupts for a queued skill only with the current attempt's consent", () =>
+  Effect.gen(function* () {
+    const user = { createdBy: "user", creationSource: "web" } as const;
+    yield* create(callerId);
+    yield* send(callerId, "caller", user, "start_immediately");
+    yield* create(threadId);
+    yield* send(threadId, "first", user, "start_immediately");
+    yield* send(threadId, "$review changes", user, "queue_after_active");
+    const [first, queued] = yield* runs(threadId);
+    const promote = {
+      threadId,
+      action: "promote_to_steer",
+      queuedRunId: queued!.id,
+      targetRunId: first!.id,
+    };
+    expect(yield* call("t3_queue", promote)).toMatchObject({
+      message: expect.stringContaining("stays queued"),
+    });
+    expect(
+      yield* call("t3_queue", { ...promote, restartForSkillAttemptId: first!.activeAttemptId }),
+    ).toHaveProperty("sequence");
+    expect((yield* runs(threadId))[0]?.status).toBe("interrupted");
   }).pipe(Effect.provide(layer)),
 );

@@ -1,10 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import { appCommitUrl, COMMIT_TAP_COUNT } from "@t3tools/client-runtime/app-commit";
 import { storeReviewUrl } from "@t3tools/client-runtime/app-store";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import { msg } from "gt-i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Platform } from "nitro-ui-core";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
@@ -43,6 +44,8 @@ export function AboutScreen() {
   const m = useMessages();
   const storeUpdate = useStoreUpdate();
   const runningUpdate = runningForkUpdate();
+  const versionTaps = useRef(0);
+  const [commitShown, setCommitShown] = useState(false);
   const isAndroid = Platform.OS === "android";
   return (
     <SettingsPage>
@@ -62,6 +65,10 @@ export function AboutScreen() {
           icon="info.circle"
           title={m(msg("Version"))}
           detail={runningUpdate ?? t3Platform().appVersion()}
+          onPress={() => {
+            versionTaps.current += 1;
+            if (versionTaps.current === COMMIT_TAP_COUNT) setCommitShown(true);
+          }}
         />
         {runningUpdate === null ? null : (
           <GroupedRow
@@ -70,6 +77,15 @@ export function AboutScreen() {
             detail={t3Platform().appVersion()}
           />
         )}
+        {commitShown && T3_COMMIT ? (
+          <GroupedRow
+            icon="git.commit"
+            title={m(msg({ context: "a git commit" })`Commit`)}
+            detail={T3_COMMIT}
+            chevron
+            onPress={() => openUrl(appCommitUrl(T3_COMMIT))}
+          />
+        ) : null}
         {storeUpdate === null ? null : (
           <GroupedRow
             icon="arrow.down.circle"

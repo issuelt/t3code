@@ -12,6 +12,7 @@ on:
       - .github/workflows/fork-nitro-android.yml
       - .github/fork-nitro/**
       - apps/mobile-nitro/android/**
+      - apps/mobile-nitro/Modules/*/android/**
       # fork-nitro-ota-proof.yml tests the APK of this run.
       - .github/workflows/fork-nitro-ota-proof.yml
       - .github/fork/publish-ota.cjs

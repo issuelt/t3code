@@ -58,6 +58,7 @@ function keyboardEvent(key: string, modifiers: KeyboardEventInit = {}): Keyboard
 const skillTrigger = { kind: "skill", query: "te", rangeStart: 0, rangeEnd: 3 } as const;
 
 function menuHandler(overrides: Partial<Parameters<typeof composerCommandKeyHandler>[0]> = {}) {
+  let activeId: string | null = null;
   const input: Parameters<typeof composerCommandKeyHandler>[0] = {
     composerRichTextEnabled: true,
     hasSoftwareKeyboard: false,
@@ -94,20 +95,18 @@ function menuHandler(overrides: Partial<Parameters<typeof composerCommandKeyHand
         { id: "second", type: "slash-command", command: "model", label: "Model", description: "" },
       ],
     },
-    activeComposerMenuItemRef: { current: null },
+    readActiveComposerMenuItemId: () => activeId,
     setComposerDraftPrompt: vi.fn(),
     setComposerCursor: vi.fn(),
     setComposerTrigger: vi.fn(),
-    setComposerHighlightedItemId: vi.fn(),
+    clearComposerHighlight: vi.fn(),
     dismissComposerTrigger: vi.fn(),
     nudgeComposerMenuHighlight: (key) => {
-      const id = nudgeComposerMenuItemId({
+      activeId = nudgeComposerMenuItemId({
         key,
         items: input.composerMenuItemsRef.current,
-        highlightedItemId: input.activeComposerMenuItemRef.current?.id ?? null,
+        highlightedItemId: input.readActiveComposerMenuItemId() ?? null,
       });
-      input.activeComposerMenuItemRef.current =
-        input.composerMenuItemsRef.current.find((item) => item.id === id) ?? null;
     },
     onSelectComposerItem: vi.fn(),
     resolveActiveComposerTrigger: () => ({ trigger: skillTrigger }),
@@ -130,7 +129,7 @@ describe("composer menu keyboard navigation", () => {
       ]),
     });
     expect(handle(keyboardEvent("n", { ctrlKey: true }))).toBe(true);
-    expect(input.activeComposerMenuItemRef.current?.id).toBe("first");
+    expect(input.readActiveComposerMenuItemId()).toBe("first");
     expect(input.submitComposer).not.toHaveBeenCalled();
   });
 
@@ -140,16 +139,18 @@ describe("composer menu keyboard navigation", () => {
   ])("routes Control+%s through %s navigation", (key, arrow) => {
     const { input, handle } = menuHandler();
     expect(handle(keyboardEvent(key, { ctrlKey: true }))).toBe(true);
-    expect(input.activeComposerMenuItemRef.current?.id).toBe(key === "n" ? "first" : "second");
+    expect(input.readActiveComposerMenuItemId()).toBe(key === "n" ? "first" : "second");
     const arrows = menuHandler();
     expect(arrows.handle(keyboardEvent(arrow))).toBe(true);
-    expect(input.activeComposerMenuItemRef.current).toEqual(
-      arrows.input.activeComposerMenuItemRef.current,
+    expect(input.readActiveComposerMenuItemId()).toEqual(
+      arrows.input.readActiveComposerMenuItemId(),
     );
     expect(handle(keyboardEvent(key, { ctrlKey: true }))).toBe(true);
-    expect(input.activeComposerMenuItemRef.current?.id).toBe(key === "n" ? "second" : "first");
+    expect(input.readActiveComposerMenuItemId()).toBe(key === "n" ? "second" : "first");
     expect(handle(keyboardEvent(key, { ctrlKey: true }))).toBe(true);
-    const selected = input.activeComposerMenuItemRef.current;
+    const selected = input.composerMenuItemsRef.current.find(
+      (item) => item.id === input.readActiveComposerMenuItemId(),
+    );
     expect(selected?.id).toBe(key === "n" ? "first" : "second");
     expect(handle(keyboardEvent("Enter"))).toBe(true);
     expect(input.onSelectComposerItem).toHaveBeenCalledExactlyOnceWith(selected);
@@ -169,7 +170,7 @@ describe("composer menu keyboard navigation", () => {
     for (const key of ["n", "p"]) {
       expect(handle(keyboardEvent(key, modifiers))).toBe(false);
     }
-    expect(input.activeComposerMenuItemRef.current).toBeNull();
+    expect(input.readActiveComposerMenuItemId()).toBeNull();
   });
 
   it("leaves Control+N/P alone outside the menu and without selectable results", () => {
@@ -180,7 +181,7 @@ describe("composer menu keyboard navigation", () => {
     expect(handle(keyboardEvent("p", { ctrlKey: true }))).toBe(false);
     const literal = menuHandler({ isLiteralPendingAnswer: true });
     expect(literal.handle(keyboardEvent("n", { ctrlKey: true }))).toBe(false);
-    expect(input.activeComposerMenuItemRef.current).toBeNull();
-    expect(literal.input.activeComposerMenuItemRef.current).toBeNull();
+    expect(input.readActiveComposerMenuItemId()).toBeNull();
+    expect(literal.input.readActiveComposerMenuItemId()).toBeNull();
   });
 });

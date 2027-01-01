@@ -459,6 +459,8 @@ Java_expo_modules_t3terminal_GhosttyBridge_nativeSnapshot(JNIEnv* env, jclass,
 
   ByteWriter cells(full ? static_cast<size_t>(cols) * rows * 14 : 0);
   uint16_t changed_rows = 0;
+  std::vector<uint8_t> utf8;
+  std::vector<uint32_t> codepoints;
   uint16_t written_rows = 0;
   while (written_rows < rows &&
          ghostty_render_state_row_iterator_next(session->row_iterator)) {
@@ -502,9 +504,9 @@ Java_expo_modules_t3terminal_GhosttyBridge_nativeSnapshot(JNIEnv* env, jclass,
       ghostty_render_state_row_cells_get(
           session->row_cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN,
           &grapheme_count);
-      std::vector<uint8_t> utf8;
+      utf8.clear();
       if (grapheme_count > 0) {
-        std::vector<uint32_t> codepoints(grapheme_count);
+        codepoints.assign(grapheme_count, 0);
         GhosttyCodepointBuffer buffer{};
         buffer.ptr = codepoints.data();
         buffer.cap = codepoints.size();

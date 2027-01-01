@@ -1000,11 +1000,6 @@ it.effect(
                   {
                     type: "turn_item.updated",
                     driver,
-                    turnItem: suppressedChildAssistantTurnItem,
-                  },
-                  {
-                    type: "turn_item.updated",
-                    driver,
                     turnItem: unrelatedChildTurnItem,
                   },
                   { type: "subagent.updated", driver, subagent: runningMember },
@@ -1012,6 +1007,12 @@ it.effect(
                   { type: "node.updated", driver, node: runningMemberRoot },
                   { type: "node.updated", driver, node: foreignChildNode },
                   { type: "turn_item.updated", driver, turnItem: foreignChildTurnItem },
+                  // A new call in the child thread would flush the partial paragraph before Stop.
+                  {
+                    type: "turn_item.updated",
+                    driver,
+                    turnItem: suppressedChildAssistantTurnItem,
+                  },
                   rootTerminalEvent(ids, "interrupted"),
                   {
                     type: "subagent.updated",

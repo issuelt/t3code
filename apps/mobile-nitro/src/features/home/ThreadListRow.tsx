@@ -88,6 +88,7 @@ import { environmentServerConfigsAtom, useNowAfter } from "../../state/threadLis
 import { useDelayedStatus } from "../../lib/useDelayedStatus.ts";
 import { RECONNECTING_LABEL_DELAY_MS } from "@t3tools/client-runtime/delayed-status";
 import { environmentThreadShells, warmThread } from "../../state/threads.ts";
+import { TABULAR_FONT } from "../../ui/fonts.ts";
 import { type MenuEntry, ContextMenu } from "../../ui/ContextMenu.tsx";
 import { Icon, preloadIcons } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
@@ -645,7 +646,13 @@ function Duration(props: {
   );
   if (!active) return null;
   return (
-    <Text fontSize={13} fontWeight="bold" color={props.color} style={props.style}>
+    <Text
+      font={TABULAR_FONT}
+      fontSize={13}
+      fontWeight="bold"
+      color={props.color}
+      style={props.style}
+    >
       {formatWorkingDurationLabel(shownMs, m)}
     </Text>
   );
