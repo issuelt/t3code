@@ -109,7 +109,7 @@ export function createVoiceCall(
     waiting = true;
     phase("speaking");
     void readAloudController
-      .start(playbackId, text, atCurrentSpeed(voice))
+      .start(playbackId, text, atCurrentSpeed(voice), "call")
       .catch(() => {})
       .then(() => {
         if (current !== generation || !waiting) return;
@@ -161,7 +161,7 @@ export function createVoiceCall(
   const replies = callReplies(say, () => {
     if (signal.aborted) return;
     stopReminder();
-    phase("listening");
+    if (!readAloudController.isReading(playbackId)) phase("listening");
   });
 
   type Audio = Float32Array<ArrayBuffer>[];
