@@ -489,7 +489,7 @@ describe("MuseAdapter", () => {
     (approved) =>
       Effect.gen(function* () {
         const fake = yield* makeMuse();
-        const { harness, thread } = yield* openMuse(fake);
+        const { harness, thread } = yield* openMuse(fake, { runtimePolicy: askingPolicy });
         const { turn, nativeId } = yield* startTurn(thread, fake);
         yield* fake.emit("item/started", {
           item: {
