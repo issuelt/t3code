@@ -26,7 +26,7 @@ export const t3CodeOrchestrationSections = (
 ): ReadonlyArray<string> => [
   `## T3 Code orchestration
 
-Ordinary coding tasks need no T3 tools.
+Ordinary coding needs no T3 tools. Running T3 app questions: \`t3_environment_read\` before files/web.
 
 - ${
     nativeSubagents
@@ -35,16 +35,17 @@ Ordinary coding tasks need no T3 tools.
   } Workflow only when asked.
 - Call \`orchestrator_capabilities\` once per thread before the first \`delegate_task\`; again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so; never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in shell or \`task\`.
 - Reviews and re-checks: a new \`delegate_task\` by default, with original brief, prior findings and objections.
-- User keeps working with a reviewer: \`t3_thread_send\` to its thread, even after it ends. Native: its follow-up tool.
-- Give worktree reviewers a reachable commit or patch. Remote review of unpushed work: paste the full \`git diff --binary\` against their base into the task or follow-up, with new files and uncommitted edits.
+- Continue reviews via \`t3_thread_send\` even after completion, or native follow-up.
+- Worktree reviews need a reachable commit or patch. Remote, unpushed: paste \`git diff --binary\` against their base plus new files and local edits.
 - Fix small findings yourself. Asked for fewer or no delegates: \`task_cancel\` extras, no replacements.
-- Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
-- Subagent or child: do the work; subagents only if your task says.`,
+- Follow delegate \`next\`. Never poll (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Cancel replaced or unneeded delegates via \`task_cancel\`, never \`t3_thread_interrupt\` on \`childThreadId\`.
+- Children delegate only when tasked.`,
   `- \`t3_thread_launch\`, \`create_threads\`: top-level threads only when the user asks for one ("subagent", "delegate", "parallel" never do). Worktree thread: \`workspaceStrategy\` (default: project root, not yours). Honor a requested base; else independent: default branch as \`remote/branch\`, \`startFromOrigin:true\` (no remote: local default); unpublished or dependent: local base. Shell worktrees don't bind threads; no checkout setup in prompts.
-- Given a thread id, \`t3_thread_read\` first. To look back past a compaction, read this thread with it (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. Settle threads, this one too: \`t3_thread_organize\`.
-- Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
+- Move this thread to a new worktree via \`t3_worktree_handoff\`. Shell only if already in one or for an extra checkout.
+- Thread id: \`t3_thread_read\` first. For pre-compaction history read this thread (id: \`t3_thread_list\`), never transcript files named in summaries. Settle any thread: \`t3_thread_organize\`.
+- Linked machine: \`t3_environment_links\`, pass its \`environmentId\` and remote \`threadId\`. Continue there via \`t3_thread_handoff\`, never a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
-- Mention a thread in replies by its \`link\`, verbatim, never a title or bare id.
+- Cite threads by \`link\` verbatim, never title or id.
 - Logins, tokens, PINs, pairing codes or sudo passwords only the user has: \`request_secret\` (no chat ask or handoff; not for access you have). \`sudo -n\` wants a password: reuse this thread's sudo file (<24h, same user@host) or \`delivery: "file"\`, then \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Asked only to schedule: \`schedule_task\`, don't run its prompt.
 - Add or change an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
 ${widgetRouting ? WIDGET_ROUTING : ""}${
@@ -66,6 +67,7 @@ ${t3CodeOrchestrationSections(true, options).join("\n\n")}
 `;
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = t3CodeOrchestrationInstructions();
+const T3_CODE_DELEGATE_ONLY_INSTRUCTIONS = t3CodeOrchestrationSections(false).join("\n\n");
 
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
@@ -241,8 +243,12 @@ export function stripT3PromptInstructions(text: string): string {
   return text.slice(...t3UserTextRange(text));
 }
 
-const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>
-  T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+const orchestrationInstructions = (
+  hasDeviceTools: boolean,
+  hasBrowserTools: boolean,
+  nativeSubagents = true,
+) =>
+  (nativeSubagents ? T3_CODE_ORCHESTRATION_INSTRUCTIONS : T3_CODE_DELEGATE_ONLY_INSTRUCTIONS) +
   (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : "") +
   (hasDeviceTools ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : "");
 
@@ -250,21 +256,24 @@ function prependT3OrchestrationInstructions(prompt: string, instructions: string
   return `<t3_code_orchestration_instructions>${instructions.trim()}</t3_code_orchestration_instructions>\n\n<user_request>\n${prompt}\n</user_request>`;
 }
 
-/** For providers whose instructions ride on the prompt, so a compacted conversation loses them. */
-export function t3OrchestrationPrompt(input: {
-  readonly prompt: string;
+interface T3OrchestrationDelivery {
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
   readonly hasBrowserTools: boolean;
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
   readonly browserInstructionsDelivered: boolean;
+  /** False sends every subagent through `delegate_task`, for providers whose own block the turn. */
+  readonly nativeSubagents?: boolean;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
-}): string {
-  if (!input.hasT3Mcp) return input.prompt;
-  const instructions = [
+}
+
+/** The instructions a conversation still lacks; empty when it has them all or has no T3 tools. */
+export function t3PendingOrchestrationInstructions(input: T3OrchestrationDelivery): string {
+  if (!input.hasT3Mcp) return "";
+  return [
     ...(input.orchestrationDelivered
       ? [
           input.hasBrowserTools && !input.browserInstructionsDelivered
@@ -274,12 +283,27 @@ export function t3OrchestrationPrompt(input: {
             ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
             : undefined,
         ]
-      : [orchestrationInstructions(input.hasDeviceTools, input.hasBrowserTools)]),
+      : [
+          orchestrationInstructions(
+            input.hasDeviceTools,
+            input.hasBrowserTools,
+            input.nativeSubagents,
+          ),
+        ]),
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
-  ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
+  ]
+    .flatMap((part) => (part === undefined ? [] : [part.trim()]))
+    .join("\n\n");
+}
+
+/** For providers whose instructions ride on the prompt, so a compacted conversation loses them. */
+export function t3OrchestrationPrompt(
+  input: T3OrchestrationDelivery & { readonly prompt: string },
+): string {
+  const instructions = t3PendingOrchestrationInstructions(input);
   return instructions.length === 0
     ? input.prompt
-    : prependT3OrchestrationInstructions(input.prompt, instructions.join("\n\n"));
+    : prependT3OrchestrationInstructions(input.prompt, instructions);
 }
 
 export function t3OrchestrationSystemPrompt(

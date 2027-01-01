@@ -13,6 +13,7 @@ import {
   type ScheduledTaskId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import { GitCommandError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
@@ -168,6 +169,8 @@ type PreparationInput = Pick<
   | "projectCheckStartedAt"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string };
+  /** This launch just made the thread's Scratch folder, so it holds no repository yet. */
+  readonly newScratchFolder?: boolean;
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
   readonly askedByAgent?: { readonly threadId: ThreadId | undefined };
 };
@@ -318,6 +321,18 @@ export class ThreadLaunchService extends Context.Service<
     /** True only when the project's folder is known not to be a Git repository. */
     readonly isNonGitProject: (projectId: ProjectId) => Effect.Effect<boolean>;
     /**
+     * Admits a delegated child into another project as `launch` admits a thread. Returns the
+     * child's own folder when that project is No project.
+     */
+    readonly admitChild: (input: {
+      readonly commandId: CommandId;
+      readonly projectId: ProjectId;
+      readonly text: string;
+    }) => Effect.Effect<
+      string | undefined,
+      OrchestrationDispatchCommandError | ManagedProjectFolders.ScratchFolderError
+    >;
+    /**
      * The repositories a worktree child gets in a project with several: those of the task folder
      * at `parentWorktreePath`, else every one, since an agent cannot choose them. Fails when that
      * leaves none of them.
@@ -396,7 +411,11 @@ const make = Effect.gen(function* () {
       : Effect.succeed(strategy.branch ?? null);
   const preparationScope = yield* Scope.make("sequential");
   const scheduledLaunches = yield* Ref.make<ReadonlySet<CommandId>>(new Set());
-  yield* Effect.addFinalizer(() => Scope.close(preparationScope, Exit.void));
+  let shuttingDown = false;
+  yield* Effect.addFinalizer(() => {
+    shuttingDown = true;
+    return Scope.close(preparationScope, Exit.void);
+  });
 
   const mapError =
     (input: PreparationInput, operation: ThreadLaunchError["operation"], threadId?: ThreadId) =>
@@ -1097,10 +1116,11 @@ const make = Effect.gen(function* () {
       // Do not rewrite reused worktrees; that could undo the original branch rename.
       if (reused === undefined) {
         // An existing worktree launched without a branch records its checkout's. Kept out of
-        // `branch` so a checkout on a temporary branch is not renamed below.
+        // `branch` so a checkout on a temporary branch is not renamed below. A new Scratch
+        // folder has none, and a Git probe there can hold the run in preparing on a slow host.
         const recordedBranch =
           branch ??
-          (worktreePath === null
+          (worktreePath === null || input.newScratchFolder === true
             ? null
             : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
         yield* threads
@@ -1609,12 +1629,15 @@ const make = Effect.gen(function* () {
           runId === null && holdsWorkspace && !Cause.hasInterruptsOnly(cause)
             ? setupTracker.failWorkspace(threadId, failureDetail(Cause.squash(cause)))
             : Effect.void,
-          failPreparedRun(
-            input,
-            threadId,
-            runId,
-            Cause.hasInterruptsOnly(cause) ? "Worktree setup cancelled." : Cause.squash(cause),
-          ),
+          // Recovery decides what a shutdown leaves: a workflow step's setup runs again.
+          shuttingDown && Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : failPreparedRun(
+                input,
+                threadId,
+                runId,
+                Cause.hasInterruptsOnly(cause) ? "Worktree setup cancelled." : Cause.squash(cause),
+              ),
         ),
       ),
       Effect.ignoreCause,
@@ -1946,6 +1969,7 @@ const make = Effect.gen(function* () {
               commandId,
               ...askedBy,
               workspaceStrategy: preparationStrategy,
+              newScratchFolder: workspaceStrategy !== input.workspaceStrategy,
               ...(committedThread.linkOrigin === undefined
                 ? {}
                 : { linkOrigin: committedThread.linkOrigin }),
@@ -1988,9 +2012,15 @@ const make = Effect.gen(function* () {
       const workspacePreparation = run?.workspacePreparation;
       if (run?.status !== "preparing" || workspacePreparation === undefined) return;
       if (!(yield* reservePreparation(input.commandId))) return;
-      yield* scheduleRunPreparation(input, thread, run, workspacePreparation).pipe(
-        Effect.onError(() => releasePreparation(input.commandId)),
-      );
+      // Commands of an attempt a restart cut are already recorded, so each attempt needs its own ids.
+      const commandId = CommandId.make(`${input.commandId}:prepare:${yield* randomUuidV4}`);
+      yield* scheduleRunPreparation(
+        { ...input, commandId },
+        thread,
+        run,
+        workspacePreparation,
+        input.commandId,
+      ).pipe(Effect.onError(() => releasePreparation(input.commandId)));
     }).pipe(Effect.exit);
     if (Exit.isFailure(scheduled)) {
       yield* failPreparedRun(
@@ -2037,6 +2067,7 @@ const make = Effect.gen(function* () {
     thread: OrchestrationV2ThreadProjection["thread"],
     run: OrchestrationV2ThreadProjection["runs"][number],
     workspacePreparation: ThreadLaunchWorkspaceStrategy,
+    reservation: CommandId,
   ) {
     const { messages } = yield* threads.getThreadRecords(input.threadId, ["messages"], {
       messageIds: [run.userMessageId],
@@ -2079,6 +2110,7 @@ const make = Effect.gen(function* () {
       },
       input.threadId,
       run.id,
+      reservation,
     );
   });
 
@@ -2145,8 +2177,22 @@ const make = Effect.gen(function* () {
         : undefined;
     });
 
+  const admitChild: ThreadLaunchService["Service"]["admitChild"] = Effect.fn(
+    "ThreadLaunchService.admitChild",
+  )(function* ({ commandId, projectId, text }) {
+    yield* ProjectCloneTracker.rejectCommandsDuringClone(cloneTracker, {
+      type: "thread.create",
+      projectId,
+    });
+    const threadId = ids.derive.delegatedTaskThread({ commandId });
+    return Option.getOrUndefined(
+      yield* managedFolders.folderForThread({ projectId, threadId, text }),
+    );
+  });
+
   return ThreadLaunchService.of({
     launch,
+    admitChild,
     checkWorktreeBase,
     isNonGitProject,
     childWorktreeRepositories,

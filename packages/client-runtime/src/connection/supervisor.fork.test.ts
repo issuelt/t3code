@@ -222,7 +222,8 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
       entry,
       checkRoute,
       (route) => connectRoute(route.target, reportProgress),
-      undefined,
+      "responsive",
+      (ms) => Effect.sleep(ms),
       connectOptions,
     );
   });

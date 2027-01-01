@@ -3,7 +3,9 @@ import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isSentWhileWaiting } from "@t3tools/shared/orchestrationV2Timeline";
+import * as Effect from "effect/Effect";
 
+import { ClaudeBackgroundWorkBlocksQueryReplacementError } from "../src/orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
@@ -1009,4 +1011,42 @@ describe("Spec: Queue and Holds", () => {
       );
     },
   );
+
+  it.effect("[#70392] an agent's message refused for background work is not lost silently", () => {
+    const target = Thread.ref("refused-send-target");
+    const sender = Thread.ref("refused-send-sender");
+    let held = false;
+    return Story.make({
+      name: "agent-send-background-refusal",
+      providers: { codex: { hasPendingBackgroundWork: Effect.succeed(true) } },
+    })(
+      Story.runningTurn(sender, "Tell the other thread"),
+      Story.runningTurn(target, "Start the build"),
+      Story.emit(Provider.backgroundTasks(target, [{ taskId: "build", kind: "command" }])),
+      Story.emit(Provider.turnCompleted(target)),
+      Story.when(
+        Thread.send(target, "PINEAPPLE-42", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: sender,
+          deliveryIntent: "auto",
+        }),
+      ),
+      Story.call(Provider.startTurn, { threadId: target, text: /PINEAPPLE-42/ }),
+      Story.fail(
+        Provider.startTurn,
+        Provider.startError(new ClaudeBackgroundWorkBlocksQueryReplacementError()),
+      ),
+      // Either outcome is fine: the message waits for the work, or its sender hears of the refusal.
+      Story.projection(target, (p) => {
+        held = p.runs.at(-1)?.status !== "failed";
+      }),
+      Story.projection(sender, (p) => {
+        assert.isTrue(
+          held || p.messages.length > 1,
+          "the message failed and its sender was never told",
+        );
+      }),
+    );
+  });
 });
