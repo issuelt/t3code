@@ -154,7 +154,10 @@ function setup(selectedKey: string | null = null) {
     .mockImplementation(
       (
         tag: string,
-        { environmentId: id, input }: { environmentId: string; input: { role?: string } },
+        {
+          environmentId: id,
+          input,
+        }: { environmentId: string; input: { role?: string; coordinator?: unknown } },
       ) => {
         const technical = { ...target, role: "technical", name: "Engineering", status: "idle" };
         switch (tag) {
@@ -168,7 +171,11 @@ function setup(selectedKey: string | null = null) {
               ],
             };
           case "captain.configure":
-            return { workers: [], coordinationOnly: false };
+            return {
+              workers: [],
+              coordinationOnly: false,
+              coordinators: input.coordinator ? [input.coordinator] : [],
+            };
           case "captain.list":
             return {
               home: id === environmentId ? { ...home, name: "Home", status: "idle" } : null,
@@ -238,6 +245,13 @@ function setup(selectedKey: string | null = null) {
 
 it("keeps projects folded, opens existing chats directly and only ensures Technical on tap on the preferred connected host", async () => {
   using view = setup();
+  const dispatch = calls.getMockImplementation()!;
+  const verified = JSON.stringify(["repo", "github.com/example/app", ""]);
+  calls.mockImplementation((tag, arg) => {
+    if (tag === "captain.configure" && arg.input.coordinator.threadId === null)
+      return { coordinators: [{ ...arg.input.coordinator, key: verified }] };
+    return dispatch(tag, arg);
+  });
   await view.render(view.shelf);
   expect(view.container.textContent).not.toContain("Example");
   expect(view.container.textContent).toMatch(/^HomeTechnical/);
@@ -258,7 +272,7 @@ it("keeps projects folded, opens existing chats directly and only ensures Techni
       .map(([, req]) => req.input.coordinator),
   ).toMatchObject([
     { enabled: false, threadId: null },
-    { enabled: true, threadId: coordinator.threadId },
+    { enabled: true, threadId: coordinator.threadId, key: verified },
   ]);
   await view.click("Technical");
   expect(calls).toHaveBeenCalledWith("captain.ensure", {
@@ -333,12 +347,27 @@ it("opens the saved host directly, then opts out and reuses its exact thread", a
     enabled: true,
   };
   calls.mockImplementation((tag, arg) => {
-    if (tag === "captain.configure") saved = arg.input.coordinator;
+    if (tag === "captain.configure")
+      saved = arg.input.coordinator.enabled
+        ? arg.input.coordinator
+        : { ...arg.input.coordinator, revision: 1 };
     const value = dispatch(tag, arg);
     return tag === "captain.routing" ? { ...value, coordinators: [saved] } : value;
   });
   await view.render(view.shelf);
   await view.click("Projects");
+  const activity = Array.from(view.container.querySelectorAll("button")).find(
+    (button) => button.textContent === "Example",
+  )?.nextElementSibling;
+  expect(activity?.getAttribute("aria-label")).toBe("activity");
+  await act(async () => (activity as HTMLButtonElement).click());
+  expect(view.panel).toHaveBeenCalledWith({
+    target: coordinator,
+    home,
+    name: "Example",
+    mode: "activity",
+  });
+  expect(view.open).not.toHaveBeenCalled();
   await view.click("Example");
   expect(view.open).toHaveBeenCalledWith(coordinator, "Example");
   expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
@@ -350,7 +379,7 @@ it("opens the saved host directly, then opts out and reuses its exact thread", a
     environmentId,
     input: { role: "coordinator", projectId, optIn: true, expectedThreadId: coordinator.threadId },
   });
-  expect(saved).toMatchObject({ enabled: true, threadId: coordinator.threadId });
+  expect(saved).toMatchObject({ enabled: true, threadId: coordinator.threadId, revision: 1 });
   expect(view.open).toHaveBeenCalledTimes(2);
 });
 

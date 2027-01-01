@@ -457,6 +457,8 @@ function Profile({
 }
 
 function Projects({
+  home,
+  panel,
   captains,
   Row,
   copy,
@@ -471,19 +473,24 @@ function Projects({
   routing,
   change,
   open,
-}: CaptainUI & {
-  id: EnvironmentId;
-  profiles: readonly Captain[];
-  attention?: Captain;
-  selected?: Captain;
-  limit: number;
-  more: (shown: number) => void;
-  row: (captain: Captain, title?: string) => ReactNode;
-  busy: boolean;
-  routing?: CaptainRouting | null | undefined;
-  change: (project: CoordinatorProject, host: ScopedProjectRef, enabled: boolean) => Promise<void>;
-  open: ShelfProps["open"];
-}) {
+}: CaptainUI &
+  Pick<ShelfProps, "home" | "panel"> & {
+    id: EnvironmentId;
+    profiles: readonly Captain[];
+    attention?: Captain;
+    selected?: Captain;
+    limit: number;
+    more: (shown: number) => void;
+    row: (captain: Captain, title?: string) => ReactNode;
+    busy: boolean;
+    routing?: CaptainRouting | null | undefined;
+    change: (
+      project: CoordinatorProject,
+      host: ScopedProjectRef,
+      enabled: boolean,
+    ) => Promise<void>;
+    open: ShelfProps["open"];
+  }) {
   const all = useAtomValue(captains.projects);
   const configs = useAtomValue(captains.configs);
   const writable = useAtomValue(captains.workers);
@@ -529,6 +536,7 @@ function Projects({
         const route = project.route;
         const host = route?.host;
         const threadId = route?.threadId;
+        const canRead = host && readable.some((r) => r.environmentId === host.environmentId);
         return (
           <Fragment key={project.key}>
             {route?.enabled && host && threadId ? (
@@ -536,7 +544,18 @@ function Projects({
                 <Row
                   title={project.title}
                   detail={label(host)}
-                  disabled={!readable.some((r) => r.environmentId === host.environmentId)}
+                  disabled={!canRead}
+                  activity={
+                    canRead
+                      ? () =>
+                          panel({
+                            home,
+                            target: { environmentId: host.environmentId, threadId },
+                            name: project.title,
+                            mode: "activity",
+                          })
+                      : undefined
+                  }
                   onPress={() =>
                     open({ environmentId: host.environmentId, threadId }, project.title)
                   }

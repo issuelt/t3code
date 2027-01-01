@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 import { ScopedProjectRef } from "./environment.ts";
-import { EnvironmentId, ThreadId, RunId, MessageId } from "./baseSchemas.ts";
+import { EnvironmentId, ThreadId, RunId, MessageId, NonNegativeInt } from "./baseSchemas.ts";
 
 export const CaptainWorkerMode = Schema.Literals(["preferred", "enabled", "paused"]);
 export type CaptainWorkerMode = typeof CaptainWorkerMode.Type;
@@ -26,6 +26,7 @@ const ProjectChoice = Schema.Struct({
 });
 export const CoordinatorRoute = Schema.Struct({
   ...ProjectChoice.fields,
+  revision: Schema.optionalKey(NonNegativeInt),
   threadId: Schema.NullOr(ThreadId),
   enabled: Schema.Boolean,
 });

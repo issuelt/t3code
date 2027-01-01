@@ -1,3 +1,13 @@
+import type { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
+import { Project } from "@t3tools/contracts/project";
+import {
+  coordinatorProjectKey,
+  coordinatorRepositoryKey,
+} from "@t3tools/shared/repositoryProjects";
+import * as Option from "effect/Option";
+import type { PeerCallLimits, PeerMcpClient } from "../peer/PeerMcpClient.ts";
+import type { ProjectService } from "../project/ProjectService.ts";
+import type { HomeFailover } from "./HomeFailover.ts";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -127,6 +137,59 @@ export const coordinatorRoutes = Effect.fn("CaptainRouting.routes")(function* (
   return yield* Effect.forEach(rows, (row) => decodeRoute(row.route_json));
 }, Effect.mapError(storage));
 
+type ResolveKey = (
+  ref: ScopedProjectRef,
+) => Effect.Effect<string | undefined, HomeUnavailableError>;
+
+export const resolveProjectKey = Effect.fn("CaptainRouting.resolveProjectKey")(
+  function* (
+    projects: ProjectService["Service"] | undefined,
+    peers: PeerMcpClient["Service"],
+    sender: OrchestrationV2LinkedSender,
+    limits: PeerCallLimits,
+    { environmentId, projectId }: ScopedProjectRef,
+  ) {
+    let project: Project | undefined;
+    if (environmentId === sender.environmentId) {
+      if (projects)
+        project = Option.getOrUndefined(
+          yield* projects.getById(projectId, { resolveRepository: true }),
+        );
+    } else {
+      project = yield* peers.call({
+        environmentId,
+        tool: "t3_project_read",
+        arguments: { projectId },
+        limits,
+        sender,
+        success: Project,
+      });
+    }
+    if (!project || project.id !== projectId || project.deletedAt || project.archivedAt)
+      return yield* new HomeUnavailableError({ message: "Choose an active project." });
+    return coordinatorRepositoryKey(project);
+  },
+  (effect) =>
+    effect.pipe(
+      Effect.tapError((error) => Effect.logDebug("Coordinator project lookup failed", error)),
+      Effect.mapError(
+        () => new HomeUnavailableError({ message: "Could not verify the project's repository." }),
+      ),
+    ),
+);
+
+// Older reservations may predate repository enrichment. Match their actual host, never a title.
+const findScopedRoute = Effect.fn("CaptainRouting.findScopedRoute")(function* (
+  routes: readonly CoordinatorRoute[],
+  key: string,
+  resolveKey: ResolveKey,
+) {
+  for (const route of routes) {
+    if (route.key !== coordinatorProjectKey(route.host)) continue;
+    if ((yield* resolveKey(route.host)) === key) return route;
+  }
+});
+
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
@@ -169,12 +232,15 @@ export const make = Effect.gen(function* () {
     return yield* snapshot(yield* listed);
   });
 
-  const configure = Effect.fn("CaptainRouting.configure")(function* (input: CaptainConfigureInput) {
+  const configure = Effect.fn("CaptainRouting.configure")(function* (
+    input: CaptainConfigureInput,
+    home?: { guard?: HomeFailover["Service"]["guard"]; resolveKey?: ResolveKey },
+  ) {
     const here = yield* environment.getEnvironmentId;
     const peers = yield* listed;
     if ("coordinator" in input) {
       const route = input.coordinator;
-      const { host, members, threadId, key, enabled } = route;
+      const { host, members, threadId, enabled } = route;
       const current = (yield* settings.getSettings.pipe(Effect.mapError(storage))).home.threadId;
       if (
         !current ||
@@ -193,8 +259,26 @@ export const make = Effect.gen(function* () {
         if (!worker?.eligible)
           return yield* waiting(worker?.reason ?? "The chosen machine is unavailable.");
       }
+      // The app may not have received repository enrichment yet. Resolve it before any launch.
+      let key = route.key;
+      if (!threadId && home?.resolveKey) {
+        const scoped = coordinatorProjectKey(host);
+        const verified = yield* home.resolveKey(host);
+        if (key !== scoped && key !== verified)
+          return yield* new HomeUnavailableError({
+            message: "The project's repository changed. Refresh Home.",
+          });
+        key = verified ?? scoped;
+        if (verified) {
+          const routes = yield* coordinatorRoutes(sql, here);
+          if (!routes.some((route) => route.key === verified)) {
+            const existing = yield* findScopedRoute(routes, verified, home.resolveKey);
+            if (existing) key = existing.key;
+          }
+        }
+      }
       // Reserve before creating a chat. A lost reply or another client cannot choose a second host.
-      yield* sql
+      const save = sql
         .withTransaction(
           Effect.gen(function* () {
             const saved = yield* coordinatorRoutes(sql, here);
@@ -203,6 +287,7 @@ export const make = Effect.gen(function* () {
               (!previous && threadId) ||
               (previous &&
                 (!sameProject(previous.host, host) ||
+                  (enabled && (previous.revision ?? 0) !== (route.revision ?? 0)) ||
                   (previous.threadId &&
                     previous.threadId !== threadId &&
                     (previous.enabled ||
@@ -220,15 +305,23 @@ export const make = Effect.gen(function* () {
               ...members,
               ...(previous?.members ?? []).filter((a) => !members.some((b) => sameProject(a, b))),
             ];
-            const json = yield* encodeRoute({ ...route, members: merged }).pipe(
-              Effect.mapError(storage),
-            );
+            // Disabling invalidates every enable in flight, including retries of a lost reply.
+            const revision = (previous?.revision ?? 0) + (previous?.enabled && !enabled ? 1 : 0);
+            const json = yield* encodeRoute({
+              key,
+              host,
+              enabled,
+              threadId,
+              members: merged,
+              ...(revision ? { revision } : {}),
+            }).pipe(Effect.mapError(storage));
             yield* sql`INSERT INTO project_coordinators(home_id,project_key,route_json)
               VALUES(${here},${key},${json})
               ON CONFLICT(home_id,project_key) DO UPDATE SET route_json=excluded.route_json`;
           }),
         )
         .pipe(Effect.catchTags({ SqlError: () => Effect.fail(storage()) }));
+      yield* home?.guard ? home.guard(current, undefined, save) : save;
       return yield* snapshot(peers);
     }
     const byId = new Map(peers.map((peer) => [peer.environmentId, peer]));
@@ -273,7 +366,7 @@ export const make = Effect.gen(function* () {
     input: CaptainConsultInput,
     allowLinks: boolean,
     runId: RunId | null,
-    resolveKey?: (ref: ScopedProjectRef) => Effect.Effect<string | undefined, HomeUnavailableError>,
+    resolveKey?: ResolveKey,
   ) {
     const { role, clientRequestId, environmentId } = input;
     const privateAdvice = role === "coordinator" && !!input.message && !input.task;
@@ -308,7 +401,18 @@ export const make = Effect.gen(function* () {
       (origin === here || allowLinks)
     ) {
       const key = yield* resolveKey({ environmentId: origin, projectId: input.projectId });
-      if (key) route = (yield* coordinatorRoutes(sql, here)).find((r) => r.key === key);
+      if (key) {
+        const matching =
+          routes.find((r) => r.key === key) ??
+          (yield* findScopedRoute(
+            routes.filter((r) => allowLinks || r.host.environmentId === here),
+            key,
+            resolveKey,
+          ));
+        // Recheck after any peer lookup in case another client just disabled the coordinator.
+        if (matching)
+          route = (yield* coordinatorRoutes(sql, here)).find((r) => r.key === matching.key);
+      }
     }
     if (role === "coordinator" && (!route?.enabled || !route.threadId))
       return yield* new HomeUnavailableError({

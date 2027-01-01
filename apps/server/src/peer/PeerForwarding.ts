@@ -9,8 +9,6 @@ import {
   OrchestratorMcpThreadWaitResult,
   type OrchestratorMcpEnvironmentLinksResult,
 } from "@t3tools/contracts/orchestratorMcp";
-import { Project } from "@t3tools/contracts/project";
-import { coordinatorRepositoryKey } from "@t3tools/shared/repositoryProjects";
 import * as ProjectService from "../project/ProjectService.ts";
 import type { PeerLinkError } from "@t3tools/contracts/peerLink";
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -42,11 +40,7 @@ import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as CaptainRouting from "../home/CaptainRouting.ts";
 import { encodeActivity } from "../home/homeDelivery.ts";
-import {
-  type CaptainConsultInput,
-  HomeUnavailableError,
-  isHomeThreadId,
-} from "@t3tools/contracts/home";
+import { type CaptainConsultInput, isHomeThreadId } from "@t3tools/contracts/home";
 import * as ServerSettings from "../serverSettings.ts";
 
 type Scope = McpInvocationContext.McpInvocationScope;
@@ -474,40 +468,15 @@ const make = Effect.gen(function* () {
       .select(
         { environmentId: scope.environmentId, threadId: caller.id },
         input,
-        scope.linkedEnvironments !== false,
+        scope.linkedEnvironments !== false && links.disabled === undefined,
         caller.activeRunId,
-        ({ environmentId, projectId }) =>
-          Effect.gen(function* () {
-            let project: Project | undefined;
-            if (environmentId === scope.environmentId) {
-              if (Option.isNone(projects)) return;
-              project = Option.getOrUndefined(
-                yield* projects.value.getById(projectId, { resolveRepository: true }),
-              );
-            } else {
-              if (links.disabled !== undefined) return;
-              project = yield* peers.call({
-                environmentId,
-                tool: "t3_project_read",
-                arguments: { projectId },
-                limits,
-                sender: {
-                  environmentId: scope.environmentId,
-                  threadId: caller.id,
-                  title: caller.title,
-                },
-                success: Project,
-              });
-            }
-            if (!project || project.id !== projectId || project.deletedAt || project.archivedAt)
-              return;
-            return coordinatorRepositoryKey(project);
-          }).pipe(
-            Effect.tapError((error) => Effect.logDebug("Coordinator project lookup failed", error)),
-            Effect.mapError(
-              () =>
-                new HomeUnavailableError({ message: "Could not verify the project's repository." }),
-            ),
+        (ref) =>
+          CaptainRouting.resolveProjectKey(
+            Option.getOrUndefined(projects),
+            peers,
+            { environmentId: scope.environmentId, threadId: caller.id, title: caller.title },
+            limits,
+            ref,
           ),
       )
       .pipe(Effect.mapError(routingDenied));

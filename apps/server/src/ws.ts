@@ -5144,7 +5144,16 @@ const layerWsRpc = (
           [WS_METHODS.captainList]: (input) => captains.list(input),
           [WS_METHODS.captainEnsure]: (input) => captains.ensure(input),
           [WS_METHODS.captainRouting]: () => captainRouting.read(),
-          [WS_METHODS.captainConfigure]: (input) => captainRouting.configure(input),
+          [WS_METHODS.captainConfigure]: (input) =>
+            captainRouting.configure(
+              input,
+              "coordinator" in input
+                ? {
+                    guard: failover.guard,
+                    resolveKey: (host) => captains.resolveProjectKey(input.homeThreadId, host),
+                  }
+                : undefined,
+            ),
           [WS_METHODS.homeFailover]: () => failover.status,
           [WS_METHODS.homeFailoverConfigure]: (input) => failover.configure(input),
           [WS_METHODS.captainReceipts]: (input) => captainRouting.receipts(input),

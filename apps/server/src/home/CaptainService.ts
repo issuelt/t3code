@@ -1,3 +1,4 @@
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import {
   CommandId,
   MessageId,
@@ -72,6 +73,10 @@ export const LinkedConsultation = Schema.Struct({
 export class CaptainService extends Context.Service<
   CaptainService,
   {
+    readonly resolveProjectKey: (
+      homeThreadId: ThreadId,
+      host: ScopedProjectRef,
+    ) => Effect.Effect<string | undefined, HomeUnavailableError>;
     readonly list: (
       input?: CaptainListInput,
     ) => Effect.Effect<CaptainListResult, HomeUnavailableError>;
@@ -832,6 +837,15 @@ const make = Effect.gen(function* () {
   }, Effect.scoped);
 
   return CaptainService.of({
+    resolveProjectKey: Effect.fn("CaptainService.resolveProjectKey")((threadId, host) =>
+      CaptainRouting.resolveProjectKey(
+        projects,
+        peers,
+        { environmentId, threadId, title: "Home" },
+        { runtimeMode: "full-access", interactionMode: "default" },
+        host,
+      ),
+    ),
     list,
     ensure: ensureRole,
     set,

@@ -15,7 +15,10 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { EnvironmentProject } from "./models.ts";
-import { coordinatorRepositoryKey } from "@t3tools/shared/repositoryProjects";
+import {
+  coordinatorProjectKey,
+  coordinatorRepositoryKey,
+} from "@t3tools/shared/repositoryProjects";
 import { isScratchProject, withoutHomeProjects } from "./projects.ts";
 import type { AtomCommand } from "./runtime.ts";
 
@@ -72,22 +75,33 @@ export function coordinatorProjects(
 ) {
   const workers = new Map(routing.workers.map((w) => [w.environmentId, w]));
   const groups = new Map<string, CoordinatorProject>();
-  for (const p of withoutHomeProjects(projects, configs)) {
+  const active = withoutHomeProjects(projects, configs).filter((p) => {
     const config = configs.get(p.environmentId);
-    const worker = workers.get(p.environmentId);
-    if (
-      !worker ||
-      p.archivedAt ||
-      !config?.environment.capabilities.sharedCoordinators ||
-      isScratchProject(p, config.scratchWorkspaceRoot)
-    )
-      continue;
+    return (
+      workers.has(p.environmentId) &&
+      !p.archivedAt &&
+      config?.environment.capabilities.sharedCoordinators &&
+      !isScratchProject(p, config.scratchWorkspaceRoot)
+    );
+  });
+  // Index both identities before grouping: a clone can appear before the original host.
+  const byMember = new Map<string, CoordinatorRoute>();
+  const byKey = new Map<string, CoordinatorRoute>();
+  for (const route of routing.coordinators ?? []) {
+    byKey.set(route.key, route);
+    for (const member of route.members) byMember.set(coordinatorProjectKey(member), route);
+  }
+  const rows = active.map((p) => {
+    const scoped = coordinatorProjectKey({ environmentId: p.environmentId, projectId: p.id });
+    const member = byMember.get(scoped);
+    const repo = coordinatorRepositoryKey(p);
+    if (member && repo && !byKey.has(repo) && member.key === scoped) byKey.set(repo, member);
+    return { p, member, key: repo ?? scoped };
+  });
+  for (const { p, member, key } of rows) {
+    const worker = workers.get(p.environmentId)!;
     const ref = { environmentId: p.environmentId, projectId: p.id };
-    const key = coordinatorRepositoryKey(p) ?? JSON.stringify(["project", p.environmentId, p.id]);
-    const route =
-      routing.coordinators?.find((r) =>
-        r.members.some((m) => m.environmentId === p.environmentId && m.projectId === p.id),
-      ) ?? routing.coordinators?.find((r) => r.key === key);
+    const route = member ?? byKey.get(key);
     const group: CoordinatorProject = groups.get(route?.key ?? key) ?? {
       key: route?.key ?? key,
       title: p.title,
@@ -144,8 +158,23 @@ export function coordinatorCommand<E, F>(
         if (previous) yield* save({ ...previous, enabled: false });
         return null;
       }
-      const choice = { key: project.key, host, members: project.members };
-      if (!previous?.threadId) yield* save({ ...choice, enabled: false, threadId: null });
+      const choice = {
+        key: project.key,
+        host,
+        members: project.members,
+        ...(previous?.revision ? { revision: previous.revision } : {}),
+      };
+      if (!previous?.threadId) {
+        const reserved = yield* save({ ...choice, enabled: false, threadId: null });
+        const route = reserved.coordinators?.find(
+          (r) => r.host.environmentId === host.environmentId && r.host.projectId === host.projectId,
+        );
+        if (!route || route.enabled || route.threadId)
+          return yield* new HomeUnavailableError({
+            message: "Refresh Home before enabling this coordinator.",
+          });
+        choice.key = route.key;
+      }
       const captain = yield* ensure.run(registry, {
         environmentId: host.environmentId,
         input: {

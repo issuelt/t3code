@@ -305,12 +305,14 @@ it.effect(
       yield* resumed
         .select(home, { ...project, clientRequestId: "new" }, true, null)
         .pipe(Effect.flip);
-      yield* save({ ...enabled, enabled: false });
+      const disabled = (yield* save({ ...enabled, enabled: false })).coordinators![0]!;
       peer = link;
+      // The second client's in-flight activation was based on the old reservation.
+      expect((yield* Effect.result(save(enabled)))._tag).toBe("Failure");
       yield* resumed.select(home, project, true, null).pipe(Effect.flip);
       const recover = {
         homeThreadId: home.threadId,
-        coordinator: { ...enabled, threadId: ThreadId.make("captain:replacement") },
+        coordinator: { ...disabled, enabled: true, threadId: ThreadId.make("captain:replacement") },
         replacesThreadId: enabled.threadId,
       };
       yield* resumed
@@ -324,4 +326,76 @@ it.effect(
       );
     }).pipe(Effect.provide(layer(() => [peer])));
   },
+);
+
+it.effect("resolves the cold host identity before another clone can reserve the same repo", () =>
+  Effect.gen(function* () {
+    const routing = yield* CaptainRouting.make;
+    yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+    const host = { environmentId: here, projectId: project.projectId };
+    const key = JSON.stringify(["repo", "github.com/example/app", ""]);
+    const reservation = {
+      key: JSON.stringify(["project", here, host.projectId]),
+      host,
+      members: [host],
+      threadId: null,
+      enabled: false,
+    };
+    const saved = yield* routing.configure(
+      { homeThreadId: home.threadId, coordinator: reservation },
+      {
+        resolveKey: () => Effect.succeed(key),
+      },
+    );
+    expect(saved.coordinators).toMatchObject([{ key, host }]);
+    const other = { environmentId: there, projectId: ProjectId.make("late") };
+    const competing = { ...reservation, key, host: other, members: [other] };
+    yield* routing
+      .configure({ homeThreadId: home.threadId, coordinator: competing })
+      .pipe(Effect.flip);
+    expect((yield* routing.read()).coordinators).toHaveLength(1);
+  }).pipe(Effect.provide(layer(() => [link]))),
+);
+
+it.effect(
+  "matches a legacy scoped reservation after Git identifies its host without changing the original chat",
+  () =>
+    Effect.gen(function* () {
+      const routing = yield* CaptainRouting.make;
+      yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+      const host = { environmentId: here, projectId: project.projectId };
+      const key = JSON.stringify(["repo", "github.com/example/app", ""]);
+      const reservation = {
+        key: JSON.stringify(["project", here, host.projectId]),
+        host,
+        members: [host],
+        threadId: null,
+        enabled: false,
+      };
+      const enabled = {
+        ...reservation,
+        enabled: true,
+        threadId: ThreadId.make("captain:existing"),
+      };
+      yield* routing.configure({ homeThreadId: home.threadId, coordinator: reservation });
+      yield* routing.configure({ homeThreadId: home.threadId, coordinator: enabled });
+      const other = { environmentId: there, projectId: ProjectId.make("late") };
+      const resolveKey = () => Effect.succeed(key);
+      const resolved = yield* routing.select(
+        home,
+        { ...project, ...other },
+        true,
+        null,
+        resolveKey,
+      );
+      expect(resolved.coordinator).toEqual({
+        projectId: host.projectId,
+        threadId: enabled.threadId,
+      });
+      const competing = { ...reservation, key, host: other, members: [other] };
+      yield* routing
+        .configure({ homeThreadId: home.threadId, coordinator: competing }, { resolveKey })
+        .pipe(Effect.flip);
+      expect((yield* routing.read()).coordinators).toEqual([enabled]);
+    }).pipe(Effect.provide(layer(() => [link]))),
 );

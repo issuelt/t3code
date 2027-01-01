@@ -633,6 +633,23 @@ it("excludes three No project roots and Home, and only shares a coordinator acro
       },
     ],
   };
+  const cold = {
+    ...saved,
+    coordinators: [
+      {
+        ...saved.coordinators[0]!,
+        key: JSON.stringify(["project", host.environmentId, host.projectId]),
+      },
+    ],
+  };
+  // A clone can be listed before the host which now has its Git identity.
+  const enriched = coordinatorProjects(all, configs, cold, new Set(ids));
+  expect(enriched).toHaveLength(2);
+  expect(enriched[0]).toMatchObject({
+    route: { host, threadId: "captain:shared" },
+    members: first.members,
+    hosts: [host],
+  });
   const disconnected = coordinatorProjects(
     all.filter((p) => p.environmentId === environmentId),
     configs,

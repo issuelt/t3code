@@ -1,5 +1,9 @@
 import { normalizeProjectPathForComparison, isWindowsAbsolutePath, isUncPath } from "./path.ts";
-import { type RepositoryIdentity, repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
+import {
+  type RepositoryIdentity,
+  type ScopedProjectRef,
+  repositoryGroupingKeyOf,
+} from "@t3tools/contracts/environment";
 
 type Repository = Pick<RepositoryIdentity, "canonicalKey" | "origin">;
 
@@ -71,4 +75,8 @@ export function coordinatorRepositoryKey(project: RepositoryProject): string | u
   return project.repositoryIdentity && path !== null
     ? JSON.stringify(["repo", project.repositoryIdentity.canonicalKey, path])
     : undefined;
+}
+
+export function coordinatorProjectKey(ref: ScopedProjectRef): string {
+  return JSON.stringify(["project", ref.environmentId, ref.projectId]);
 }

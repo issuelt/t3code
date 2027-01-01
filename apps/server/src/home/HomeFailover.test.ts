@@ -1154,6 +1154,35 @@ it.effect("a linked private refusal returns the ID over the authenticated MCP so
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("checkpoints opt-out before acknowledging it even without another primary tick", () =>
+  Effect.gen(function* () {
+    const { a, b, link } = yield* setup;
+    const routing = yield* CaptainRouting.make.pipe(Effect.provide(a.ctx));
+    const host = { environmentId: primary, projectId: ProjectId.make("checkout") };
+    const choice = { key: "app", members: [host], host, enabled: false, threadId: null };
+    const enabled = { ...choice, enabled: true, threadId: ThreadId.make("captain:app") };
+    yield* routing.configure({ homeThreadId, coordinator: choice });
+    yield* routing.configure({ homeThreadId, coordinator: enabled });
+    yield* a.service.tick;
+    const disable = routing.configure(
+      { homeThreadId, coordinator: { ...enabled, enabled: false } },
+      { guard: a.service.guard },
+    );
+    link.online = false;
+    yield* disable.pipe(Effect.flip);
+    expect((yield* routing.read()).coordinators).toMatchObject([{ enabled: true }]);
+    link.online = true;
+    yield* disable;
+    link.online = false;
+    yield* TestClock.adjust("35 seconds");
+    yield* b.service.tick;
+    const promoted = yield* CaptainRouting.make.pipe(Effect.provide(b.ctx));
+    expect((yield* promoted.read()).coordinators).toMatchObject([
+      { host, enabled: false, threadId: enabled.threadId, revision: 1 },
+    ]);
+  }),
+);
+
 it.effect.each([false, true])(
   "a setup refusal leaves no pin to block a retry after promotion (pre-arm %s)",
   (before) =>
