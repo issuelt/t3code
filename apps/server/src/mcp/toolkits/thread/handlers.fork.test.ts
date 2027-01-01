@@ -164,7 +164,8 @@ it.effect(
       const refused = yield* call("t3_thread_organize", { threadId, action: "settle" });
       expect(refused).toMatchObject({
         code: "orchestration_error",
-        message: `Thread ${threadId} has a queued message. Send it or remove it from the queue before settling. t3_queue with this threadId lists it; cancel removes it.`,
+        message:
+          "This thread has a queued message. Send it or remove it from the queue before settling. t3_queue with this threadId lists it; cancel removes it.",
       });
       expect(yield* call("t3_queue", { threadId, action: "list" })).toEqual({
         items: [{ queuedRunId: queued!.id, text: "queued", truncated: false }],
