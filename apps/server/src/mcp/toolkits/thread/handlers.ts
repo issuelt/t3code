@@ -615,8 +615,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               type: "queued-message.promote-to-steer",
               queuedRunId: runId,
               targetRunId,
-              unattended: true,
-              ...(restartForSkillAttemptId === undefined ? {} : { restartForSkillAttemptId }),
+              ...(restartForSkillAttemptId === undefined
+                ? { unattended: true }
+                : { restartForSkillAttemptId }),
             }));
           }
           default:
