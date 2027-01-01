@@ -235,6 +235,8 @@ export function useCaptainUI() {
     provider: m(msg("Connect a provider first.")),
 
     projects: m(msg("Projects")),
+    enableCoordinator: m(msg("Enable coordinator")),
+    disableCoordinator: m(msg("Disable coordinator")),
     more: m(msg("Show more")),
     retry: m(msg("Try again")),
     failure: m(msg("Could not load Home.")),

@@ -278,7 +278,7 @@ import {
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
 import { useHomeTarget } from "./captains/HomeControls";
-import { CaptainShelf, ProjectCaptains } from "./captains/CaptainShelf";
+import { CaptainShelf } from "./captains/CaptainShelf";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
@@ -505,7 +505,6 @@ function routeThreadOnly(
 
 // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
 function useSidebarThreads(input: {
-  readonly compactProjects: boolean;
   readonly homeThreadRefs: readonly ScopedThreadRef[];
   readonly projectScopeKey: string | null;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
@@ -630,33 +629,25 @@ function useSidebarThreads(input: {
     folderGroups === null
       ? null
       : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
-          const collapsed = input.compactProjects
-            ? projectExpandedById["captain:" + folder.group.projectKey] !== true
-            : !resolveProjectExpanded(
-                projectExpandedById,
-                sidebarFolderExpansionKeys(folder.group),
-              );
+          const collapsed = !resolveProjectExpanded(
+            projectExpandedById,
+            sidebarFolderExpansionKeys(folder.group),
+          );
           const showAll = !collapsed && showAllFolderKeys.has(folder.group.projectKey);
           // A closed folder previews nothing; either way the open thread stays listed.
           const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
           const tail = folder.threads.slice(previewCount);
-          const hidden =
-            input.compactProjects && collapsed
-              ? tail
-              : tail.filter((thread) => threadShellKey(thread) !== routeRowThreadKey);
+          const hidden = tail.filter((thread) => threadShellKey(thread) !== routeRowThreadKey);
           const listsAll = showAll || hidden.length === 0;
           return {
             group: folder.group,
             collapsed,
-            threads:
-              collapsed && input.compactProjects
-                ? EMPTY_THREADS
-                : listsAll
-                  ? folder.threads
-                  : [
-                      ...folder.threads.slice(0, previewCount),
-                      ...routeThreadOnly(tail, routeRowThreadKey),
-                    ],
+            threads: listsAll
+              ? folder.threads
+              : [
+                  ...folder.threads.slice(0, previewCount),
+                  ...routeThreadOnly(tail, routeRowThreadKey),
+                ],
             hiddenThreads: listsAll ? EMPTY_THREADS : hidden,
             canShowLess: showAll && hidden.length > 0,
           };
@@ -712,11 +703,6 @@ function useSidebarThreads(input: {
     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
     projectFolders,
     toggleProjectFolder: (group: SidebarProjectSnapshot) => {
-      if (input.compactProjects) {
-        const key = "captain:" + group.projectKey;
-        setProjectExpanded(key, !projectExpandedById[key]);
-        return;
-      }
       const keys = sidebarFolderExpansionKeys(group);
       setProjectExpanded(keys, !resolveProjectExpanded(projectExpandedById, keys));
     },
@@ -1263,12 +1249,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? allThreads
       : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
   const homeTarget = useHomeTarget(excludedEnvironmentIds);
-  const { home, modern: compactProjects } = homeTarget;
-  const projectHosts = new Set(
-    homeTarget.choices
-      .filter((e) => e.serverConfig?.environment.capabilities.captainProjects)
-      .map((e) => e.environmentId),
-  );
+  const { home } = homeTarget;
   // A paired Home can be present on both hosts during a partition. Keep the
   // legacy shortcut only for servers outside the captain host selector.
   const formerHost = home ? homeTarget.successors.get(home.environmentId) : undefined;
@@ -1279,40 +1260,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       !retiredCopy(ref.threadId, ref.environmentId) &&
       !homeTarget.choices.some((choice) => choice.environmentId === ref.environmentId),
   );
-  const homeProjects = new Set<string>();
-  const activityByProject = new Map<string, string>();
-  if (compactProjects)
-    for (const thread of threads) {
-      const key = JSON.stringify([thread.environmentId, thread.projectId]);
-      if (
-        retiredCopy(thread.id, thread.environmentId) ||
-        homeThreadRefs.some(
-          (ref) => ref.environmentId === thread.environmentId && ref.threadId === thread.id,
-        )
-      )
-        homeProjects.add(key);
-      if (!thread.archivedAt && thread.updatedAt > (activityByProject.get(key) ?? ""))
-        activityByProject.set(key, thread.updatedAt);
-    }
-  const ordinaryThreads =
-    !compactProjects || isSearchingThreads
-      ? threads
-      : threads.filter(
-          (t) =>
-            !retiredCopy(t.id, t.environmentId) &&
-            (!t.id.startsWith("captain:") ||
-              !projectHosts.has(t.environmentId) ||
-              t.hasPendingApprovals ||
-              t.hasPendingUserInput ||
-              t.pendingSubagentRequest ||
-              t.source.status === "failed" ||
-              t.source.status === "waiting"),
-        );
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
-      ? ordinaryThreads
-      : ordinaryThreads.map((thread) =>
+      ? threads
+      : threads.map((thread) =>
           promotingDraftThreadKeys.includes(threadShellKey(thread))
             ? asLaunchingThread(thread)
             : thread,
@@ -1580,7 +1532,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     pinnedKeys,
     activeKeys,
   } = useSidebarThreads({
-    compactProjects,
     homeThreadRefs,
     projectScopeKey,
     scopedProjectKeys,
@@ -1593,20 +1544,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
-    folderGroups:
-      compactProjects || boringSidebarEnabled
-        ? scopedProjectGroups.length === 0
-          ? // An archived project keeps a folder for its active threads, below the rest.
-            [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
-          : scopedProjectGroups
-        : null,
+    folderGroups: boringSidebarEnabled
+      ? scopedProjectGroups.length === 0
+        ? // An archived project keeps a folder for its active threads, below the rest.
+          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+        : scopedProjectGroups
+      : null,
     keepEmptyFolders: (group) =>
-      compactProjects
-        ? !group.archived &&
-          group.memberProjectRefs.some(
-            (ref) => !homeProjects.has(JSON.stringify([ref.environmentId, ref.projectId])),
-          )
-        : scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+      scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
 
   const setThreadGroups = useSetThreadGroups();
@@ -3898,7 +3843,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       scopedProjectGroups:
         hasEnvironmentFilter && scopeGroups.length === 1
           ? scopeGroups
-          : compactProjects || boringSidebarEnabled
+          : boringSidebarEnabled
             ? []
             : scopedProjectGroups,
       viewed,
@@ -4480,16 +4425,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             <SidebarProjectFolderHeader
                               key={`project-folder:${folder.group.projectKey}`}
                               group={folder.group}
-                              lastActivity={
-                                compactProjects
-                                  ? folder.group.memberProjectRefs.reduce((latest, ref) => {
-                                      const time = activityByProject.get(
-                                        JSON.stringify([ref.environmentId, ref.projectId]),
-                                      );
-                                      return time && time > latest ? time : latest;
-                                    }, folder.group.updatedAt)
-                                  : null
-                              }
                               collapsed={folder.collapsed}
                               hiddenThreads={folder.hiddenThreads}
                               onDragProject={manualProjectOrder ? setDraggedProjectKey : undefined}
@@ -4500,42 +4435,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               onContextMenu={handleProjectFolderContextMenu}
                             />,
                           );
-                          if (
-                            compactProjects &&
-                            home &&
-                            !folder.collapsed &&
-                            !folder.group.archived
-                          )
-                            for (const ref of folder.group.memberProjectRefs) {
-                              if (
-                                !projectHosts.has(ref.environmentId) ||
-                                !connectedEnvironmentIds.includes(ref.environmentId) ||
-                                homeProjects.has(JSON.stringify([ref.environmentId, ref.projectId]))
-                              )
-                                continue;
-                              items.push(
-                                <li
-                                  className="list-none"
-                                  key={JSON.stringify([
-                                    "captains",
-                                    ref.environmentId,
-                                    ref.projectId,
-                                  ])}
-                                >
-                                  {folder.group.memberProjectRefs.length > 1 && (
-                                    <span className="ps-5 text-xs text-muted-foreground">
-                                      {environmentLabelById.get(ref.environmentId)}
-                                    </span>
-                                  )}
-                                  <ProjectCaptains
-                                    {...ref}
-                                    home={home}
-                                    active={routeThreadRef}
-                                    onOpen={navigateToThread}
-                                  />
-                                </li>,
-                              );
-                            }
                           for (const thread of folder.threads) {
                             items.push(renderThreadRow(thread, "active", folderRow));
                           }

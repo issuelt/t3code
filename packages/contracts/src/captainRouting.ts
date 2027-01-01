@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { ScopedProjectRef } from "./environment.ts";
 import { EnvironmentId, ThreadId, RunId, MessageId } from "./baseSchemas.ts";
 
 export const CaptainWorkerMode = Schema.Literals(["preferred", "enabled", "paused"]);
@@ -18,16 +19,32 @@ export const CaptainWorker = Schema.Struct({
 });
 export type CaptainWorker = typeof CaptainWorker.Type;
 
+const ProjectChoice = Schema.Struct({
+  key: Schema.NonEmptyString,
+  host: ScopedProjectRef,
+  members: Schema.Array(ScopedProjectRef),
+});
+export const CoordinatorRoute = Schema.Struct({
+  ...ProjectChoice.fields,
+  threadId: Schema.NullOr(ThreadId),
+  enabled: Schema.Boolean,
+});
+export type CoordinatorRoute = typeof CoordinatorRoute.Type;
+
 export const CaptainRouting = Schema.Struct({
   coordinationOnly: Schema.Boolean,
   workers: Schema.Array(CaptainWorker),
+  coordinators: Schema.optionalKey(Schema.Array(CoordinatorRoute)),
 });
 export type CaptainRouting = typeof CaptainRouting.Type;
 
-export const CaptainConfigureInput = Schema.Struct({
-  coordinationOnly: Schema.Boolean,
-  workers: Schema.Array(WorkerSetting),
-});
+export const CaptainConfigureInput = Schema.Union([
+  Schema.Struct({ coordinator: CoordinatorRoute, homeThreadId: ThreadId }),
+  Schema.Struct({
+    coordinationOnly: Schema.Boolean,
+    workers: Schema.Array(WorkerSetting),
+  }),
+]);
 export type CaptainConfigureInput = typeof CaptainConfigureInput.Type;
 
 export const CaptainReceiptsInput = Schema.Struct({

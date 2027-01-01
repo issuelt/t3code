@@ -84,6 +84,7 @@ function setup(selectedKey: string | null = null) {
         capabilities: {
           captainHome: modern,
           captainProjects: modern,
+          sharedCoordinators: modern,
           captainRouting: routing,
           captainReceipts: modern,
         },
@@ -140,6 +141,8 @@ function setup(selectedKey: string | null = null) {
     technical: "Technical",
     activity: "Activity",
     projects: "Projects",
+    disableCoordinator: "Disable coordinator",
+    enableCoordinator: "Enable coordinator",
     handed: (name: string) => "Sent to " + name,
     unavailable: "Unavailable",
   } as CaptainUI["copy"];
@@ -155,12 +158,15 @@ function setup(selectedKey: string | null = null) {
         switch (tag) {
           case "captain.routing":
             return {
+              coordinators: [],
               coordinationOnly: false,
               workers: [
                 { environmentId, eligible: true, online: true, mode: "enabled" },
                 { environmentId: peer, eligible: true, online: true, mode: "preferred" },
               ],
             };
+          case "captain.configure":
+            return { workers: [], coordinationOnly: false };
           case "captain.list":
             return {
               home: id === environmentId ? { ...home, name: "Home", status: "idle" } : null,
@@ -233,7 +239,7 @@ it("keeps projects folded, opens existing chats directly and only ensures Techni
   await view.render(view.shelf);
   expect(view.container.textContent).not.toContain("Example");
   expect(view.container.textContent).toMatch(/^HomeTechnical/);
-  await view.click("Projects", 1);
+  await view.click("Projects");
   expect(view.container.textContent).toContain("Example");
   await view.click("Pinned");
   expect(view.open).toHaveBeenCalledWith(target, "Pinned");
@@ -241,9 +247,17 @@ it("keeps projects folded, opens existing chats directly and only ensures Techni
   await view.click("Example");
   expect(calls).toHaveBeenCalledWith("captain.ensure", {
     environmentId,
-    input: { role: "coordinator", projectId },
+    input: { role: "coordinator", projectId, optIn: true },
   });
-  expect(view.open).toHaveBeenLastCalledWith(coordinator, "Project");
+  expect(view.open).toHaveBeenLastCalledWith(coordinator, "Example");
+  expect(
+    calls.mock.calls
+      .filter(([tag]) => tag === "captain.configure")
+      .map(([, req]) => req.input.coordinator),
+  ).toMatchObject([
+    { enabled: false, threadId: null },
+    { enabled: true, threadId: coordinator.threadId },
+  ]);
   await view.click("Technical");
   expect(calls).toHaveBeenCalledWith("captain.ensure", {
     environmentId: peer,
@@ -255,6 +269,39 @@ it("keeps projects folded, opens existing chats directly and only ensures Techni
     view.registry.set(view.configs, new Map([[environmentId, view.config(false)]])),
   );
   expect(view.container.textContent).toBe("Classic");
+});
+
+it("opens the saved host directly, then opts out and reuses its exact thread", async () => {
+  using view = setup();
+  const dispatch = calls.getMockImplementation()!;
+  const host = { environmentId, projectId };
+  let saved = {
+    key: "saved",
+    host,
+    members: [host],
+    threadId: coordinator.threadId,
+    enabled: true,
+  };
+  calls.mockImplementation((tag, arg) => {
+    if (tag === "captain.configure") saved = arg.input.coordinator;
+    const value = dispatch(tag, arg);
+    return tag === "captain.routing" ? { ...value, coordinators: [saved] } : value;
+  });
+  await view.render(view.shelf);
+  await view.click("Projects");
+  await view.click("Example");
+  expect(view.open).toHaveBeenCalledWith(coordinator, "Example");
+  expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
+  await view.click("Disable coordinator");
+  expect(saved.enabled).toBe(false);
+  expect(view.open).toHaveBeenCalledTimes(1);
+  await view.click("Example");
+  expect(calls).toHaveBeenCalledWith("captain.ensure", {
+    environmentId,
+    input: { role: "coordinator", projectId, optIn: true, expectedThreadId: coordinator.threadId },
+  });
+  expect(saved).toMatchObject({ enabled: true, threadId: coordinator.threadId });
+  expect(view.open).toHaveBeenCalledTimes(2);
 });
 
 it("opens a specialist's paired blocker without expanding Projects or starting work", async () => {
@@ -296,7 +343,7 @@ it("opens a specialist's paired blocker without expanding Projects or starting w
   });
   expect(view.open).not.toHaveBeenCalled();
   expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.activity");
-  await view.click("Projects", 1);
+  await view.click("Projects");
   expect(view.container.textContent).toContain("Example");
   expect(view.container.textContent?.match(/Design/g)).toHaveLength(1);
   expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
@@ -628,7 +675,7 @@ it("keeps the selected coordinator and a different pending project reachable bef
   expect(view.container.querySelector('[data-selected="true"]')?.textContent).toBe("Example");
   await view.click("Other");
   expect(view.open).toHaveBeenCalledWith(other, "Other");
-  await view.click("Projects", 1);
+  await view.click("Projects");
   expect(view.container.textContent).not.toContain("Foreign");
   expect(view.container.querySelector('[data-selected="true"]')?.textContent).toBe("Example");
   await view.click("Other");

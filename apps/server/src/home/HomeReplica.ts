@@ -12,6 +12,7 @@ import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { coordinatorRoutes, encodeRoute } from "./CaptainRouting.ts";
 import * as HomeRemoteRequests from "./HomeRemoteRequests.ts";
 import * as HomeWorkspace from "./HomeWorkspace.ts";
 
@@ -162,6 +163,7 @@ export const make = Effect.gen(function* () {
           ),
         ],
         routes,
+        coordinators: yield* coordinatorRoutes(sql, here),
         workers,
         messages: messages.flatMap((message): HomeReplica["messages"] => {
           if (message.role !== "user" && message.role !== "assistant") return [];
@@ -291,6 +293,11 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           yield* sql`DELETE FROM captain_workers WHERE home_id=${here}`;
           for (const row of rows) yield* sql`INSERT INTO captain_workers ${sql.insert(row)}`;
+          // The new Home keeps the original host. Its own worker grants still apply.
+          for (const route of replica.coordinators ?? []) {
+            yield* sql`INSERT OR IGNORE INTO project_coordinators(home_id,project_key,route_json)
+              VALUES(${here},${route.key},${yield* encodeRoute(route)})`;
+          }
           if (replica.appearance)
             yield* sql`INSERT OR IGNORE INTO home_appearance ${sql.insert({ ...replica.appearance, environment_id: here, thread_id: id })}`;
           // Imported messages have no runs. The first new turn can reuse an old run ordinal.

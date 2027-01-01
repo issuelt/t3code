@@ -484,6 +484,8 @@ export const CaptainListResult = Schema.Struct({
 export type CaptainListResult = typeof CaptainListResult.Type;
 const CaptainRole = Schema.Literals(["technical", "coordinator"]);
 export const CaptainEnsureInput = Schema.Struct({
+  optIn: Schema.optionalKey(Schema.Literal(true)),
+  expectedThreadId: Schema.optionalKey(ThreadId),
   role: CaptainRole,
   projectId: Schema.optional(ProjectId),
 });

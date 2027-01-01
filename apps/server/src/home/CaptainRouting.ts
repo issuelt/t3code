@@ -1,12 +1,14 @@
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
-import type {
-  CaptainConfigureInput,
-  CaptainReceipt,
-  ImportedCaptainReceipt,
-  CaptainReceiptsInput,
-  CaptainRouting,
-  CaptainWorker,
-  CaptainWorkerMode,
+import {
+  CoordinatorRoute,
+  type CaptainConfigureInput,
+  type CaptainReceipt,
+  type ImportedCaptainReceipt,
+  type CaptainReceiptsInput,
+  type CaptainRouting,
+  type CaptainWorker,
+  type CaptainWorkerMode,
 } from "@t3tools/contracts/captainRouting";
 import {
   type CaptainConsultInput,
@@ -42,6 +44,10 @@ export const dispatchStarted = Effect.gen(function* () {
   if (current) current.started = true;
 });
 
+export const encodeRoute = Schema.encodeEffect(Schema.fromJsonString(CoordinatorRoute));
+const decodeRoute = Schema.decodeUnknownEffect(Schema.fromJsonString(CoordinatorRoute));
+const sameProject = (a: ScopedProjectRef, b: ScopedProjectRef) =>
+  a.environmentId === b.environmentId && a.projectId === b.projectId;
 const isResult = Schema.is(CaptainConsultResult);
 const storage = () => new HomeUnavailableError({ message: "Could not access captain routing." });
 const waiting = (reason: string) =>
@@ -111,6 +117,16 @@ const worker = (
   ...(reason ? { reason } : {}),
 });
 
+export const coordinatorRoutes = Effect.fn("CaptainRouting.routes")(function* (
+  sql: SqlClient.SqlClient,
+  here: EnvironmentId,
+) {
+  const rows = yield* sql<{
+    route_json: string;
+  }>`SELECT route_json FROM project_coordinators WHERE home_id=${here}`;
+  return yield* Effect.forEach(rows, (row) => decodeRoute(row.route_json));
+}, Effect.mapError(storage));
+
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
@@ -122,6 +138,7 @@ export const make = Effect.gen(function* () {
 
   const snapshot = Effect.fn("CaptainRouting.snapshot")(function* (
     peers: ReadonlyArray<PeerLinks.ListedPeer>,
+    includeProjects = true,
   ): Effect.fn.Return<CaptainRouting, HomeUnavailableError> {
     const { environmentId: here, label } = yield* environment.getDescriptor;
     const rows = yield* sql<WorkerRow>`SELECT * FROM captain_workers WHERE home_id=${here}`.pipe(
@@ -141,7 +158,11 @@ export const make = Effect.gen(function* () {
         worker(link.environmentId, link.label, mode, link.status === "reachable", reason),
       );
     }
-    return { coordinationOnly: Boolean(local?.coordination_only), workers };
+    return {
+      coordinationOnly: Boolean(local?.coordination_only),
+      workers,
+      ...(includeProjects ? { coordinators: yield* coordinatorRoutes(sql, here) } : {}),
+    };
   });
 
   const read = Effect.fn("CaptainRouting.read")(function* () {
@@ -151,6 +172,61 @@ export const make = Effect.gen(function* () {
   const configure = Effect.fn("CaptainRouting.configure")(function* (input: CaptainConfigureInput) {
     const here = yield* environment.getEnvironmentId;
     const peers = yield* listed;
+    if ("coordinator" in input) {
+      const route = input.coordinator;
+      const { host, members, threadId, key, enabled } = route;
+      const current = (yield* settings.getSettings.pipe(Effect.mapError(storage))).home.threadId;
+      if (
+        !current ||
+        current !== input.homeThreadId ||
+        !isHomeThreadId(current) ||
+        !members.some((m) => sameProject(m, host)) ||
+        (enabled && !threadId)
+      )
+        return yield* new HomeUnavailableError({
+          message: "Choose a project and the current Home.",
+        });
+      if (enabled || !threadId) {
+        const worker = (yield* snapshot(peers, false)).workers.find(
+          (w) => w.environmentId === host.environmentId,
+        );
+        if (!worker?.eligible)
+          return yield* waiting(worker?.reason ?? "The chosen machine is unavailable.");
+      }
+      // Reserve before creating a chat. A lost reply or another client cannot choose a second host.
+      yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const saved = yield* coordinatorRoutes(sql, here);
+            const previous = saved.find((r) => r.key === key);
+            if (
+              (!previous && threadId) ||
+              (previous &&
+                (!sameProject(previous.host, host) ||
+                  (previous.threadId && previous.threadId !== threadId))) ||
+              saved.some(
+                (r) =>
+                  r.key !== key && r.members.some((a) => members.some((b) => sameProject(a, b))),
+              )
+            )
+              return yield* new HomeUnavailableError({
+                message: "This project already has a different coordinator. Refresh Home.",
+              });
+            const merged = [
+              ...members,
+              ...(previous?.members ?? []).filter((a) => !members.some((b) => sameProject(a, b))),
+            ];
+            const json = yield* encodeRoute({ ...route, members: merged }).pipe(
+              Effect.mapError(storage),
+            );
+            yield* sql`INSERT INTO project_coordinators(home_id,project_key,route_json)
+              VALUES(${here},${key},${json})
+              ON CONFLICT(home_id,project_key) DO UPDATE SET route_json=excluded.route_json`;
+          }),
+        )
+        .pipe(Effect.catchTags({ SqlError: () => Effect.fail(storage()) }));
+      return yield* snapshot(peers);
+    }
     const byId = new Map(peers.map((peer) => [peer.environmentId, peer]));
     const modes = new Map(input.workers.map(({ environmentId, mode }) => [environmentId, mode]));
     if (modes.size !== input.workers.length)
@@ -194,13 +270,14 @@ export const make = Effect.gen(function* () {
     allowLinks: boolean,
     runId: RunId | null,
   ) {
-    const { role, projectId, clientRequestId, environmentId } = input;
+    const { role, clientRequestId, environmentId } = input;
+    const privateAdvice = role === "coordinator" && !!input.message && !input.task;
     if (
       !role ||
       !clientRequestId ||
-      !input.task ||
-      (role === "coordinator") !== !!projectId ||
-      input.message ||
+      (!input.task && !privateAdvice) ||
+      (role === "coordinator") !== !!input.projectId ||
+      (input.message && !privateAdvice) ||
       input.threadId ||
       input.homeEnvironmentId ||
       input.homeThreadId
@@ -212,14 +289,28 @@ export const make = Effect.gen(function* () {
     const here = yield* environment.getEnvironmentId;
     if (actor.environmentId !== here || !isHomeThreadId(actor.threadId))
       return yield* new HomeUnavailableError({ message: "Only local Home can route a task." });
-    const target = environmentId ?? (role === "coordinator" ? here : undefined);
+    const route = input.projectId
+      ? (yield* coordinatorRoutes(sql, here)).find((r) =>
+          r.members.some(
+            (m) => m.environmentId === (environmentId ?? here) && m.projectId === input.projectId,
+          ),
+        )
+      : undefined;
+    if (role === "coordinator" && (!route?.enabled || !route.threadId))
+      return yield* new HomeUnavailableError({
+        message: "Enable a coordinator for this active project in Home first.",
+      });
+    const target = route?.host.environmentId ?? environmentId;
+    const projectId = route?.host.projectId;
+    const coordinator =
+      route?.threadId && projectId ? { projectId, threadId: route.threadId } : undefined;
     const checkLinks =
       allowLinks &&
       target !== here &&
       (target !== undefined ||
         (yield* sql`SELECT 1 FROM captain_workers WHERE home_id=${here} AND worker_id != ${here}
         LIMIT 1`.pipe(Effect.mapError(storage))).length > 0);
-    const { workers } = yield* snapshot(checkLinks ? yield* listed : []);
+    const { workers } = yield* snapshot(checkLinks ? yield* listed : [], false);
     // Pin before sending. A lost response must never move a retry to a second machine.
     const destination = yield* sql
       .withTransaction(
@@ -263,7 +354,7 @@ export const make = Effect.gen(function* () {
             return yield* waiting(workers.map((item) => `${item.label}: ${item.reason}`).join(" "));
           }
           if (!selected.eligible) return yield* waiting(`${selected.label}: ${selected.reason}`);
-          if (!pin) {
+          if (!pin && !privateAdvice) {
             yield* sql`INSERT INTO captain_routes
               (home_id,thread_id,request_id,role,project_id,worker_id,home_run_id)
               VALUES (${here},${actor.threadId},${clientRequestId},${role},${projectId ?? null},${selected.environmentId},
@@ -278,11 +369,24 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.catchTags({ SqlError: () => Effect.fail(storage()) }));
     const accept = Effect.fn("CaptainRouting.accept")(function* (result: unknown) {
+      if (privateAdvice) {
+        if (
+          isResult(result) &&
+          "reply" in result &&
+          result.reply.environmentId === destination &&
+          result.reply.threadId === coordinator?.threadId
+        )
+          return;
+        return yield* new HomeUnavailableError({
+          message: "The coordinator did not confirm the private reply.",
+        });
+      }
       if (
         !isResult(result) ||
         !("delivery" in result) ||
         result.environmentId !== destination ||
-        (projectId && result.projectId !== projectId)
+        (coordinator &&
+          (result.projectId !== coordinator.projectId || result.threadId !== coordinator.threadId))
       )
         return yield* new HomeUnavailableError({
           message: "The captain did not confirm delivery to the requested destination.",
@@ -294,7 +398,7 @@ export const make = Effect.gen(function* () {
         Effect.mapError(storage),
       );
     });
-    return { environmentId: destination, accept };
+    return { environmentId: destination, coordinator, accept };
   });
 
   const receipts = Effect.fn("CaptainRouting.receipts")(function* ({

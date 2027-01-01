@@ -45,6 +45,7 @@ import * as ServerSettings from "../serverSettings.ts";
 type Scope = McpInvocationContext.McpInvocationScope;
 
 interface CaptainTarget {
+  readonly coordinator?: Pick<Required<CaptainConsultInput>, "threadId" | "projectId"> | undefined;
   readonly environmentId: EnvironmentId;
   readonly accept: (result: unknown) => Effect.Effect<void, OrchestratorMcpFailure>;
 }
@@ -471,6 +472,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(routingDenied));
     return {
       environmentId: route.environmentId,
+      coordinator: route.coordinator,
       accept: (result: unknown) => route.accept(result).pipe(Effect.mapError(routingDenied)),
     };
   });

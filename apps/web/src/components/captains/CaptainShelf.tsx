@@ -3,16 +3,23 @@ import { useEffect, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { ArrowUpRightIcon, EllipsisIcon, PencilIcon, PlusIcon } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
-import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { type Captain } from "@t3tools/contracts/home";
 import { type EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import { type ScopedThreadRef } from "@t3tools/contracts/environment";
+import { type ScopedThreadRef, type ScopedProjectRef } from "@t3tools/contracts/environment";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { useEnvironmentScope } from "~/state/session";
+import {
+  coordinatorCommand,
+  coordinatorProjects,
+  type CoordinatorProject,
+} from "@t3tools/client-runtime/state/coordinators";
+import { environmentServerConfigsAtom } from "~/state/server";
+import { useEnvironmentScope, useEnvironmentsWithScope } from "~/state/session";
 
 import {
+  useProjects,
   useDescendantSubagentShells,
   useQuietThreadShell,
   useQuietThreadShells,
@@ -20,7 +27,7 @@ import {
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { threadFamilies } from "~/state/threads";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { captainList, setCaptain, ensureCaptain } from "~/state/captains";
+import { captainList, setCaptain, ensureCaptain, configureCaptains } from "~/state/captains";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { HomeControls, type HomeTarget } from "./HomeControls";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "~/state/query";
@@ -283,16 +290,15 @@ function Roster({
     };
   }, [owner, sidebarVisible, read, projectId, query.isPending, refresh]);
   if (!read) return null;
-  const role = projectId ? "coordinator" : technical ? "technical" : null;
-  const builtin =
-    role && captains.find((c) => c.role === role && (!projectId || c.projectId === projectId));
+  const role = technical ? "technical" : null;
+  const builtin = role && captains.find((c) => c.role === role);
   const previousTechnical =
     modern && home && hostLabel && !role && captains.find((c) => c.role === "technical");
   const visible = captains.filter(
     (c) =>
       !modern ||
       (projectId
-        ? c.projectId === projectId && c.role !== "technical" && c.role !== "coordinator"
+        ? c.projectId === projectId && c.role !== "technical" && !c.pinned
         : c.pinned && c.role !== "technical"),
   );
   const pending =
@@ -305,7 +311,7 @@ function Roster({
     setError(null);
     const result = await ensure({
       environmentId,
-      input: { role, ...(projectId ? { projectId } : {}) },
+      input: { role },
     });
     setOpening(false);
     if (result._tag === "Failure") {
@@ -353,7 +359,7 @@ function Roster({
     !previousTechnical &&
     !pending.length &&
     !visible.length &&
-    (modern || !write)
+    (!projectId || !write)
   )
     return null;
   return (
@@ -422,18 +428,16 @@ function Roster({
                 onClick={() => void openRole()}
               >
                 <CaptainPortrait
-                  size={projectId ? 27 : 48}
+                  size={48}
                   shape="disk"
-                  color={projectId ? "#91d8b2" : "#8cbcff"}
+                  color="#8cbcff"
                   face="pixel"
                   status="idle"
-                  animate={!projectId}
+                  animate
                 />
                 <span className="flex min-w-0 flex-col items-start">
-                  <span className="max-w-full truncate">
-                    {projectId ? gt`Project coordinator` : gt`Technical CoS`}
-                  </span>
-                  {!projectId && <Status status="idle" />}
+                  <span className="max-w-full truncate">{gt`Technical CoS`}</span>
+                  <Status status="idle" />
                 </span>
               </button>
             ))}
@@ -476,7 +480,7 @@ function Roster({
         </button>
       ))}
       {visible.map(renderCaptain)}
-      {write && (projectId || !modern) && (
+      {write && projectId && (
         <Button
           size="sm-touch"
           variant="ghost-muted"
@@ -609,24 +613,121 @@ export function CaptainShelf({ target, ...props }: Navigation & { target: HomeTa
           controls={e.environmentId === host ? controls : null}
         />
       ))}
+      {home && target.routing?.coordinators && (
+        <ProjectCaptains key={scopedThreadKey(home)} {...props} target={target} home={home} />
+      )}
     </div>
   );
 }
 
-export function ProjectCaptains({
+const changeCoordinator = coordinatorCommand(configureCaptains, ensureCaptain);
+
+function ProjectCaptains({
   home,
-  projectId,
-  environmentId,
+  target,
   ...props
-}: Navigation & { home: ScopedThreadRef; projectId: ProjectId; environmentId: EnvironmentId }) {
+}: Navigation & { home: ScopedThreadRef; target: HomeTarget }) {
+  const gt = useGT();
+  const resolve = useMessages();
+  const configs = useAtomValue(environmentServerConfigsAtom);
+  const all = useProjects();
+  const writable = useEnvironmentsWithScope(target.choices, AuthOrchestrationOperateScope);
+  const run = useAtomCommand(changeCoordinator, { reportFailure: false });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const routing = target.routing;
+  if (!routing) return null;
+  const groups = coordinatorProjects(all, configs, routing, writable);
+  if (!groups.length) return null;
+  const change = async (project: CoordinatorProject, host: ScopedProjectRef, enabled: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    const result = await run({ home, project, host, enabled });
+    setBusy(false);
+    target.refresh();
+    if (result._tag === "Failure") setError(formatEnvironmentQueryError(result.cause, resolve));
+    else if (result.value) props.onOpen(result.value);
+  };
+  const label = (host: ScopedProjectRef) =>
+    routing.workers.find((w) => w.environmentId === host.environmentId)?.label ??
+    host.environmentId;
   return (
-    <Roster
-      key={scopedThreadKey(home)}
-      {...props}
-      home={home}
-      projectId={projectId}
-      environmentId={environmentId}
-      modern
-    />
+    <div className="mx-2">
+      <Button
+        variant="ghost-muted"
+        size="sm-touch"
+        aria-expanded={expanded}
+        onClick={() => {
+          setExpanded(!expanded);
+          if (!expanded) target.refresh();
+        }}
+      >
+        <T>Projects</T>
+      </Button>
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      {groups.map((project) => {
+        const { route } = project;
+        const host = route?.host;
+        const connected =
+          host && target.choices.some((c) => c.environmentId === host.environmentId);
+        if (route?.enabled && host && route.threadId) {
+          const ref = scopeThreadRef(host.environmentId, route.threadId);
+          return (
+            <div key={project.key}>
+              <Button
+                variant="ghost"
+                size="sm-touch"
+                disabled={!connected}
+                onClick={() => props.onOpen(ref)}
+              >
+                <span className="truncate">{project.title}</span>
+                <span className="truncate text-xs text-muted-foreground">{label(host)}</span>
+              </Button>
+              {expanded && (
+                <>
+                  <Button
+                    variant="ghost-muted"
+                    size="sm-touch"
+                    disabled={busy}
+                    onClick={() => void change(project, host, false)}
+                  >
+                    <T>Disable coordinator</T>
+                  </Button>
+                  {connected && <Roster {...props} {...host} home={home} modern />}
+                </>
+              )}
+            </div>
+          );
+        }
+        if (!expanded) return null;
+        return (
+          <div key={project.key} className="px-2 py-1">
+            <div className="truncate text-sm font-medium">{project.title}</div>
+            {host && !project.hosts.length && (
+              <span className="text-xs">
+                {label(host)} <T>Unavailable</T>
+              </span>
+            )}
+            {project.hosts.map((h) => (
+              <Button
+                key={JSON.stringify(h)}
+                variant="ghost-muted"
+                size="sm-touch"
+                disabled={busy}
+                onClick={() => void change(project, h, true)}
+              >
+                <span className="truncate">{gt`Enable coordinator on ${{ host: label(h) }}`}</span>
+              </Button>
+            ))}
+          </div>
+        );
+      })}
+    </div>
   );
 }

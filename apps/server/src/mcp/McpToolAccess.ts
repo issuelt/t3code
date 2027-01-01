@@ -596,8 +596,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         let captain;
         if (
           name === "t3_captain" &&
-          "task" in params &&
-          params.task !== undefined &&
+          (("task" in params && params.task !== undefined) ||
+            ("role" in params && params.role === "coordinator")) &&
           scope.thread
         ) {
           if (Option.isNone(forwarding)) return yield* linksUnavailable;
@@ -606,24 +606,27 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
             environmentId,
           });
         }
+        const routedParams = captain?.coordinator ? { ...params, ...captain.coordinator } : params;
         const target = PeerForwarding.remoteTarget(scope, captain?.environmentId ?? environmentId);
-        if (target !== undefined && needsThreadIdThere && params.threadId === undefined)
+        if (target !== undefined && needsThreadIdThere && routedParams.threadId === undefined)
           return yield* threadIdRequiredThere;
         if (target === undefined) {
-          const result = yield* here(params);
+          const result = yield* here(routedParams);
           if (captain) yield* captain.accept(result);
           return result;
         }
         const failure = yield* ToolFailures.ToolCallFailure;
         if (failure !== undefined) failure.linked = true;
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
-        yield* (remote as RemoteCheck<typeof params>)(params, target);
+        yield* (remote as RemoteCheck<typeof routedParams>)(routedParams, target);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
         // The peer trusts these from this link, so only this server's own services set them.
         const sent =
           linkOnly.length === 0
-            ? params
-            : Object.fromEntries(Object.entries(params).filter(([key]) => !linkOnly.includes(key)));
+            ? routedParams
+            : Object.fromEntries(
+                Object.entries(routedParams).filter(([key]) => !linkOnly.includes(key)),
+              );
         const result = yield* forwarding.value.call(scope, tool, target, {
           ...sent,
           environmentId: target,

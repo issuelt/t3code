@@ -135,7 +135,7 @@ export function useHomeTarget(excluded?: ReadonlySet<EnvironmentId>) {
   const refresh = routing.refresh;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A worker reconnect changes the Home server's routing choice without changing its connection.
   useEffect(() => {
-    if (fingerprint === "[]" || !routed || environments.length <= 1) return;
+    if (fingerprint === "[]" || !routed) return;
     const update = () => {
       if (!owner.document.hidden) refresh();
     };
@@ -146,7 +146,7 @@ export function useHomeTarget(excluded?: ReadonlySet<EnvironmentId>) {
       owner.removeEventListener("focus", update);
       owner.document.removeEventListener("visibilitychange", update);
     };
-  }, [owner, fingerprint, refresh, routed, environments.length]);
+  }, [owner, fingerprint, refresh, routed]);
   const technical =
     caps?.captainRouting && (!canRoute || !routing.isSuccess)
       ? null
@@ -156,6 +156,7 @@ export function useHomeTarget(excluded?: ReadonlySet<EnvironmentId>) {
     host,
     current,
     technical,
+    routing: routed && routing.isSuccess ? routing.data : null,
     modern,
     choices,
     choose,

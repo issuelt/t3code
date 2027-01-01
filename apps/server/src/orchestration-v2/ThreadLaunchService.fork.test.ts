@@ -1164,7 +1164,13 @@ it.effect(
     const here = EnvironmentId.make("host");
     const home = { environmentId: here, threadId: ThreadId.make("home:captain") };
     const linked = { ...home, environmentId: EnvironmentId.make("peer") };
+    let scratch = true;
     const harness = makeHarness({
+      managedFolders: Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        isScratchProject: (id) => Effect.succeed(id === otherProjectId && scratch),
+        folderForThread: () => Effect.succeedNone,
+      }),
       serverSettings: {
         home: { threadId: home.threadId },
         defaultModelSelection: { ...modelSelection, model: "host-default" },
@@ -1220,39 +1226,58 @@ it.effect(
         projectId: otherProjectId,
       });
       const target = { role: "coordinator", projectId: otherProjectId } as const;
-      const task = { ...target, clientRequestId: "one", task: "fix project" };
+      const unbound = { ...target, clientRequestId: "one", task: "fix project" };
       const attempt = { started: false };
       const track = Effect.provideService(CaptainRouting.attempt, attempt);
       yield* service
-        .consult(home, { ...task, projectId: ProjectId.make("missing") })
+        .consult(home, { ...unbound, projectId: ProjectId.make("missing") })
         .pipe(track, Effect.flip);
       assert.isFalse(attempt.started);
       assert.isEmpty((yield* service.list()).captains);
       for (const input of [
-        { ...task, message: "private" },
-        { ...task, threadId: ordinary.threadId },
-        { ...task, role: "technical" as const },
+        { ...unbound, message: "private" },
+        { ...unbound, threadId: ordinary.threadId },
+        { ...unbound, role: "technical" as const },
       ]) {
         yield* service.consult(home, input).pipe(Effect.flip);
       }
       yield* service
-        .consult({ environmentId: here, threadId: ordinary.threadId }, task)
+        .consult({ environmentId: here, threadId: ordinary.threadId }, unbound)
         .pipe(Effect.flip);
       yield* service
-        .consult({ ...home, threadId: ThreadId.make("home:old") }, task)
+        .consult({ ...home, threadId: ThreadId.make("home:old") }, unbound)
         .pipe(Effect.flip);
       assert.isEmpty((yield* service.list()).captains);
       yield* sql`INSERT INTO captain_workers(home_id,worker_id,mode) VALUES(${here},${here},'paused')`;
-      yield* service.consult(linked, task).pipe(Effect.flip);
+      yield* service.consult(linked, unbound).pipe(Effect.flip);
       assert.isEmpty((yield* service.list()).captains);
       yield* sql`DELETE FROM captain_workers`;
-      const [a, b] = yield* Effect.all([service.ensure(target), service.ensure(target)], {
+      const optIn = { ...target, optIn: true } as const;
+      assert.match((yield* service.ensure(optIn).pipe(Effect.flip)).message, /Scratch/);
+      yield* service
+        .set({
+          threadId: ordinary.threadId,
+          captain: { name: "No", job: "scratch", face: "pixel", shape: "disk", color: "red" },
+        })
+        .pipe(Effect.flip);
+      scratch = false;
+      yield* service.ensure(target).pipe(Effect.flip);
+      yield* service.consult(home, unbound).pipe(Effect.flip);
+      assert.isEmpty((yield* service.list()).captains);
+      const [a, b] = yield* Effect.all([service.ensure(optIn), service.ensure(optIn)], {
         concurrency: 2,
       });
+      const task = { ...unbound, threadId: a.threadId };
       assert.deepEqual(a, b);
+      yield* service.consult(home, { ...task, threadId: ordinary.threadId }).pipe(Effect.flip);
+      yield* service.ensure({ ...optIn, expectedThreadId: ordinary.threadId }).pipe(Effect.flip);
       assert.notEqual(a.threadId, ordinary.threadId);
       assert.equal(a.status, "idle");
       assert.isFalse(a.pinned);
+      scratch = true;
+      assert.isEmpty((yield* service.list()).captains);
+      yield* service.consult(home, task).pipe(Effect.flip);
+      scratch = false;
       const snapshot = yield* threads.getThreadProjection(a.threadId);
       assert.equal(snapshot.thread.projectId, otherProjectId);
       assert.equal(snapshot.thread.modelSelection.model, "project-pick");
@@ -1262,7 +1287,12 @@ it.effect(
       assert.isEmpty(consultations);
       const privateAttempt = { started: false };
       yield* service
-        .consult(home, { ...target, message: "private", clientRequestId: "one" })
+        .consult(home, {
+          ...target,
+          threadId: a.threadId,
+          message: "private",
+          clientRequestId: "one",
+        })
         .pipe(Effect.provideService(CaptainRouting.attempt, privateAttempt));
       assert.isTrue(privateAttempt.started);
       assert.lengthOf(consultations, 1);
@@ -1297,7 +1327,7 @@ it.effect(
       assert.lengthOf((yield* service.activity({ threadId: a.threadId })).items, 2);
       for (const pinned of [true, false]) {
         yield* service.set({ threadId: a.threadId, captain: { ...a, name: "Custom" }, pinned });
-        const opened = yield* service.ensure(target);
+        const opened = yield* service.ensure(optIn);
         assert.include(opened, { ...target, name: "Custom", threadId: a.threadId, pinned });
         assert.deepEqual((yield* threads.getThreadProjection(a.threadId)).runs, active.runs);
       }
@@ -1352,8 +1382,9 @@ it.effect(
       });
       assert.isFalse((yield* service.list()).captains.some((item) => item.threadId === a.threadId));
       yield* service.consult(home, task).pipe(Effect.flip);
+      yield* service.ensure({ ...optIn, expectedThreadId: a.threadId }).pipe(Effect.flip);
       const [replacement, again] = yield* Effect.all(
-        [service.ensure(target), service.ensure(target)],
+        [service.ensure(optIn), service.ensure(optIn)],
         { concurrency: 2 },
       );
       assert.notEqual(replacement.threadId, a.threadId);
@@ -1363,7 +1394,11 @@ it.effect(
       assert.isEmpty((yield* threads.getThreadProjection(replacement.threadId)).runs);
       assert.isEmpty((yield* service.activity({ threadId: replacement.threadId })).items);
       assert.lengthOf((yield* service.activity({ threadId: a.threadId })).items, 2);
-      yield* service.consult(home, { ...task, clientRequestId: "after-replacement" });
+      yield* service.consult(home, {
+        ...task,
+        threadId: replacement.threadId,
+        clientRequestId: "after-replacement",
+      });
       assert.lengthOf((yield* threads.getThreadProjection(replacement.threadId)).runs, 1);
       assert.isEmpty((yield* threads.getThreadProjection(ordinary.threadId)).runs);
     }).pipe(Effect.provide(layer));

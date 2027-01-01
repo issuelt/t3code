@@ -1168,6 +1168,13 @@ it.effect.each([false, true])(
         clientRequestId: "setup",
         task: "Inspect",
       } as const;
+      const host = { environmentId: primary, projectId: task.projectId };
+      const choice = { key: "missing", members: [host], host, enabled: false, threadId: null };
+      yield* routing.configure({ homeThreadId, coordinator: choice });
+      yield* routing.configure({
+        homeThreadId,
+        coordinator: { ...choice, enabled: true, threadId: ThreadId.make("captain:missing") },
+      });
       const dispatch = Effect.gen(function* () {
         yield* routing.select(actor, task, true, null);
         return yield* service.consult(actor, task);
@@ -1199,7 +1206,18 @@ it.effect.each([false, true])(
       expect(
         (yield* promoted.select(next, replay, false, null).pipe(Effect.flip)).message,
       ).toContain("previous Home");
-      expect((yield* promoted.select(next, task, false, null)).environmentId).toBe(backup);
+      expect((yield* promoted.read()).coordinators).toMatchObject([
+        { host, threadId: "captain:missing" },
+      ]);
+      yield* promoted.select(next, task, false, null).pipe(Effect.flip);
+      expect(
+        (yield* promoted.select(
+          next,
+          { ...replay, clientRequestId: task.clientRequestId },
+          false,
+          null,
+        )).environmentId,
+      ).toBe(backup);
     }),
 );
 

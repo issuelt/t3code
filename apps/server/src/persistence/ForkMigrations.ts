@@ -22,6 +22,7 @@ import ForkMigration0016 from "./ForkMigrations/016_CaptainRouting.ts";
 import ForkMigration0017 from "./ForkMigrations/017_HomeFailover.ts";
 import ForkMigration0018 from "./ForkMigrations/018_ImportedCaptainReceipts.ts";
 import ForkMigration0019 from "./ForkMigrations/019_HomeDispatch.ts";
+import ForkMigration0021 from "./ForkMigrations/021_ProjectCoordinators.ts";
 import ForkMigration0020 from "./ForkMigrations/020_RetiredCaptainPairs.ts";
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import AutoSettleDisabledAt from "./Migrations/054_ProjectionThreadsAutoSettleDisabledAt.ts";
@@ -52,6 +53,7 @@ const forkMigrationEntries = [
   [18, "ImportedCaptainReceipts", ForkMigration0018],
   [19, "HomeDispatch", ForkMigration0019],
   [20, "RetiredCaptainPairs", ForkMigration0020],
+  [21, "ProjectCoordinators", ForkMigration0021],
 ] as const;
 
 const FORK_MIGRATIONS_TABLE = "fork_sql_migrations";

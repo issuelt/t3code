@@ -329,6 +329,7 @@ export const make = Effect.gen(function* () {
       captains: true,
       captainHome: true,
       captainProjects: true,
+      sharedCoordinators: true,
       homeFailover: true,
       captainRouting: true,
       captainReceipts: true,

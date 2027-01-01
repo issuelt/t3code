@@ -465,6 +465,7 @@ it.effect(
     const home = threadCaller(homeThreadId);
     const runId = RunId.make("run:mcp-test");
     const seen: unknown[] = [];
+    const forwarded: unknown[] = [];
     let online = true;
     let lost = true;
     const delivered = (environmentId: EnvironmentId) => ({
@@ -517,6 +518,7 @@ it.effect(
       Layer.succeed(PeerMcpClient.PeerMcpClient, {
         call: (input) => {
           seen.push([input.environmentId, input.arguments.clientRequestId]);
+          forwarded.push(input.arguments);
           if (lost) {
             lost = false;
             return Effect.fail(
@@ -579,6 +581,32 @@ it.effect(
         here,
         box,
       ]);
+      const local = { environmentId: here, projectId: ProjectId.make("different-local-id") };
+      const host = { environmentId: box, projectId: delivered(box).projectId };
+      const request = {
+        ...task,
+        role: "coordinator",
+        projectId: local.projectId,
+        clientRequestId: "coordinator",
+      };
+      const choice = { key: "app", members: [local, host], host, enabled: false, threadId: null };
+      expect((yield* send(request)).isError).toBe(true);
+      yield* service.configure({ homeThreadId, coordinator: choice });
+      const coordinator = { ...choice, enabled: true, threadId: delivered(box).threadId };
+      yield* service.configure({ homeThreadId, coordinator });
+      expect((yield* send(request)).structuredContent).toEqual(delivered(box));
+      expect(forwarded.at(-1)).toMatchObject({
+        role: "coordinator",
+        projectId: host.projectId,
+        threadId: coordinator.threadId,
+      });
+      expect((yield* service.receipts(receipts)).items.at(-1)).toMatchObject({
+        environmentId: box,
+        threadId: coordinator.threadId,
+      });
+      yield* service.configure({ homeThreadId, coordinator: { ...coordinator, enabled: false } });
+      expect((yield* send({ ...request, clientRequestId: "disabled" })).isError).toBe(true);
+      expect(forwarded).toHaveLength(3);
     }).pipe(Effect.provide(services));
   },
 );

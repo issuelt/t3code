@@ -7,7 +7,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { CaptainWorkerMode } from "./captainRouting.ts";
+import { CaptainWorkerMode, CoordinatorRoute } from "./captainRouting.ts";
 import { HomeSettings } from "./homeSettings.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { OrchestratorMcpImportedSender } from "./orchestratorMcp.ts";
@@ -105,6 +105,7 @@ export const HomeReplica = Schema.Struct({
       answered: NonNegativeInt,
     }),
   ),
+  coordinators: Schema.optionalKey(Schema.Array(CoordinatorRoute)),
   workers: Schema.Array(
     Schema.Struct({
       worker_id: EnvironmentId,

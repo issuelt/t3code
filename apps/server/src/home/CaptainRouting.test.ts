@@ -78,7 +78,7 @@ it.effect(
       expect((yield* routing.select(home, task, true, null)).environmentId).toBe(here);
       yield* routing.configure({ coordinationOnly: true, workers: [] });
       const remoteHome = { ...home, environmentId: there };
-      for (const input of [task, project, { ...task, environmentId: here }]) {
+      for (const input of [task, { ...task, environmentId: here }]) {
         expect(
           (yield* routing.select(home, input, true, null).pipe(Effect.flip)).message,
         ).toContain("coordination only");
@@ -130,15 +130,7 @@ it.effect(
       peer = link;
       yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
       yield* CaptainRouting.requireLink(here, link);
-      expect((yield* routing.select(home, project, true, null)).environmentId).toBe(here);
-      expect(
-        (yield* routing.select(
-          home,
-          { ...project, clientRequestId: "remote", environmentId: there },
-          true,
-          null,
-        )).environmentId,
-      ).toBe(there);
+      yield* routing.select(home, project, true, null).pipe(Effect.flip);
       yield* routing.select(home, explicit, false, null).pipe(Effect.flip);
       for (const unavailable of [
         { ...link, status: "expired" as const },
@@ -259,6 +251,67 @@ it.effect(
         .receipts({ ...receipts, homeThreadId: ThreadId.make("home:old") })
         .pipe(Effect.flip);
       expect(yield* sql`SELECT COUNT(*) AS count FROM captain_routes`).toEqual([{ count: 2 }]);
+    }).pipe(Effect.provide(layer(() => [peer])));
+  },
+);
+
+it.effect("does not create a project coordinator implicitly on a .245 upgrade", () =>
+  Effect.gen(function* () {
+    const routing = yield* CaptainRouting.make;
+    expect((yield* Effect.result(routing.select(home, project, true, null)))._tag).toBe("Failure");
+    const sql = yield* SqlClient.SqlClient;
+    expect(yield* sql`SELECT * FROM captain_routes`).toEqual([]);
+  }).pipe(Effect.provide(layer(() => [link]))),
+);
+
+it.effect(
+  "routes both checkouts to one conversation and refuses a competing host, offline fallback or disabled route",
+  () => {
+    let peer = link;
+    return Effect.gen(function* () {
+      const routing = yield* CaptainRouting.make;
+      yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+      const local = { environmentId: here, projectId: project.projectId };
+      const host = { environmentId: there, projectId: ProjectId.make("checkout") };
+      const reservation = {
+        key: "repo",
+        host,
+        members: [local, host],
+        enabled: false,
+        threadId: null,
+      };
+      const save = (coordinator: typeof reservation | typeof enabled) =>
+        routing.configure({ homeThreadId: home.threadId, coordinator });
+      const enabled = { ...reservation, enabled: true, threadId: ThreadId.make("captain:shared") };
+      yield* save(reservation);
+      yield* save({ ...reservation, host: local }).pipe(Effect.flip);
+      yield* routing.select(home, project, true, null).pipe(Effect.flip);
+      yield* save(enabled);
+      const resumed = yield* CaptainRouting.make;
+      expect((yield* resumed.read()).coordinators).toEqual([enabled]);
+      for (const member of [local, host]) {
+        const routed = yield* resumed.select(home, { ...project, ...member }, true, null);
+        expect(routed.environmentId).toBe(there);
+        expect(routed.coordinator).toEqual({
+          projectId: host.projectId,
+          threadId: enabled.threadId,
+        });
+      }
+      yield* resumed.select(home, project, false, null).pipe(Effect.flip);
+      yield* resumed
+        .select(home, { ...project, environmentId: there }, true, null)
+        .pipe(Effect.flip);
+      peer = { ...link, status: "unreachable" };
+      yield* resumed
+        .select(home, { ...project, clientRequestId: "new" }, true, null)
+        .pipe(Effect.flip);
+      yield* save({ ...enabled, enabled: false });
+      peer = link;
+      yield* resumed.select(home, project, true, null).pipe(Effect.flip);
+      yield* save(enabled);
+      expect((yield* resumed.select(home, project, true, null)).coordinator?.threadId).toBe(
+        enabled.threadId,
+      );
     }).pipe(Effect.provide(layer(() => [peer])));
   },
 );

@@ -1,6 +1,7 @@
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ServerProvider } from "@t3tools/contracts/server";
+import { coordinatorProjects } from "./coordinators.ts";
+import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { mSource, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
@@ -567,4 +568,75 @@ describe("a new chat moving between machines", () => {
       }),
     ).toEqual([macApp, serverRoot]);
   });
+});
+
+it("excludes three No project roots and Home, and only shares a coordinator across matching repository folders", () => {
+  const ids = [environmentId, EnvironmentId.make("peer"), EnvironmentId.make("third")];
+  const configs = new Map(
+    ids.map((id) => [
+      id,
+      {
+        environment: { capabilities: { sharedCoordinators: true } },
+        scratchWorkspaceRoot: "/scratch",
+        homeWorkspaceRoot: "/home",
+      } as ServerConfig,
+    ]),
+  );
+  const routing = {
+    coordinationOnly: false,
+    workers: ids.map((id) => ({
+      environmentId: id,
+      label: id,
+      eligible: true,
+      online: true,
+      mode: "enabled" as const,
+    })),
+  };
+  const all = ids.flatMap((id, i) => [
+    makeProject("scratch", "/scratch", { environmentId: id, title: "No project" }),
+    makeProject("scratch-flag", "/alias", { environmentId: id, isScratch: true }),
+    makeProject("home", "/home", { environmentId: id }),
+    makeProject("app", "/repo/app", {
+      environmentId: id,
+      repositoryIdentity: {
+        ...repositoryIdentity,
+        rootPath: "/repo",
+        canonicalKey: i === 2 ? "github.com/other/app" : repositoryIdentity.canonicalKey,
+      },
+    }),
+  ]);
+  const groups = coordinatorProjects(
+    [
+      ...all,
+      makeProject("sub", "/repo/other", {
+        title: "app",
+        repositoryIdentity: { ...repositoryIdentity, rootPath: "/repo" },
+      }),
+    ],
+    configs,
+    routing,
+    new Set(ids),
+  );
+  expect(groups.map((g) => g.hosts.length)).toEqual([2, 1, 1]);
+  const first = groups[0]!;
+  const host = first.hosts[1]!;
+  const saved = {
+    ...routing,
+    coordinators: [
+      {
+        key: first.key,
+        host,
+        members: first.members,
+        enabled: true,
+        threadId: ThreadId.make("captain:shared"),
+      },
+    ],
+  };
+  const disconnected = coordinatorProjects(
+    all.filter((p) => p.environmentId === environmentId),
+    configs,
+    saved,
+    new Set([environmentId]),
+  );
+  expect(disconnected).toMatchObject([{ hosts: [], route: { host, threadId: "captain:shared" } }]);
 });

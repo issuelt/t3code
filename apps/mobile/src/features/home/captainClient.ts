@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { coordinatorCommand } from "@t3tools/client-runtime/state/coordinators";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import {
@@ -334,6 +335,7 @@ export function createCaptainClient<R, E>(
       })),
   );
   return {
+    coordinator: coordinatorCommand(configure, ensure),
     list,
     ensure,
     set,
