@@ -20,6 +20,7 @@ import type {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import createCaptains from "../persistence/ForkMigrations/013_Captains.ts";
 import createRequests from "../persistence/ForkMigrations/005_HomeRemoteRequests.ts";
 import createTable from "../persistence/ForkMigrations/006_HomeActivity.ts";
 import addAncestry from "../persistence/ForkMigrations/009_HomeRemoteAncestry.ts";
@@ -84,6 +85,7 @@ const makeHome = (
         NodeCrypto.layer,
         Layer.effectDiscard(
           createRequests.pipe(
+            Effect.andThen(createCaptains),
             Effect.andThen(createTable),
             Effect.andThen(createDelivery),
             Effect.andThen(createIdentity),
@@ -385,7 +387,7 @@ it.effect(
   },
 );
 
-it.effect("reports a linked environment's completion unless it answers Home's request", () => {
+it.effect("suppresses tracked replies on linked workers and after local promotion", () => {
   const { layer, sent } = makeHome({ answering: [RunId.make("answer")] });
   return Effect.gen(function* () {
     const home = yield* HomeService.HomeService;
@@ -404,6 +406,7 @@ it.effect("reports a linked environment's completion unless it answers Home's re
           threadId: ThreadId.make("answer"),
           reason: "requested",
         },
+        { environmentId, threadId: ThreadId.make("promoted"), reason: "requested" },
       ],
     }));
     const studio = EnvironmentId.make("studio");
@@ -411,12 +414,14 @@ it.effect("reports a linked environment's completion unless it answers Home's re
       events: [
         { ...event("job", "completed"), environmentId: studio, runId: RunId.make("job") },
         { ...event("answer", "completed"), environmentId: studio, runId: RunId.make("answer") },
+        { ...event("promoted", "completed"), runId: RunId.make("answer") },
         event("blocker", "question"),
         event("approval", "approval"),
       ],
     });
     expect(sent).toHaveLength(1);
     expect(sent[0]?.text).not.toContain("Thread answer");
+    expect(sent[0]?.text).not.toContain("Thread promoted");
     for (const id of ["job", "blocker", "approval"])
       expect(sent[0]?.text).toContain(`Thread ${id}`);
   }).pipe(Effect.provide(layer));
@@ -991,3 +996,37 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect("keeps local and linked captain completions in Activity even on explicit watches", () => {
+  const { layer, sent } = makeHome();
+  return Effect.gen(function* () {
+    const home = yield* HomeService.HomeService;
+    const { threadId } = yield* home.enable({ modelSelection });
+    const local = event("captain", "completed");
+    const linked = { ...local, environmentId: EnvironmentId.make("peer"), captain: true };
+    yield* home.updateWatches(threadId, (current) => ({
+      ...current,
+      watches: [local, linked].map((row) => ({
+        threadId: row.threadId,
+        environmentId: row.environmentId,
+        reason: "requested",
+      })),
+    }));
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO captains VALUES ('captain','Captain','job','disk','red','pixel',1,1)`;
+    yield* home.report({ events: [local, linked] });
+    expect(sent).toHaveLength(0);
+    expect((yield* home.activity({ threadId, action: { kind: "list" } })).items).toHaveLength(2);
+    yield* home.report({
+      events: [
+        { ...local, kind: "failed" },
+        { ...linked, kind: "approval" },
+        { ...local, kind: "question" },
+      ],
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toContain("Needs approval");
+    expect(sent[0]?.text).toContain("Asks a question");
+    expect(sent[0]?.text).toContain("Failed");
+  }).pipe(Effect.provide(layer));
+});

@@ -21,6 +21,11 @@ export type HomeWatch = typeof HomeWatch.Type;
 export const HomeSettings = Schema.Struct({
   /** The current Home thread. Null when Home is off. */
   threadId: Schema.NullOr(ThreadId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Phone clients follow a promotion only when the two hosts agree on the same Home. */
+  backup: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId })),
+  ),
+  promotedFrom: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
   /** Wake Home for every thread in the fleet, not only watched ones. */
   watchAll: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   watches: Schema.Array(HomeWatch).pipe(Schema.withDecodingDefault(Effect.succeed([]))),

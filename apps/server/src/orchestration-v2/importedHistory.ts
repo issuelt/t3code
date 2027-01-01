@@ -41,6 +41,9 @@ export function importableContext(
   return records?.length ? { version: 1, records } : undefined;
 }
 
+export const importedMessageId = (threadId: ThreadId, index: number) =>
+  MessageId.make(`${threadId}:${String(index).padStart(6, "0")}`);
+
 /**
  * The run-less events for one imported message. A thread marked `v1_import` hands these to its
  * first run as context. `prefix` names the importer, so two importers' ids never collide.
@@ -53,7 +56,7 @@ export function importedMessageEvents(input: {
 }): ReadonlyArray<OrchestrationV2DomainEvent> {
   const ordinal = input.index + 1;
   const suffix = String(input.index).padStart(6, "0");
-  const messageId = MessageId.make(`${input.threadId}:${suffix}`);
+  const messageId = importedMessageId(input.threadId, input.index);
   const turnItemId = TurnItemId.make(`${input.prefix}:turn-item:${input.threadId}:${suffix}`);
   const at = DateTime.makeUnsafe(input.message.createdAt);
   const common = {

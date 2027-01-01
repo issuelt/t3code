@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { HomeUnavailableError } from "@t3tools/contracts/home";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -7,6 +8,14 @@ import {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as DateTime from "effect/DateTime";
+import * as CaptainRouting from "../home/CaptainRouting.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -15,11 +24,13 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as CaptainService from "../home/CaptainService.ts";
 import * as FleetService from "../home/FleetService.ts";
 import * as HomeWorkspace from "../home/HomeWorkspace.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { HomeToolkit } from "./toolkits/home/tools.ts";
 import * as HomeHandlers from "./toolkits/home/handlers.ts";
+import * as HomeFailover from "../home/HomeFailover.ts";
 import * as HomeService from "../home/HomeService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
@@ -268,6 +279,7 @@ it.effect("Home lists the environments linked to its own", () => {
   const windows = EnvironmentId.make("environment-windows");
   const layer = McpHttpServer.toolkitRegistration(HomeToolkit, HomeHandlers.layer).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(Layer.mock(CaptainService.CaptainService)({})),
     Layer.provide(Layer.mock(FleetService.FleetService)({})),
     Layer.provide(Layer.mock(HomeWorkspace.HomeWorkspace)({ root: "/home" })),
     Layer.provide(Layer.mock(HomeService.HomeService)({ isHome: () => Effect.succeed(true) })),
@@ -308,3 +320,335 @@ it.effect("Home lists the environments linked to its own", () => {
     Effect.provide(layer),
   );
 });
+
+it.effect("consultations require a live full-access agent or an authenticated Home link", () => {
+  const callers: string[] = [];
+  const layer = McpHttpServer.toolkitRegistration(HomeToolkit, HomeHandlers.layer).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(
+      Layer.mock(CaptainService.CaptainService)({
+        consult: (actor, input) => {
+          if (input.task || input.message) {
+            const error = new HomeUnavailableError({ message: "Choose an active project." });
+            return input.clientRequestId === "started"
+              ? CaptainRouting.dispatchStarted.pipe(Effect.andThen(Effect.fail(error)))
+              : Effect.fail(error);
+          }
+          callers.push(actor.threadId);
+          return Effect.succeed({ captains: [] });
+        },
+        answer: (actor) => {
+          callers.push(actor.environmentId + "/" + actor.threadId);
+          return Effect.succeed({ text: "answer", kind: "private" as const });
+        },
+      }),
+    ),
+    Layer.provide(Layer.mock(FleetService.FleetService)({})),
+    Layer.provide(Layer.mock(HomeWorkspace.HomeWorkspace)({ root: "/home" })),
+    Layer.provide(Layer.mock(HomeService.HomeService)({ isHome: () => Effect.succeed(false) })),
+    Layer.provide(Layer.mock(ServerEnvironment.ServerEnvironment)({})),
+    Layer.provideMerge(
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+      }),
+    ),
+  );
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const call = (
+      scope: McpInvocationContext.McpInvocationScope,
+      answer = false,
+      args: Record<string, unknown> = {},
+    ) =>
+      server
+        .callTool(
+          answer
+            ? {
+                name: "t3_captain_answer",
+                arguments: { homeThreadId: "home:here", name: "Home", history: "request" },
+              }
+            : { name: "t3_captain", arguments: args },
+        )
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+    const client = {
+      sessionId: "session",
+      label: "home",
+      access: "full-access" as const,
+      linked: true,
+      senderThread: { environmentId: box, threadId: ThreadId.make("home:linked"), title: "Home" },
+    };
+    for (const scope of [
+      threadCaller(planThreadId),
+      threadCaller(endedThreadId),
+      { ...fullAccess, thread: undefined, client: { ...client, linked: false } },
+      { ...fullAccess, thread: undefined, client: { ...client, access: "read-only" as const } },
+      {
+        ...fullAccess,
+        thread: undefined,
+        client: {
+          ...client,
+          senderThread: { ...client.senderThread, threadId: fullAccessThreadId },
+        },
+      },
+    ])
+      expect((yield* call(scope)).isError).toBe(true);
+    expect(callers).toEqual([]);
+    yield* call({ ...fullAccess, thread: undefined, client });
+    expect(callers).toEqual(["home:linked"]);
+
+    const linked = { ...fullAccess, thread: undefined, client };
+    const task = {
+      role: "coordinator",
+      projectId: "missing",
+      task: "Inspect",
+      clientRequestId: "setup",
+    };
+    for (const [scope, input, code] of [
+      [linked, task, "captain_not_dispatched"],
+      [
+        linked,
+        { threadId: "captain", message: "private", clientRequestId: "setup" },
+        "captain_not_dispatched",
+      ],
+      [
+        linked,
+        { threadId: "captain", message: "private", clientRequestId: "started" },
+        "invalid_request",
+      ],
+      [linked, { ...task, clientRequestId: "started" }, "invalid_request"],
+      [{ ...linked, client: { ...client, linked: false } }, task, "capability_denied"],
+    ] as const) {
+      const result = yield* call(scope, false, input);
+      expect(result.isError).toBe(true);
+      const [part] = result.content;
+      expect(part?.type === "text" && JSON.parse(part.text)).toMatchObject({
+        _tag: "OrchestratorMcpFailure",
+        code,
+      });
+    }
+
+    const captain = {
+      ...client,
+      senderThread: { ...client.senderThread, threadId: fullAccessThreadId },
+    };
+    expect(
+      yield* call(
+        { ...fullAccess, thread: undefined, client: { ...captain, linked: false } },
+        true,
+      ).pipe(Effect.flip),
+    ).toMatchObject({ _tag: "InvalidParams" });
+    for (const invalid of [
+      client,
+      { ...captain, access: "auto" as const },
+      {
+        ...captain,
+        senderThread: { ...captain.senderThread, environmentId: fullAccess.environmentId },
+      },
+    ]) {
+      expect(
+        (yield* call({ ...fullAccess, thread: undefined, client: invalid }, true)).isError,
+      ).toBe(true);
+    }
+    expect(callers).toEqual(["home:linked"]);
+    yield* call({ ...fullAccess, thread: undefined, client: captain }, true);
+    expect(callers).toEqual(["home:linked", box + "/" + fullAccessThreadId]);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect(
+  "routes only current Home tasks and records a single receipt after a lost linked response",
+  () => {
+    const homeThreadId = ThreadId.make("home:current");
+    const home = threadCaller(homeThreadId);
+    const runId = RunId.make("run:mcp-test");
+    const seen: unknown[] = [];
+    let online = true;
+    let lost = true;
+    const delivered = (environmentId: EnvironmentId) => ({
+      environmentId,
+      name: "Technical",
+      projectId: ProjectId.make("project"),
+      threadId: ThreadId.make("captain"),
+      runId: RunId.make("delivery"),
+      delivery: "started" as const,
+      link: "thread",
+    });
+    const dependencies = Layer.mergeAll(
+      NodeCrypto.layer,
+      Sqlite.layerMemory,
+      ServerSettings.layerTest({ home: { threadId: homeThreadId } }),
+      Layer.succeed(ServerEnvironment.ServerEnvironment, {
+        getEnvironmentId: Effect.succeed(here),
+        getDescriptor: Effect.succeed(descriptorOf(here, "Here")),
+      }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+      }),
+      Layer.mock(HomeWorkspace.HomeWorkspace)({ root: "/home" }),
+      Layer.mock(HomeService.HomeService)({ isHome: (id) => Effect.succeed(id === homeThreadId) }),
+      Layer.mock(FleetService.FleetService)({}),
+      Layer.mock(CaptainService.CaptainService)({
+        consult: (_, input) => {
+          if (!input.task) return Effect.succeed({ captains: [] });
+          seen.push([here, input.clientRequestId]);
+          return Effect.succeed(delivered(here));
+        },
+      }),
+      Layer.mock(PeerLinks.PeerLinks)({
+        disabled: undefined,
+        list: Effect.sync(() => [
+          {
+            environmentId: box,
+            label: "Box",
+            status: online ? ("reachable" as const) : ("unreachable" as const),
+            supportsCaptainTasks: true,
+            access: "full-access" as const,
+            linkedAt: DateTime.makeUnsafe(0),
+            expiresAt: DateTime.makeUnsafe(1),
+            urls: [],
+            lastError: null,
+            lastReachedAt: null,
+          },
+        ]),
+      }),
+      Layer.succeed(PeerMcpClient.PeerMcpClient, {
+        call: (input) => {
+          seen.push([input.environmentId, input.arguments.clientRequestId]);
+          if (lost) {
+            lost = false;
+            return Effect.fail(
+              new OrchestratorMcpFailure({ code: "orchestration_error", message: "Reply lost" }),
+            );
+          }
+          return Effect.succeed(delivered(input.environmentId));
+        },
+      }),
+    );
+    const services = McpHttpServer.toolkitRegistration(HomeToolkit, HomeHandlers.layer).pipe(
+      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provide(PeerForwarding.layer),
+      Layer.provideMerge(dependencies),
+    );
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+      (run_id,thread_id,ordinal,provider,status,requested_at,payload_json) VALUES
+      (${runId},${homeThreadId},1,'test','running','now','{"startedByUser":true}')`;
+      const service = yield* CaptainRouting.make;
+      const server = yield* McpServer.McpServer;
+      const send = (args: Record<string, unknown>, scope = home) =>
+        server
+          .callTool({ name: "t3_captain", arguments: args })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, mcpClient),
+          );
+      const task = { role: "technical", task: "Review", clientRequestId: "stable" };
+      const receipts = { homeThreadId, runIds: [runId] };
+      expect((yield* send(task, fullAccess)).isError).toBe(true);
+      expect((yield* send(task, threadCaller(ThreadId.make("home:old")))).isError).toBe(true);
+      expect((yield* send({ ...task, environmentId: box })).isError).toBe(true);
+      expect(seen).toEqual([]);
+      expect((yield* send({ ...task, clientRequestId: "local" })).structuredContent).toEqual(
+        delivered(here),
+      );
+      yield* service.configure({
+        coordinationOnly: true,
+        workers: [{ environmentId: box, mode: "preferred" }],
+      });
+      expect((yield* send({})).structuredContent).toEqual({ captains: [] });
+      expect((yield* send(task)).isError).toBe(true);
+      online = false;
+      expect((yield* send(task)).isError).toBe(true);
+      expect((yield* service.receipts(receipts)).items).toHaveLength(1);
+      online = true;
+      yield* service.configure({
+        coordinationOnly: false,
+        workers: [{ environmentId: box, mode: "enabled" }],
+      });
+      expect((yield* send(task)).structuredContent).toEqual(delivered(box));
+      expect(seen).toEqual([
+        [here, "local"],
+        [box, "stable"],
+        [box, "stable"],
+      ]);
+      expect((yield* service.receipts(receipts)).items.map((row) => row.environmentId)).toEqual([
+        here,
+        box,
+      ]);
+    }).pipe(Effect.provide(services));
+  },
+);
+
+it.effect(
+  "Home only reserves commands, including retryable launches, and skips history and pending reads",
+  () => {
+    const home = ThreadId.make("home:active");
+    const toolkit = Toolkit.make(
+      Tool.make("task_status", probe).annotate(
+        McpSchema.EnabledWhen,
+        McpInvocationContext.hiddenFromOutsideClients,
+      ),
+      Tool.make("t3_thread_read", probe).annotate(Tool.Readonly, false),
+      Tool.make("t3_thread_launch", {
+        ...probe,
+        parameters: Schema.Struct({ clientRequestId: Schema.String }),
+      }),
+      Tool.make("t3_pending_request", {
+        ...probe,
+        parameters: Schema.Struct({
+          action: Schema.Literals(["list", "read", "respond"]),
+          requestId: Schema.String,
+        }),
+      }),
+    );
+    const guarded: Array<string | undefined> = [];
+    let replayable = false;
+    const layer = McpHttpServer.toolkitRegistration(
+      toolkit,
+      McpToolAccess.toLayer(toolkit, {
+        t3_pending_request: McpToolAccess.either(
+          (input) => input.action !== "respond",
+          McpToolAccess.reads(ranHere),
+          McpToolAccess.writes(ranHere),
+        ),
+        task_status: McpToolAccess.actsAsCaller(() => ran),
+        t3_thread_read: McpToolAccess.readsHistory(() => ran),
+        t3_thread_launch: McpToolAccess.writes(ranHere),
+      }),
+    ).pipe(
+      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provide(
+        Layer.mock(HomeFailover.HomeFailover)({
+          guard: (_id, key, invoke, options) => {
+            if (key?.includes("t3_thread_launch")) replayable = !!options?.retryTarget;
+            guarded.push(key);
+            return invoke;
+          },
+        }),
+      ),
+      Layer.provideMerge(
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: () => Effect.succeed(liveThreadShell(home)),
+        }),
+      ),
+    );
+    return Effect.gen(function* () {
+      for (const action of ["list", "read", "respond"])
+        expect(
+          yield* call("t3_pending_request", threadCaller(home), { action, requestId: "approval" }),
+        ).toBe("here");
+      yield* call("task_status", threadCaller(home));
+      yield* call("t3_thread_read", threadCaller(home));
+      yield* call("t3_thread_launch", threadCaller(home), { clientRequestId: "inspect" });
+      expect(guarded).toEqual([
+        expect.stringContaining("approval"),
+        expect.stringContaining("inspect"),
+      ]);
+      expect(replayable).toBe(true);
+    }).pipe(Effect.provide(layer));
+  },
+);

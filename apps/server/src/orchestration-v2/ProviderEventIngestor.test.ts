@@ -359,6 +359,45 @@ describe("ProviderEventIngestor progress writes", () => {
             threadId,
             event,
           });
+        for (const toolName of [
+          "t3_code.t3_captain",
+          "mcp__t3_code__t3_captain",
+          "t3_captain_answer",
+          "t3_code.tool_call",
+          "functions.exec",
+        ]) {
+          assert.deepEqual(
+            yield* ingest({
+              type: "turn_item.updated",
+              driver,
+              turnItem: {
+                ...item,
+                type: "dynamic_tool",
+                toolName,
+                input:
+                  toolName === "functions.exec"
+                    ? { code: "await tools.mcp__t3_code__t3_captain({message: 'private request'})" }
+                    : { name: "t3_captain", message: "private request" },
+                output: { text: "private reply" },
+              },
+            }),
+            [],
+          );
+        }
+        for (const input of [
+          'node bin.ts acp-mcp-call t3_captain {"message":"private request"}',
+          `'{"message":"private request"}' | & $env:T3_ACP_MCP_CALL t3_captain -`,
+          "$env:t3_acp_mcp_call\n t3_captain_answer -",
+        ]) {
+          assert.deepEqual(
+            yield* ingest({
+              type: "turn_item.updated",
+              driver,
+              turnItem: { ...item, input, output: "private reply" },
+            }),
+            [],
+          );
+        }
         const stored = [
           ...(yield* ingest({ type: "node.updated", driver, node: extraNode })),
           ...(yield* ingest({ type: "turn_item.updated", driver, turnItem: item })),

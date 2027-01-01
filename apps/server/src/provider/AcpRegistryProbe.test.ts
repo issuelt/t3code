@@ -588,6 +588,26 @@ describe("ACP Registry probe", () => {
     );
   });
 
+  it.live("keeps a captain consultation in a separate Replay provider session", () =>
+    Effect.gen(function* () {
+      const generation = yield* makeAcpRegistryTextGeneration({
+        instanceId,
+        settings: decodeSettings({
+          source: "local",
+          commandPath: process.execPath,
+          commandArgs: [NodePath.join(__dirname, "../../scripts/dev-replay-agent.ts")],
+        }),
+        environment: process.env,
+      });
+      const answer = yield* generation.generateCaptainReply!({
+        cwd: process.cwd(),
+        prompt: "[T3 private consultation]\nPrivate request",
+        modelSelection: { instanceId, model: "showcase" },
+      });
+      expect(answer).toEqual({ kind: "private", text: "Private replay reply." });
+    }).pipe(Effect.scoped, Effect.provide(layerCatalog)),
+  );
+
   it.live.each([
     { model: "default", writes: 0 },
     { model: "composer-2", writes: 1 },

@@ -238,6 +238,8 @@ export type ThreadManagementTerminalRunStatus = Extract<
 >;
 
 export interface ThreadManagementSendInput {
+  /** Only CaptainService sets this for an explicit Home task in its own turn. */
+  readonly captainTask?: true;
   readonly homeSignal?: HomeSignal & { readonly environmentId: EnvironmentId };
   readonly projectId: ProjectId;
   readonly commandId: CommandId;
@@ -1401,6 +1403,34 @@ const make = Effect.gen(function* () {
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
     "ThreadManagementService.sendToThread",
   )(function* (input) {
+    const agentSender = input.senderThreadId ?? input.linkedSender?.threadId;
+    if (
+      sql &&
+      agentSender &&
+      input.createdBy === "agent" &&
+      input.scheduledTaskId === undefined &&
+      (isHomeThreadId(agentSender) ||
+        (input.senderThreadId && isHomeThreadId(input.threadId) && !input.homeSignal))
+    ) {
+      const target = isHomeThreadId(agentSender) ? input.threadId : agentSender;
+      const rejection = new ThreadManagementRunOutputRejectedError({
+        threadId: input.threadId,
+        problem: "Use t3_captain for private coordination with a captain.",
+      });
+      if (input.captainTask && isHomeThreadId(agentSender) && input.mode === "queue") {
+        const found = yield* sql`SELECT 1 FROM captains WHERE thread_id=${target} AND active=1
+          AND project_id=${input.projectId} AND role IN ('technical','coordinator')`.pipe(
+          Effect.mapError(() => rejection),
+        );
+        if (!found.length) return yield* rejection;
+      } else {
+        const captain =
+          yield* sql`SELECT 1 FROM captains WHERE thread_id=${target} AND active=1`.pipe(
+            Effect.mapError(() => rejection),
+          );
+        if (captain.length) return yield* rejection;
+      }
+    }
     if (
       !isHomeThreadId(input.threadId) ||
       input.createdBy !== "agent" ||

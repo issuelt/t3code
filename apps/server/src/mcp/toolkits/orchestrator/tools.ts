@@ -115,7 +115,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child agent with only `task`, no parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
+    "Start one child with task only. No secrets. Separate checkout or PR: isolation 'worktree'. Keep taskId for task_status and task_cancel.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -129,7 +129,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const TaskStatusTool = Tool.make("task_status", {
   description:
-    "Read one delegated task you started. Don't call it on a running task before its completion wakes you. `workState`: working, waiting_for_children, result_available. A finished turn with live child work is not done. `summary`: final result; reading it marks it delivered.",
+    "Read your task. If running, wait for its completion wake. workState: working, waiting_for_children or result_available. Live children mean unfinished work. Reading summary delivers the result.",
   parameters: OrchestratorMcpTaskStatusInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -144,7 +144,7 @@ const TaskStatusTool = Tool.make("task_status", {
 
 const TaskCancelTool = Tool.make("task_cancel", {
   description:
-    "Stop one delegated task by `taskId`: its running and queued turns, delegates and PR watches, including later runs in its child thread. A finished task keeps its result.",
+    "Stop taskId, including active, queued and later child turns, delegates and PR watches. Finished results stay.",
   parameters: OrchestratorMcpTaskCancelInput,
   success: OrchestratorMcpTaskCancelResult,
   failure: OrchestratorMcpFailure,
@@ -295,7 +295,7 @@ const ThreadListTool = Tool.make("t3_thread_list", {
 
 const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
-    "Read this or another thread, newest first. `messages` by default, `activity` for all items. Older: beforePosition=earlierPosition. Forward: afterPosition=-1 then nextPosition. Truncated: itemId and textOffset=nextTextOffset. Reading a child's final result marks it delivered. Cite its `link` verbatim.",
+    "Newest messages first or activity for all items. Older: beforePosition=earlierPosition. Forward: afterPosition=-1 then nextPosition. Truncated: itemId and textOffset=nextTextOffset. Reading a child result delivers it. Cite link verbatim.",
   parameters: OrchestratorMcpThreadReadInput,
   success: OrchestratorMcpThreadReadPage,
   failure: OrchestratorMcpFailure,
@@ -310,7 +310,7 @@ const ThreadReadTool = Tool.make("t3_thread_read", {
 
 const ThreadUpdateTool = Tool.make("t3_thread_update", {
   description:
-    "Rename (`action:'rename'`, `title`) or regenerate title. Defaults to this thread. Workspace and branch stay. Home can rename across environments.",
+    "Rename (action rename, title) or regenerate. Defaults here. Branch and workspace stay. Home can rename across hosts.",
   parameters: ThreadMetadataMcpUpdateInput.mapFields(
     Struct.assign({ environmentId: OrchestratorMcpEnvironmentTarget }),
     { unsafePreserveChecks: true },
@@ -326,7 +326,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Target modes cannot exceed yours. For `readOnly`, message its parent. Home saves sends and replies silently; alert it via homeSignal (your runId and kind). Answer requests with replyToMessageId. auto starts idle, steers running or queues. queue is for after its turn, steer is read between tool calls, restart interrupts then restarts. Sending to a finished child starts a new task, returning its taskId. Cite its `link` verbatim.",
+    "Modes cannot exceed yours. For readOnly contact its parent. Home saves silently. Alert via homeSignal (your runId, kind). Reply with replyToMessageId. auto starts idle, steers running or queues. queue after turn, steer between tools, restart interrupts first. Sending to a finished child starts a new task and returns taskId. Cite link verbatim.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
@@ -378,7 +378,7 @@ const ThreadForceStopTool = Tool.make("t3_thread_force_stop", {
 
 const ThreadHandoffTool = Tool.make("t3_thread_handoff", {
   description:
-    "Move THIS thread with its code and edits. Call it even for an unlinked or unknown destination; the move card handles linking. Stop at a safe point when the user is leaving. `environmentId` suggests a machine. Call this instead of asking in chat, then end your turn. Put remaining work in `continuationPrompt`.",
+    "Move THIS thread, code and edits by card, even to unknown or unlinked machines. Suggest environmentId. When leaving, stop safely. Put remaining work in continuationPrompt. Call instead of asking, then end turn.",
   parameters: OrchestratorMcpThreadHandoffInput,
   success: OrchestratorMcpThreadHandoffResult,
   failure: OrchestratorMcpFailure,
@@ -392,7 +392,7 @@ const ThreadHandoffTool = Tool.make("t3_thread_handoff", {
 
 const EnvironmentLinksTool = Tool.make("t3_environment_links", {
   description:
-    "List linked environments (the user's other machines) and whether each answers now. Pass one's `environmentId` to a tool to act there; `delegate_task` takes `target.environmentId`. Expired: relink with `t3_environment_link`.",
+    "List linked machines and reachability. Use environmentId there (delegate_task: target.environmentId). Relink expired via t3_environment_link.",
   success: OrchestratorMcpEnvironmentLinksResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -406,7 +406,7 @@ const EnvironmentLinksTool = Tool.make("t3_environment_links", {
 
 const EnvironmentLinkTool = Tool.make("t3_environment_link", {
   description:
-    "Ask the user, in a card, to link a machine they name that is not linked. Pass `hint` from their words, `environmentId` when one names it (already linked: returns `linked`), `url` only when the user gave an address. Returns `pending`; the outcome arrives as a message in this thread. Don't wait, poll, or call it again to check. Never ask for a pairing code in chat.",
+    "Link a requested machine by card. Pass hint in the user's words, known environmentId or user-supplied url. Returns linked or pending. The result arrives here. Never wait, poll, retry to check or ask for pairing codes in chat.",
   parameters: OrchestratorMcpEnvironmentLinkInput,
   success: OrchestratorMcpEnvironmentLinkResult,
   failure: OrchestratorMcpFailure,

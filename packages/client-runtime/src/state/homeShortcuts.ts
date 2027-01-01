@@ -16,6 +16,22 @@ interface HomeShortcutThread {
   readonly archivedAt: string | null;
 }
 
+/** Map each promoted host to the server that authorized it for this exact thread. */
+export function promotedHomes(
+  settings: ReadonlyMap<EnvironmentId, ServerSettings["home"] | undefined>,
+) {
+  const successors = new Map<EnvironmentId, EnvironmentId>();
+  for (const [id, home] of settings) {
+    const next = home?.backup;
+    if (!next || next.environmentId === id || (home.threadId && home.threadId !== next.threadId))
+      continue;
+    const promoted = settings.get(next.environmentId);
+    if (promoted?.threadId === next.threadId && promoted.promotedFrom === id)
+      successors.set(next.environmentId, id);
+  }
+  return successors;
+}
+
 /** One row per enabled machine whose Home is on, labelled with the machine when there are several. */
 export function createHomeShortcutsAtom<Thread extends HomeShortcutThread>(input: {
   readonly environmentsAtom: Atom.Atom<readonly HomeShortcutEnvironment[]>;
@@ -25,10 +41,19 @@ export function createHomeShortcutsAtom<Thread extends HomeShortcutThread>(input
   readonly threadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<Thread | null>;
 }) {
   return Atom.make((get) => {
-    const homes = get(input.environmentsAtom).flatMap((environment) => {
+    const environments = get(input.environmentsAtom).filter((env) => env.isEnabled);
+    const settings = new Map(
+      environments.map(({ environmentId }) => [
+        environmentId,
+        get(input.settingsValueAtom(environmentId))?.home,
+      ]),
+    );
+    const successors = promotedHomes(settings);
+    const retired = new Set(successors.values());
+    const homes = environments.flatMap((environment) => {
       // Cached Home stays reachable while its machine is offline; the list leaves it out either way.
-      if (!environment.isEnabled) return [];
-      const threadId = get(input.settingsValueAtom(environment.environmentId))?.home.threadId;
+      if (retired.has(environment.environmentId)) return [];
+      const threadId = settings.get(environment.environmentId)?.threadId;
       if (!threadId) return [];
       const thread = get(
         input.threadShellAtom({ environmentId: environment.environmentId, threadId }),
@@ -39,6 +64,7 @@ export function createHomeShortcutsAtom<Thread extends HomeShortcutThread>(input
     return homes.map(({ environment, thread }) => ({
       // oxlint-disable-next-line t3code/no-untranslated-copy -- Home is the feature's name, like a product name.
       label: homes.length > 1 ? `Home · ${environment.environmentLabel}` : "Home",
+      previousHost: successors.get(environment.environmentId),
       connectionState: environment.connectionState,
       thread,
     }));
@@ -62,9 +88,10 @@ export function createListThreadShellsAtom<
     const homeThreadIdByEnvironment = new Map<EnvironmentId, string | null>();
     const homeThreadIdOf = (environmentId: EnvironmentId) => {
       if (!homeThreadIdByEnvironment.has(environmentId)) {
+        const home = get(input.settingsValueAtom(environmentId))?.home;
         homeThreadIdByEnvironment.set(
           environmentId,
-          get(input.settingsValueAtom(environmentId))?.home.threadId ?? null,
+          home?.threadId ?? home?.backup?.threadId ?? null,
         );
       }
       return homeThreadIdByEnvironment.get(environmentId);

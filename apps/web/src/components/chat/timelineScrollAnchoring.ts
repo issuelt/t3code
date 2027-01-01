@@ -92,6 +92,7 @@ export function timelineContentOverflowsViewport(
 }
 
 export interface RememberedTimelinePosition {
+  readonly runId?: RunId;
   readonly rowId: string;
   readonly offsetWithinRow: number;
   readonly scrollOffset: number;

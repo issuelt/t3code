@@ -99,6 +99,7 @@ export class ThreadImportService extends Context.Service<
           threadId: ThreadId,
         ) => Effect.Effect<ImportedWorkspace, OrchestratorMcpFailure>;
       },
+      homeThreadId?: ThreadId,
     ) => Effect.Effect<
       OrchestratorMcpThreadImportResult,
       ThreadImportError | OrchestratorMcpFailure
@@ -266,6 +267,12 @@ const make = Effect.gen(function* () {
     }
     // A retry, or the loser of a race, continues the thread only as the import that made it.
     if (landed !== null) {
+      if (
+        threadId === input.source.threadId &&
+        (landed.movedFrom?.environmentId !== input.source.environmentId ||
+          landed.movedFrom.threadId !== input.source.threadId)
+      )
+        return yield* new ThreadImportOtherLinkError({ threadId });
       if (landed.projectId !== input.projectId) {
         return yield* new ThreadImportProjectMismatchError({
           threadId,
@@ -285,14 +292,14 @@ const make = Effect.gen(function* () {
 
   const importThread: ThreadImportService["Service"]["importThread"] = Effect.fn(
     "ThreadImportService.importThread",
-  )(function* (input) {
-    const threadId = yield* importedThreadId(crypto, input.source);
+  )(function* (input, homeThreadId) {
+    const threadId = homeThreadId ?? (yield* importedThreadId(crypto, input.source));
     const start = yield* FiberMap.runtime(running)<never>();
     // Nothing yields from this lookup to `start`, so only one import runs per thread.
     const current = FiberMap.getUnsafe(running, threadId);
     if (Option.isSome(current)) {
       yield* Fiber.await(current.value);
-      return yield* importThread(input);
+      return yield* importThread(input, homeThreadId);
     }
     const failed = failedUploads.get(threadId);
     if (failed?.upload !== undefined && failed.upload === uploadOf(input)) {

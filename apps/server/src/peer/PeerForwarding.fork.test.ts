@@ -3,7 +3,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadShell,
@@ -45,7 +45,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
+import { liveThreadShell, liveThreadsLayer } from "../mcp/McpToolAccess.testkit.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerLinkRequests from "./PeerLinkRequests.ts";
@@ -530,6 +531,71 @@ const failureOf = (result: McpSchema.CallToolResult) => {
   const text = result.content[0];
   return result.isError === true && text?.type === "text" ? JSON.parse(text.text) : undefined;
 };
+
+it.effect("only the same Home reuses a linked send across provider sessions", () =>
+  Effect.gen(function* () {
+    const seen = yield* Ref.make<Seen>(nothingSeen);
+    const session = yield* Ref.make("");
+    const remote = yield* serveBox(seen, session);
+    const here = yield* Layer.build(
+      PeerForwarding.layer.pipe(
+        Layer.provide(liveThreadsLayer),
+        Layer.provideMerge(layerLinkingEnvironment(laptop)),
+      ),
+    );
+    yield* linkTo(Context.get(here, PeerLinks.PeerLinks), remote, "auto");
+    yield* Ref.set(session, (yield* remote.linkedSessions)[0]!.sessionId);
+    const settings = Context.get(here, ServerSettings.ServerSettingsService);
+    const { home } = yield* settings.getSettings;
+    const first = ThreadId.make("home:first");
+    const second = ThreadId.make("home:second");
+    const send = (
+      threadId: ThreadId,
+      providerSessionId: string,
+      clientRequestId = "same",
+      environmentId = laptop.environmentId,
+    ) =>
+      Context.get(here, PeerForwarding.PeerForwarding).call(
+        {
+          environmentId,
+          requestNamespace: providerSessionId,
+          thread: {
+            threadId,
+            providerSessionId,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          capabilities: new Set(["orchestration"]),
+          client: undefined,
+          issuedAt: 1,
+        },
+        OrchestratorToolkit.tools.t3_thread_send,
+        box.environmentId,
+        {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          message: "Once",
+          clientRequestId,
+        },
+      );
+
+    yield* settings.updateSettings({ home: { ...home, threadId: first } });
+    yield* send(first, "initial");
+    yield* send(first, "resumed");
+    yield* send(first, "resumed", "new");
+    yield* send(first, "resumed", "same", EnvironmentId.make("other"));
+    yield* settings.updateSettings({ home: { ...home, threadId: second } });
+    expect((yield* send(first, "resumed").pipe(Effect.flip)).code).toBe("capability_denied");
+    yield* send(second, "resumed");
+    const ordinary = ThreadId.make("thread:ordinary");
+    yield* send(ordinary, "initial");
+    yield* send(ordinary, "resumed");
+
+    const ids = (yield* Ref.get(seen)).sends.map((input) => input.commandId);
+    expect(ids).toHaveLength(7);
+    expect(ids[1]).toBe(ids[0]);
+    expect(new Set(ids).size).toBe(6);
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("an external client reaches a linked environment and respects its own access", () =>
   Effect.scoped(

@@ -1,4 +1,4 @@
-import { HomeShortcuts } from "./HomeShortcuts";
+import { HomeShortcuts, homeShortcutsAtom } from "./HomeShortcuts";
 import {
   createListedThreadGroupsCache,
   createThreadGroupDestinationsCache,
@@ -132,7 +132,7 @@ import {
   useWorkspaceTabsSelector,
 } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
-import { deriveHomeEmptyState } from "./home-empty-state";
+import { deriveHomeEmptyState, homeListState } from "./home-empty-state";
 import type { OpenThread } from "./HostPressurePill";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
 import {
@@ -653,7 +653,20 @@ export function HomeScreen(props: HomeScreenProps) {
         ? workspace.bottomClearance
         : Math.max(insets.bottom, 16, (fabTop ?? 0) + 12),
   );
-  const listMounted = hasAnyThreads && (Platform.OS !== "android" || threadListItems.length > 0);
+  const hasShortcut = useAtomValue(homeShortcutsAtom, (shortcuts) =>
+    shortcuts.some(
+      ({ thread }) =>
+        props.selectedEnvironmentId === null ||
+        props.selectedEnvironmentId === thread.environmentId,
+    ),
+  );
+  const listState = homeListState({
+    hasThreads: hasAnyThreads,
+    hasShortcut,
+    rowCount: threadListItems.length,
+    android: Platform.OS === "android",
+  });
+  const listMounted = listState === "list";
   // Android unmounts the list for an empty search. A remount measures rows afresh, so a pixel
   // offset drifts; anchor on the row that was at the top when returning to the unfiltered list.
   const [lastListMounted, setLastListMounted] = useState(listMounted);
@@ -974,7 +987,7 @@ export function HomeScreen(props: HomeScreenProps) {
     />
   );
 
-  if (!hasAnyThreads) {
+  if (listState === "empty") {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
@@ -1091,7 +1104,7 @@ export function HomeScreen(props: HomeScreenProps) {
         detail={gt`Choose another project or create a new task.`}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
-    ) : selectedEnvironmentLabel ? (
+    ) : hasShortcut ? null : selectedEnvironmentLabel ? (
       <EmptyState
         title={gt`No threads in ${{ name: selectedEnvironmentLabel }}`}
         detail={gt`Choose another environment or create a new task.`}
@@ -1105,7 +1118,7 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
 
-  if (Platform.OS === "android" && threadListItems.length === 0) {
+  if (listState === "no-results") {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">

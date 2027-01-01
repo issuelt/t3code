@@ -884,6 +884,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
 
   const homeShortcuts = (
     <HomeShortcuts
+      visible={listActive && !searching}
       selectedEnvironmentId={options.selectedEnvironmentId}
       selectedThreadKey={props.selectedThreadKey}
       onSelectThread={onSelectThread}

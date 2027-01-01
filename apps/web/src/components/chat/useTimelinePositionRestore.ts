@@ -88,6 +88,18 @@ export function resolveTimelineOpeningTarget(
   position: RememberedTimelinePosition | undefined,
   anchorLastUserMessage: boolean,
 ): { readonly index: number; readonly rowId: string; readonly offsetWithinRow: number } | null {
+  if (position?.runId) {
+    // An agent's original request is a folded work entry. Its reply can arrive on a separate page.
+    const index = rows.findIndex((row) =>
+      row.kind === "work"
+        ? row.groupedEntries.some(
+            (entry) => entry.itemType === "user_message" && entry.runId === position.runId,
+          )
+        : row.kind === "message" && row.message.runId === position.runId,
+    );
+    const row = rows[index];
+    return row ? { index, rowId: row.id, offsetWithinRow: -CHAT_LIST_ANCHOR_OFFSET } : null;
+  }
   if (position?.atEnd === false) {
     return {
       index: rows.findIndex((row) => row.id === position.rowId),
@@ -192,7 +204,7 @@ export function startTimelinePositionRestore({
           })
         : list.scrollToOffset({ offset: position?.scrollOffset ?? 0, animated: false })
       : // initialScrollAtEnd measured this target; scrollToEnd would replace it with an estimate.
-        listOpenedOn === listIdentityKey && !anchorLastUserMessage
+        listOpenedOn === listIdentityKey && !anchorLastUserMessage && !position?.runId
         ? undefined
         : list.scrollToEnd({ animated: false });
   const settlesAtEnd = target === null && scrolling !== undefined;

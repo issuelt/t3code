@@ -453,7 +453,8 @@ import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { agentMessageSender } from "@t3tools/client-runtime/agent-message-sender";
-import { isAgentDeliveredMessage } from "@t3tools/contracts/home";
+import { HomeReceipts } from "../home/CaptainControls";
+import { isAgentDeliveredMessage, isHomeThreadId } from "@t3tools/contracts/home";
 import { resolveRunInView } from "@t3tools/client-runtime/work-log/scroll-anchor";
 
 // iOS interactive dismissal starts only once the finger reaches the keyboard, below the floating
@@ -3343,6 +3344,9 @@ function renderFeedEntry(
                 />
               ) : null}
             </View>
+          ) : null}
+          {isHomeThreadId(props.threadId) && props.detailRef ? (
+            <HomeReceipts home={props.detailRef} message={message} />
           ) : null}
         </Animated.View>
       );

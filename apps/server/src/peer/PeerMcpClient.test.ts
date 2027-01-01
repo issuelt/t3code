@@ -1,6 +1,16 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { liveThreadsLayer } from "../mcp/McpToolAccess.testkit.ts";
+import { HomeToolkit } from "../mcp/toolkits/home/tools.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as PeerForwarding from "./PeerForwarding.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as CaptainRouting from "../home/CaptainRouting.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -52,6 +62,7 @@ const layerHere = Layer.succeed(
 const layerFixedPeerLink = (
   box: ReturnType<typeof descriptorOf>,
   overrides: Partial<PeerLinks.PeerLinks["Service"]> = {},
+  access: "auto" | "full-access" = "auto",
 ) =>
   Layer.succeed(
     PeerLinks.PeerLinks,
@@ -69,7 +80,7 @@ const layerFixedPeerLink = (
             environmentId: box.environmentId,
             label: box.label,
             urls: ["https://peer.example"],
-            access: "auto",
+            access,
             linkedAt: DateTime.makeUnsafe(0),
             expiresAt: DateTime.makeUnsafe(1),
             lastReachedAt: null,
@@ -332,7 +343,7 @@ it.effect("bounds the session handshake, not a tool call that waits longer", () 
 );
 
 /** Answers each request in order with a status, or drops the connection for "drop". */
-const answering = (answers: ReadonlyArray<number | "drop">) => {
+const answering = (answers: ReadonlyArray<number | "drop" | Response>) => {
   let requests = 0;
   return HttpClient.make((request) => {
     const answer = answers[requests++];
@@ -346,7 +357,9 @@ const answering = (answers: ReadonlyArray<number | "drop">) => {
       : Effect.succeed(
           HttpClientResponse.fromWeb(
             request,
-            new Response("", { status: answer, headers: { "mcp-session-id": "session" } }),
+            answer instanceof Response
+              ? answer
+              : new Response("", { status: answer, headers: { "mcp-session-id": "session" } }),
           ),
         );
   });
@@ -411,4 +424,289 @@ it.effect.each([
     // A lost transport says nothing lasting about the link, so the listing stays clean.
     expect(outcomes).toEqual([]);
   }),
+);
+
+it.effect.each([false, true])("keeps ambiguous captain IDs (private %s)", (isPrivate) => {
+  const refusal = (code: string, id = 1) =>
+    Response.json({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              _tag: "OrchestratorMcpFailure",
+              code,
+              message: "Choose an active project.",
+            }),
+          },
+        ],
+      },
+    });
+  const cases = [
+    { responses: ["drop"], started: false, transport: true },
+    { responses: [200, 202, "drop"], started: true, transport: true },
+    { responses: [refusal("invalid_request")], started: true, transport: false },
+    { responses: [refusal("captain_not_dispatched", 7)], started: true, transport: false },
+    { responses: [403], started: true, transport: false },
+    { responses: [refusal("captain_not_dispatched")], started: false, transport: false },
+  ] as const;
+  const box = descriptorOf("worker", "Worker", {
+    captains: true,
+    captainHome: true,
+    captainProjects: true,
+    captainRouting: true,
+  });
+  const layer = PeerMcpClient.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        Sqlite.layerMemory,
+        layerHere,
+        layerFixedPeerLink(box, {}, "full-access"),
+        Layer.succeed(
+          HttpClient.HttpClient,
+          answering(cases.flatMap(({ responses }) => [...responses])),
+        ),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO captain_workers(home_id,worker_id,mode,linked_at)
+      VALUES(${hereDescriptor.environmentId},${box.environmentId},'enabled','1970-01-01T00:00:00.000Z')`;
+    const client = yield* PeerMcpClient.PeerMcpClient;
+    const send = client.call({
+      environmentId: box.environmentId,
+      tool: "t3_captain",
+      sender: {
+        environmentId: hereDescriptor.environmentId,
+        threadId: ThreadId.make("home:one"),
+        title: "Home",
+      },
+      arguments: isPrivate
+        ? { threadId: "captain", message: "private", clientRequestId: "one" }
+        : {
+            role: "coordinator",
+            projectId: "missing",
+            task: "Review",
+            clientRequestId: "one",
+          },
+      limits: { runtimeMode: "full-access", interactionMode: "default" },
+      success: Result,
+    });
+    for (const { started, transport } of cases) {
+      const attempt = { started: false };
+      const error = yield* send.pipe(
+        Effect.provideService(CaptainRouting.attempt, attempt),
+        Effect.flip,
+      );
+      expect(PeerMcpClient.isPeerTransportFailure(error)).toBe(transport);
+      expect(attempt.started).toBe(started);
+    }
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("refuses private payloads before transport on old or restricted links", () =>
+  Effect.gen(function* () {
+    const consultations = [
+      { tool: "t3_captain", arguments: { threadId: "captain", message: "secret" } },
+      { tool: "t3_captain_answer", arguments: { homeThreadId: "home:one", history: "secret" } },
+    ];
+    for (const { access, capabilities, calls } of [
+      { access: "auto", capabilities: { captains: true, captainHome: true }, calls: consultations },
+      { access: "full-access", capabilities: {}, calls: consultations },
+      {
+        access: "full-access",
+        capabilities: { captains: true, captainHome: true },
+        calls: [
+          { tool: "t3_captain", arguments: { role: "technical", task: "work" } },
+          { tool: "t3_captain_answer", arguments: { clientRequestId: "retry", history: "secret" } },
+        ],
+      },
+      {
+        access: "full-access",
+        capabilities: { captains: true },
+        calls: [{ tool: "t3_captain", arguments: {} }],
+      },
+    ] as const) {
+      const box = descriptorOf("peer", "Peer");
+      const context = yield* Layer.build(
+        PeerMcpClient.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make(() => Effect.die("private content transmitted")),
+              ),
+              layerHere,
+              layerFixedPeerLink(box, {
+                resolve: () =>
+                  Effect.succeed({
+                    link: {
+                      environmentId: box.environmentId,
+                      label: "Peer",
+                      urls: ["https://peer.example"],
+                      access,
+                      linkedAt: DateTime.makeUnsafe(0),
+                      expiresAt: DateTime.makeUnsafe(1),
+                      lastReachedAt: null,
+                      lastError: null,
+                    },
+                    url: "https://peer.example",
+                    token: "fixture",
+                    capabilities: { ...box.capabilities, ...capabilities },
+                  }),
+              }),
+            ),
+          ),
+        ),
+      );
+      for (const call of calls) {
+        const failure = yield* Context.get(context, PeerMcpClient.PeerMcpClient)
+          .call({
+            environmentId: box.environmentId,
+            ...call,
+            limits: { runtimeMode: "full-access", interactionMode: "default" },
+            success: Result,
+          })
+          .pipe(Effect.flip);
+        expect(failure.code).toBe("capability_denied");
+      }
+    }
+  }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "keeps private payloads local unless sent by current Home and keeps retry keys across sessions",
+  () => {
+    const homeId = ThreadId.make("home:active");
+    const peer = descriptorOf("peer", "Peer");
+    const threadId = ThreadId.make("captain");
+    const calls: unknown[] = [];
+    const layer = PeerForwarding.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerHere,
+          NodeCrypto.layer,
+          layerFixedPeerLink(peer),
+          ServerSettings.layerTest({ home: { threadId: homeId } }),
+          liveThreadsLayer,
+          Layer.succeed(PeerMcpClient.PeerMcpClient, {
+            call: (input) => {
+              calls.push([input.sender?.threadId, input.arguments]);
+              return Effect.succeed({ captains: [] });
+            },
+          }),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const forwarding = yield* PeerForwarding.PeerForwarding;
+      const args = { threadId, message: "private", clientRequestId: "stable" };
+      const send = (id: ThreadId, session: string) =>
+        forwarding.call(
+          {
+            environmentId: hereDescriptor.environmentId,
+            thread: {
+              threadId: id,
+              providerSessionId: session,
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+            requestNamespace: session,
+            capabilities: new Set(["orchestration"]),
+            client: undefined,
+            issuedAt: 0,
+          },
+          HomeToolkit.tools.t3_captain,
+          peer.environmentId,
+          { ...args, environmentId: peer.environmentId },
+        );
+      yield* send(threadId, "captain").pipe(Effect.flip);
+      yield* send(ThreadId.make("home:stale"), "older").pipe(Effect.flip);
+      expect(calls).toEqual([]);
+      yield* send(homeId, "first");
+      yield* send(homeId, "resumed");
+      expect(calls).toEqual([
+        [homeId, args],
+        [homeId, args],
+      ]);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect("a changed link cannot receive a retried Home launch", () => {
+  const box = descriptorOf("worker", "Worker");
+  const layer = PeerMcpClient.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerHere,
+        layerFixedPeerLink(box, {}, "full-access"),
+        Layer.succeed(HttpClient.HttpClient, answering(["drop"])),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const client = yield* PeerMcpClient.PeerMcpClient;
+    const failure = yield* client
+      .call({
+        environmentId: box.environmentId,
+        tool: "t3_thread_launch",
+        arguments: { clientRequestId: "one" },
+        limits: { runtimeMode: "full-access", interactionMode: "default" },
+        success: Result,
+      })
+      .pipe(
+        Effect.provideService(PeerMcpClient.expectedLaunchLink, "1970-01-01T00:00:01.000Z"),
+        Effect.flip,
+      );
+    expect(failure.code).toBe("capability_denied");
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect.each([
+  { responses: ["drop"], started: false },
+  { responses: [200, 202, 404, "drop"], started: false },
+  { responses: [200, 202, 401], started: false },
+  { responses: [200, 202, 403], started: false },
+  { responses: [200, 202, 404, 200, 202, 404], started: false },
+  { responses: [200, 202, 404, 200, 202, 401], started: false },
+  { responses: [200, 202, 404, 200, 202, 403], started: false },
+  { responses: [200, 202, 502], started: true },
+  { responses: [200, 202, "drop"], started: true },
+  { responses: [200, 202, 404, 200, 202, "drop"], started: true },
+] as const)(
+  "records whether an approval answer left its session ($responses)",
+  ({ responses, started }) => {
+    const box = descriptorOf("worker", "Worker");
+    const layer = PeerMcpClient.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerHere,
+          layerFixedPeerLink(box, {}, "full-access"),
+          Layer.succeed(HttpClient.HttpClient, answering(responses)),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const attempt = { started: false };
+      const client = yield* PeerMcpClient.PeerMcpClient;
+      yield* client
+        .call({
+          environmentId: box.environmentId,
+          tool: "t3_pending_request",
+          arguments: {
+            action: "respond",
+            threadId: "worker",
+            requestId: "one",
+            decision: "accept",
+          },
+          limits: { runtimeMode: "full-access", interactionMode: "default" },
+          success: Result,
+        })
+        .pipe(Effect.provideService(CaptainRouting.attempt, attempt), Effect.flip);
+      expect(attempt.started).toBe(started);
+    }).pipe(Effect.provide(layer));
+  },
 );

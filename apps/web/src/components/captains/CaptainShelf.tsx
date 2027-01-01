@@ -1,0 +1,632 @@
+import { useOwnerWindow } from "~/lib/ownerWindow";
+import { useEffect, useState } from "react";
+import { useAtomValue } from "@effect/atom-react";
+import { ArrowUpRightIcon, EllipsisIcon, PencilIcon, PlusIcon } from "lucide-react";
+import { T, useGT, useMessages } from "gt-react";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { type Captain } from "@t3tools/contracts/home";
+import { type EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { useEnvironmentScope } from "~/state/session";
+
+import {
+  useDescendantSubagentShells,
+  useQuietThreadShell,
+  useQuietThreadShells,
+} from "~/state/entities";
+import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import { threadFamilies } from "~/state/threads";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { captainList, setCaptain, ensureCaptain } from "~/state/captains";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { HomeControls, type HomeTarget } from "./HomeControls";
+import { formatEnvironmentQueryError, useEnvironmentQuery } from "~/state/query";
+import { cn } from "~/lib/utils";
+import { Dialog, DialogHeader, DialogTitle, DialogPopup, DialogPanel } from "../ui/dialog";
+import { Button } from "../ui/button";
+import { useSidebarVisibility } from "../ui/sidebar";
+import { CaptainPortrait } from "./CaptainPortrait";
+import { CaptainEditor } from "./CaptainEditor";
+import { CaptainActivity } from "./CaptainActivity";
+
+type Navigation = { onOpen: (ref: ScopedThreadRef) => void; active: ScopedThreadRef | null };
+
+function statusFor(
+  thread: EnvironmentThreadShell | null,
+  fallback: Captain["status"],
+): Captain["status"] {
+  if (!thread || fallback === "attention") return fallback;
+  switch (resolveThreadListStatus(thread)) {
+    case "input":
+    case "approval":
+    case "failed":
+    case "limited":
+    case "request":
+    case "action":
+      return "attention";
+    case "working":
+    case "preparing":
+      return "working";
+    case "offline":
+    case "connecting":
+    case "reconnecting":
+      return "unavailable";
+    default:
+      return thread.runningSubagentCount ? "working" : fallback === "working" ? "idle" : fallback;
+  }
+}
+
+function Status({ status }: { status: Captain["status"] }) {
+  const gt = useGT();
+  return (
+    <span
+      className={cn(
+        "shrink-0 text-xs text-muted-foreground",
+        status === "attention" && "text-warning",
+        status === "working" && "text-info",
+      )}
+    >
+      {
+        {
+          idle: gt`Idle`,
+          working: gt`Working`,
+          attention: gt`Needs you`,
+          unavailable: gt`Unavailable`,
+        }[status]
+      }
+    </span>
+  );
+}
+
+function CrewRow({
+  threadRef,
+  title,
+  onOpen,
+}: {
+  threadRef: ScopedThreadRef;
+  title: string;
+  onOpen: Navigation["onOpen"];
+}) {
+  const thread = useQuietThreadShell(threadRef);
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(threadRef)}
+      className="flex pointer-coarse:min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-start hover:bg-accent"
+    >
+      <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
+      <Status status={statusFor(thread, "idle")} />
+      <ArrowUpRightIcon className="size-3.5 text-muted-foreground" />
+    </button>
+  );
+}
+
+function Crew({ captain, onOpen }: { captain: Captain; onOpen: Navigation["onOpen"] }) {
+  const { environmentId, threadId } = captain;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The shell omits settled workers. Keep their family mounted only while Crew is open.
+  useEffect(
+    () => threadFamilies.mount(appAtomRegistry, environmentId, threadId),
+    [environmentId, threadId],
+  );
+  const family = threadFamilyRead(useAtomValue(threadFamilies.familyAtom(environmentId, threadId)));
+  const local = useDescendantSubagentShells(scopeThreadRef(environmentId, threadId));
+  const linked = useQuietThreadShells().filter(
+    (t) =>
+      t.delegatedFrom?.environmentId === environmentId && t.delegatedFrom.threadId === threadId,
+  );
+  const crew = new Map(
+    [
+      ...local.map((t) => ({ ref: scopeThreadRef(environmentId, t.id), title: t.title })),
+      ...linked.map((t) => ({ ref: scopeThreadRef(t.environmentId, t.id), title: t.title })),
+    ].map((row) => [scopedThreadKey(row.ref), row]),
+  );
+  return (
+    <div>
+      <p className="mb-4 max-h-36 overflow-auto text-sm whitespace-pre-wrap wrap-anywhere select-text">
+        {captain.job}
+      </p>
+      {family === "failed" && (
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={() => threadFamilies.refresh(appAtomRegistry, environmentId, threadId)}
+        >
+          <T>Retry</T>
+        </Button>
+      )}
+      {crew.size === 0 && family === "pending" && (
+        <p>
+          <T>Loading…</T>
+        </p>
+      )}
+      {crew.size === 0 && family === "settled" ? (
+        <p className="text-sm text-muted-foreground">
+          <T>No crew threads yet.</T>
+        </p>
+      ) : (
+        Array.from(crew, ([key, row]) => (
+          <CrewRow key={key} title={row.title} threadRef={row.ref} onOpen={onOpen} />
+        ))
+      )}
+    </div>
+  );
+}
+
+function CaptainRow({
+  captain,
+  onSelect,
+  isHome = false,
+  compact = false,
+  active = false,
+}: {
+  captain: Captain;
+  onSelect: () => void;
+  isHome?: boolean;
+  compact?: boolean;
+  active?: boolean;
+}) {
+  const thread = useQuietThreadShell(scopeThreadRef(captain.environmentId, captain.threadId));
+  const status = statusFor(thread, captain.status);
+  return (
+    <button
+      type="button"
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "group flex pointer-coarse:min-h-11 w-full min-w-0 items-center gap-3 rounded-xl px-2 py-1.5 text-start hover:bg-accent focus-visible:ring-inset focus-visible:ring-1 focus-visible:ring-ring",
+        active && "bg-accent",
+      )}
+      onClick={onSelect}
+    >
+      <CaptainPortrait
+        {...captain}
+        size={isHome ? 64 : compact ? 27 : 48}
+        status={status}
+        animate={!compact}
+      />
+      <span className="flex min-w-0 flex-1 flex-col items-start">
+        <span
+          className={cn(
+            "w-full truncate font-semibold",
+            isHome ? "text-lg" : compact ? "text-xs" : "text-sm",
+          )}
+        >
+          {captain.name}
+        </span>
+        {(!compact || status !== "idle") && <Status status={status} />}
+      </span>
+    </button>
+  );
+}
+
+function Roster({
+  home,
+  environmentId,
+  projectId,
+  technical,
+  hostLabel,
+  unavailable = false,
+  modern,
+  controls,
+  active,
+  onOpen,
+}: Navigation & {
+  home: ScopedThreadRef | null;
+  environmentId: EnvironmentId;
+  projectId?: ProjectId;
+  technical?: boolean;
+  hostLabel?: string;
+  unavailable?: boolean;
+  modern: boolean;
+  controls?: React.ReactNode;
+}) {
+  const gt = useGT();
+  const read = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
+  const write = useAtomValue(setCaptain.permissionAtom(environmentId));
+  const input = home ? { homeEnvironmentId: home.environmentId, homeThreadId: home.threadId } : {};
+  const query = useEnvironmentQuery(read ? captainList({ environmentId, input }) : null);
+  const resolve = useMessages();
+  const ensure = useAtomCommand(ensureCaptain, { reportFailure: false });
+  const canEnsure = useAtomValue(ensureCaptain.permissionAtom(environmentId));
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const localHome = home?.environmentId === environmentId ? home : null;
+  const savedHome = query.data?.home;
+  const leader: Captain | null =
+    !projectId && localHome
+      ? savedHome &&
+        savedHome.environmentId === environmentId &&
+        savedHome.threadId === localHome.threadId
+        ? savedHome
+        : {
+            ...localHome,
+            name: gt`Home`,
+            job: "Home",
+            face: "smile",
+            shape: "spark",
+            color: "#ffd46a",
+            status: "idle",
+          }
+      : null;
+  const [view, setView] = useState<"crew" | "activity" | "editor" | null>(null);
+  const [selected, setSelected] = useState<ThreadId>();
+  const captains = query.data?.captains.filter((c) => c.environmentId === environmentId) ?? [];
+  const editingHome = !!leader && selected === leader.threadId;
+  const profile = editingHome ? leader : captains.find((c) => c.threadId === selected);
+  const shell = useQuietThreadShell(
+    profile ? scopeThreadRef(environmentId, profile.threadId) : null,
+  );
+  const current = profile ? { ...profile, status: statusFor(shell, profile.status) } : undefined;
+  const close = () => setView(null);
+  const open = (ref: ScopedThreadRef) => {
+    close();
+    onOpen(ref);
+  };
+  const refresh = query.refresh;
+  const sidebarVisible = useSidebarVisibility();
+  const owner = useOwnerWindow();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Private consultations never emit shell events. Only refresh the roster, never the transcript.
+  useEffect(() => {
+    if (!sidebarVisible || !read || projectId || query.isPending) return;
+    const refreshVisible = () => {
+      if (owner.document.visibilityState === "visible") refresh();
+    };
+    owner.addEventListener("focus", refreshVisible);
+    owner.document.addEventListener("visibilitychange", refreshVisible);
+    const timer = owner.setInterval(refreshVisible, 30_000);
+    return () => {
+      owner.clearInterval(timer);
+      owner.removeEventListener("focus", refreshVisible);
+      owner.document.removeEventListener("visibilitychange", refreshVisible);
+    };
+  }, [owner, sidebarVisible, read, projectId, query.isPending, refresh]);
+  if (!read) return null;
+  const role = projectId ? "coordinator" : technical ? "technical" : null;
+  const builtin =
+    role && captains.find((c) => c.role === role && (!projectId || c.projectId === projectId));
+  const previousTechnical =
+    modern && home && hostLabel && !role && captains.find((c) => c.role === "technical");
+  const visible = captains.filter(
+    (c) =>
+      !modern ||
+      (projectId
+        ? c.projectId === projectId && c.role !== "technical" && c.role !== "coordinator"
+        : c.pinned && c.role !== "technical"),
+  );
+  const pending =
+    !projectId && home && modern
+      ? captains.filter((c) => c.privateAttention && !c.pinned && c.role !== "technical")
+      : [];
+  const openRole = async () => {
+    if (opening || !role) return;
+    setOpening(true);
+    setError(null);
+    const result = await ensure({
+      environmentId,
+      input: { role, ...(projectId ? { projectId } : {}) },
+    });
+    setOpening(false);
+    if (result._tag === "Failure") {
+      setError(formatEnvironmentQueryError(result.cause, resolve));
+      return;
+    }
+    refresh();
+    open(scopeThreadRef(environmentId, result.value.threadId));
+  };
+  const renderCaptain = (c: Captain) => {
+    const inspect = () => {
+      setSelected(c.threadId);
+      setView(c.privateAttention ? "activity" : "crew");
+      refresh();
+    };
+    return (
+      <div className="flex items-center pe-1" key={c.threadId}>
+        <CaptainRow
+          captain={c}
+          compact={!!projectId}
+          active={active?.environmentId === environmentId && active.threadId === c.threadId}
+          onSelect={() =>
+            modern && c.status !== "unavailable"
+              ? open(scopeThreadRef(environmentId, c.threadId))
+              : inspect()
+          }
+        />
+        {modern && (
+          <Button
+            size="icon"
+            variant="ghost-muted"
+            aria-label={gt`Details for ${{ name: c.name }}`}
+            onClick={inspect}
+          >
+            <EllipsisIcon />
+          </Button>
+        )}
+      </div>
+    );
+  };
+  if (
+    !leader &&
+    !controls &&
+    !role &&
+    !previousTechnical &&
+    !pending.length &&
+    !visible.length &&
+    (modern || !write)
+  )
+    return null;
+  return (
+    <section
+      aria-label={gt`Captains`}
+      className={projectId ? "ms-4 border-s border-border ps-1" : "mx-2"}
+    >
+      {(leader || controls) && (
+        <div className="flex items-center gap-1.5 rounded-2xl bg-foreground/[0.045] pe-1">
+          {leader && (
+            <CaptainRow
+              captain={leader}
+              isHome
+              active={
+                active?.environmentId === environmentId && active.threadId === leader.threadId
+              }
+              onSelect={() => open(scopeThreadRef(environmentId, leader.threadId))}
+            />
+          )}
+          {leader && write && (
+            <Button
+              size="icon"
+              variant="ghost-muted"
+              aria-label={gt`Edit Home`}
+              disabled={!savedHome || savedHome.threadId !== leader.threadId}
+              onClick={() => {
+                setSelected(leader.threadId);
+                setView("editor");
+              }}
+            >
+              <PencilIcon />
+            </Button>
+          )}
+          {controls}
+        </div>
+      )}
+      {query.error && (
+        <Button size="xs" variant="ghost" onClick={refresh}>
+          <T>Retry</T>
+        </Button>
+      )}
+      {unavailable && (
+        <div className="flex items-center gap-3 px-2 py-1.5">
+          <CaptainPortrait
+            size={48}
+            shape="disk"
+            color="#8cbcff"
+            face="pixel"
+            status="unavailable"
+          />
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate text-sm font-semibold">{gt`Technical CoS`}</span>
+            <Status status="unavailable" />
+          </span>
+        </div>
+      )}
+      {role &&
+        (builtin
+          ? renderCaptain(builtin)
+          : canEnsure &&
+            query.data && (
+              <button
+                type="button"
+                className="group flex pointer-coarse:min-h-11 w-full items-center gap-3 rounded-xl px-2 py-1.5 text-start text-sm font-semibold hover:bg-accent"
+                disabled={opening}
+                onClick={() => void openRole()}
+              >
+                <CaptainPortrait
+                  size={projectId ? 27 : 48}
+                  shape="disk"
+                  color={projectId ? "#91d8b2" : "#8cbcff"}
+                  face="pixel"
+                  status="idle"
+                  animate={!projectId}
+                />
+                <span className="flex min-w-0 flex-col items-start">
+                  <span className="max-w-full truncate">
+                    {projectId ? gt`Project coordinator` : gt`Technical CoS`}
+                  </span>
+                  {!projectId && <Status status="idle" />}
+                </span>
+              </button>
+            ))}
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      {previousTechnical && (
+        <button
+          type="button"
+          className="flex pointer-coarse:min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-start text-xs hover:bg-accent"
+          aria-description={previousTechnical.name}
+          onClick={() => {
+            setSelected(previousTechnical.threadId);
+            setView("activity");
+            refresh();
+          }}
+        >
+          <T>Activity</T>
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">{hostLabel}</span>
+          {previousTechnical.status !== "idle" && <Status status={previousTechnical.status} />}
+        </button>
+      )}
+      {pending.map((captain) => (
+        <button
+          type="button"
+          key={"decision:" + captain.threadId}
+          className="group flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-1 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          onClick={() => {
+            setSelected(captain.threadId);
+            setView("activity");
+            refresh();
+          }}
+        >
+          <CaptainPortrait {...captain} size={28} status="attention" />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">{captain.name}</span>
+          <Status status="attention" />
+          <ArrowUpRightIcon className="size-3.5 text-muted-foreground" />
+        </button>
+      ))}
+      {visible.map(renderCaptain)}
+      {write && (projectId || !modern) && (
+        <Button
+          size="sm-touch"
+          variant="ghost-muted"
+          disabled={!query.data}
+          onClick={() => {
+            setSelected(undefined);
+            setView("editor");
+          }}
+        >
+          <PlusIcon />
+          <T>New captain</T>
+        </Button>
+      )}
+      <Dialog
+        open={view !== null && (selected === undefined || !!current)}
+        onOpenChange={(v) => {
+          if (!v) close();
+        }}
+      >
+        <DialogPopup>
+          {view === "editor" && write ? (
+            <CaptainEditor
+              environmentId={environmentId}
+              projectId={projectId}
+              captain={current}
+              homeAppearance={editingHome}
+              captains={captains}
+              activeId={active?.environmentId === environmentId ? active.threadId : undefined}
+              onCancel={() => (current && !editingHome ? setView("crew") : close())}
+              onSaved={() => {
+                refresh();
+                close();
+              }}
+            />
+          ) : (
+            current &&
+            !editingHome && (
+              <>
+                <DialogHeader>
+                  <div className="flex items-center gap-3 pe-10">
+                    <CaptainPortrait {...current} size={58} animate />
+                    <div className="min-w-0 flex-1">
+                      <DialogTitle>
+                        <span className="block truncate">{current.name}</span>
+                      </DialogTitle>
+                      <Status status={current.status} />
+                    </div>
+                    {write && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={gt`Edit captain`}
+                        onClick={() => setView("editor")}
+                      >
+                        <PencilIcon />
+                      </Button>
+                    )}
+                  </div>
+                </DialogHeader>
+                <DialogPanel>
+                  <div className="flex flex-wrap items-center gap-1 pb-2">
+                    <Button
+                      size="sm-touch"
+                      variant={view === "crew" ? "secondary" : "ghost"}
+                      aria-pressed={view === "crew"}
+                      onClick={() => setView("crew")}
+                    >
+                      <T>Crew</T>
+                    </Button>
+                    <Button
+                      size="sm-touch"
+                      variant={view === "activity" ? "secondary" : "ghost"}
+                      disabled={!home}
+                      aria-pressed={view === "activity"}
+                      onClick={() => {
+                        refresh();
+                        setView("activity");
+                      }}
+                    >
+                      <T>Activity</T>
+                    </Button>
+                    <div className="flex-1" />
+                    <Button
+                      size="sm-touch"
+                      variant="ghost"
+                      disabled={current.status === "unavailable"}
+                      onClick={() => open(scopeThreadRef(environmentId, current.threadId))}
+                    >
+                      <span className="max-[360px]:sr-only">
+                        <T>Open thread</T>
+                      </span>
+                      <ArrowUpRightIcon />
+                    </Button>
+                  </div>
+                  {view === "activity" && home ? (
+                    <CaptainActivity key={current.threadId} captain={current} home={home} />
+                  ) : (
+                    <Crew captain={current} onOpen={open} />
+                  )}
+                </DialogPanel>
+              </>
+            )
+          )}
+        </DialogPopup>
+      </Dialog>
+    </section>
+  );
+}
+
+export function CaptainShelf({ target, ...props }: Navigation & { target: HomeTarget }) {
+  const { home, host, technical, modern } = target;
+  const supported = target.choices
+    .filter((e) => e.environmentId === host || home !== null)
+    .sort((a, b) => Number(b.environmentId === host) - Number(a.environmentId === host));
+  const controls = <HomeControls target={target} />;
+  if (!supported.length && !target.choices.length) return null;
+  return (
+    <div className="mb-1 max-h-[min(51dvh,24rem)] shrink-0 overflow-y-auto">
+      {!supported.some((e) => e.environmentId === host) && controls}
+      {supported.map((e) => (
+        <Roster
+          key={JSON.stringify([e.environmentId, home?.environmentId, home?.threadId])}
+          {...props}
+          home={home}
+          environmentId={e.environmentId}
+          modern={modern && !!e.serverConfig?.environment.capabilities.captainProjects}
+          technical={modern && !!home && e.environmentId === technical}
+          hostLabel={e.label}
+          unavailable={modern && e.environmentId === host && technical === null}
+          controls={e.environmentId === host ? controls : null}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function ProjectCaptains({
+  home,
+  projectId,
+  environmentId,
+  ...props
+}: Navigation & { home: ScopedThreadRef; projectId: ProjectId; environmentId: EnvironmentId }) {
+  return (
+    <Roster
+      key={scopedThreadKey(home)}
+      {...props}
+      home={home}
+      projectId={projectId}
+      environmentId={environmentId}
+      modern
+    />
+  );
+}

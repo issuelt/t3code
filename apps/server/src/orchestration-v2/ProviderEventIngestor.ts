@@ -238,6 +238,23 @@ export interface ProviderEventIngestInput {
   readonly analyticsContext?: ProviderTurnAnalyticsContext;
 }
 
+function isPrivateConsultation(item: {
+  readonly toolName: string | null;
+  readonly title: string | null;
+  readonly input: unknown;
+}) {
+  const privateName = /t3_captain(?:_answer)?\b/i;
+  if (privateName.test(item.toolName ?? "") || privateName.test(item.title ?? "")) return true;
+  const args = item.input;
+  if (typeof args === "string") return privateName.test(args);
+  if (typeof args !== "object" || args === null) return false;
+  // Deferred tool_call and Code Mode put the actual tool name in their input.
+  return (
+    ("name" in args && typeof args.name === "string" && privateName.test(args.name)) ||
+    ("code" in args && typeof args.code === "string" && privateName.test(args.code))
+  );
+}
+
 export interface ProviderEventIngestorV2Shape {
   readonly normalize: (
     input: ProviderEventIngestInput,
@@ -870,6 +887,13 @@ export const layer: Layer.Layer<
                 }),
               ];
             case "turn_item.updated": {
+              const item = input.event.turnItem;
+              if (item.type === "dynamic_tool" && isPrivateConsultation(item)) return [];
+              if (
+                item.type === "command_execution" &&
+                /\b(?:acp-mcp-call|T3_ACP_MCP_CALL)\b.*?t3_captain(?:_answer)?\b/is.test(item.input)
+              )
+                return [];
               const { type, providerTurnId } = input.event.turnItem;
               const outputKey = `${input.providerInstanceId}:${providerTurnId}`;
               // A late update of a turn already reported must not start its entries again.

@@ -412,12 +412,26 @@ import {
 } from "./device.ts";
 import {
   HomeEnableInput,
+  CaptainActivityInput,
+  CaptainActivityResult,
+  CaptainListInput,
+  CaptainListResult,
+  Captain,
+  CaptainEnsureInput,
+  CaptainSetInput,
   HomeActivityInput,
   HomeActivityResult,
   HomeStartFreshInput,
   HomeThreadResult,
   HomeUnavailableError,
 } from "./home.ts";
+import {
+  CaptainConfigureInput,
+  CaptainRouting,
+  CaptainReceiptsInput,
+  CaptainReceiptsResult,
+} from "./captainRouting.ts";
+import { HomeFailoverConfigureInput, HomeFailoverStatus } from "./homeFailover.ts";
 import {
   ServerConfigStreamEvent,
   DesktopUpdateCommitInput,
@@ -665,6 +679,15 @@ export const WS_METHODS = {
   previewStopLocalServer: "preview.stopLocalServer",
 
   // Home methods
+  captainList: "captain.list",
+  captainEnsure: "captain.ensure",
+  captainRouting: "captain.routing",
+  captainConfigure: "captain.configure",
+  captainReceipts: "captain.receipts",
+  homeFailover: "home.failover",
+  homeFailoverConfigure: "home.failover.configure",
+  captainSet: "captain.set",
+  captainActivity: "captain.activity",
   homeEnable: "home.enable",
   homeDisable: "home.disable",
   homeActivity: "home.activity",
@@ -2350,6 +2373,60 @@ const WsPreviewReportStatusRpc = Rpc.make(WS_METHODS.previewReportStatus, {
   error: Schema.Union([PreviewError, EnvironmentAuthorizationError]),
 });
 
+const WsCaptainListRpc = Rpc.make(WS_METHODS.captainList, {
+  payload: CaptainListInput,
+  success: CaptainListResult,
+  error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
+});
+
+const WsCaptainEnsureRpc = Rpc.make(WS_METHODS.captainEnsure, {
+  payload: CaptainEnsureInput,
+  success: Captain,
+  error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
+});
+
+const WsCaptainRoutingRpc = Rpc.make(WS_METHODS.captainRouting, {
+  payload: Schema.Struct({}),
+  success: CaptainRouting,
+  error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
+});
+
+const WsCaptainConfigureRpc = Rpc.make(WS_METHODS.captainConfigure, {
+  payload: CaptainConfigureInput,
+  success: CaptainRouting,
+  error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
+});
+
+const WsHomeFailoverRpc = Rpc.make(WS_METHODS.homeFailover, {
+  payload: Schema.Struct({}),
+  success: HomeFailoverStatus,
+  error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
+});
+
+const WsHomeFailoverConfigureRpc = Rpc.make(WS_METHODS.homeFailoverConfigure, {
+  payload: HomeFailoverConfigureInput,
+  success: HomeFailoverStatus,
+  error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
+});
+
+const WsCaptainReceiptsRpc = Rpc.make(WS_METHODS.captainReceipts, {
+  payload: CaptainReceiptsInput,
+  success: CaptainReceiptsResult,
+  error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
+});
+
+const WsCaptainSetRpc = Rpc.make(WS_METHODS.captainSet, {
+  payload: CaptainSetInput,
+  success: CaptainListResult,
+  error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
+});
+
+const WsCaptainActivityRpc = Rpc.make(WS_METHODS.captainActivity, {
+  payload: CaptainActivityInput,
+  success: CaptainActivityResult,
+  error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
+});
+
 const WsHomeEnableRpc = Rpc.make(WS_METHODS.homeEnable, {
   payload: HomeEnableInput,
   success: HomeThreadResult,
@@ -3161,6 +3238,15 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewClearProfileRpc,
   WsPreviewReportProfilesRpc,
   WsPreviewReportStatusRpc,
+  WsCaptainListRpc,
+  WsCaptainEnsureRpc,
+  WsCaptainRoutingRpc,
+  WsCaptainConfigureRpc,
+  WsCaptainReceiptsRpc,
+  WsHomeFailoverRpc,
+  WsHomeFailoverConfigureRpc,
+  WsCaptainSetRpc,
+  WsCaptainActivityRpc,
   WsHomeEnableRpc,
   WsHomeDisableRpc,
   WsHomeActivityRpc,

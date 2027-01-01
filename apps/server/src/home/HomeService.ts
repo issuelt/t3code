@@ -49,6 +49,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HomeRemoteRequests from "./HomeRemoteRequests.ts";
+import * as HomeFailover from "./HomeFailover.ts";
 import { userParticipated, type HomeWatchEvent } from "./homeWatch.ts";
 import * as HomeWorkspace from "./HomeWorkspace.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -147,7 +148,7 @@ const make = Effect.gen(function* () {
   const lock = yield* Semaphore.make(1);
 
   const fail = (message: string) => new HomeUnavailableError({ message });
-
+  const failover = yield* Effect.serviceOption(HomeFailover.HomeFailover);
   const readHome = settings.getSettings.pipe(
     Effect.map((current) => current.home),
     Effect.mapError(() => fail("Home's settings could not be read.")),
@@ -193,6 +194,8 @@ const make = Effect.gen(function* () {
   });
 
   const withLock = <A, E>(effect: Effect.Effect<A, E>) => lock.withPermits(1)(effect);
+  const changeHome = <A, E>(effect: Effect.Effect<A, E>) =>
+    failover._tag === "Some" ? failover.value.standalone(withLock(effect)) : withLock(effect);
 
   // Best effort: the grant already moved. Holding the queue commits under the thread lock that
   // starts queued runs, so after it no queued turn can start; one that started before it is
@@ -359,7 +362,7 @@ const make = Effect.gen(function* () {
       ),
     ),
     enable: Effect.fn("HomeService.enable")((input) =>
-      withLock(
+      changeHome(
         Effect.gen(function* () {
           const home = yield* readHome;
           if (home.threadId !== null && (yield* liveShell(home.threadId)) !== null) {
@@ -372,7 +375,7 @@ const make = Effect.gen(function* () {
       ),
     ),
 
-    disable: withLock(
+    disable: changeHome(
       Effect.gen(function* () {
         const { threadId } = yield* readHome;
         yield* writeHome(DEFAULT_HOME_SETTINGS);
@@ -384,7 +387,7 @@ const make = Effect.gen(function* () {
     ),
 
     startFresh: Effect.fn("HomeService.startFresh")((input?: HomeStartFreshInput) =>
-      withLock(
+      changeHome(
         Effect.gen(function* () {
           const home = yield* readHome;
           if (input?.expectedThreadId !== undefined && home.threadId !== input.expectedThreadId) {
@@ -465,14 +468,14 @@ const make = Effect.gen(function* () {
           ),
           (event) => {
             if (event.runId === undefined) return Effect.succeed(false);
-            if (event.environmentId !== environmentId)
-              return remoteRequests.answers(
-                homeThreadId,
-                event.environmentId,
-                event.threadId,
-                event.runId,
-                event.kind === "failed",
-              );
+            const tracked = remoteRequests.answers(
+              homeThreadId,
+              event.environmentId,
+              event.threadId,
+              event.runId,
+              event.kind === "failed",
+            );
+            if (event.environmentId !== environmentId) return tracked;
             const runId = event.runId;
             return threads.getThreadRecords(event.threadId, ["runs"]).pipe(
               Effect.flatMap(({ runs }) =>
@@ -490,6 +493,7 @@ const make = Effect.gen(function* () {
                 ),
               ),
               Effect.orElseSucceed(() => false),
+              Effect.flatMap((known) => (known ? Effect.succeed(true) : tracked)),
             );
           },
         ),
@@ -592,11 +596,22 @@ const make = Effect.gen(function* () {
             );
             for (const row of seen) pending.delete(row.id);
           }
+          const captains = new Set(
+            (yield* sql<{
+              thread_id: ThreadId;
+            }>`SELECT thread_id FROM captains WHERE active=1`.pipe(
+              Effect.mapError(storageError),
+            )).map((row) => row.thread_id),
+          );
           const candidates = [...new Set(Array.from(pending.values(), (row) => row.event))].filter(
             (event) =>
               !answering.has(event) &&
               (event.kind !== "completed" ||
-                (!replaced && requested(before, event) && requested(home, event))),
+                (!event.captain &&
+                  !(event.environmentId === environmentId && captains.has(event.threadId)) &&
+                  !replaced &&
+                  requested(before, event) &&
+                  requested(home, event))),
           );
           const reported = yield* alreadyReported(home.threadId, candidates);
           const filtered = yield* Effect.filter(

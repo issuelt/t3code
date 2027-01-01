@@ -125,6 +125,16 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("allows captain history reads and requires operate for role or Home appearance edits", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.captainList)).toBe(AuthOrchestrationReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.captainActivity)).toBe(AuthOrchestrationReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.captainEnsure)).toBe(AuthOrchestrationOperateScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.captainRouting)).toBe(AuthSettingsWriteScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.captainConfigure)).toBe(AuthSettingsWriteScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.captainReceipts)).toBe(AuthOrchestrationReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.captainSet)).toBe(AuthOrchestrationOperateScope);
+  });
+
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,
@@ -1094,4 +1104,45 @@ it.effect("requires provider management to send /logout through chat", () =>
       "manager",
     ]);
   }).pipe(Effect.scoped),
+);
+
+it.effect("sharing Home needs all three permissions before either RPC runs", () =>
+  Effect.gen(function* () {
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.homeFailover | typeof WS_METHODS.homeFailoverConfigure
+        > => tag !== WS_METHODS.homeFailover && tag !== WS_METHODS.homeFailoverConfigure,
+      ),
+    );
+    const off = { role: "off", state: "off", revision: 0, canDisable: true, offers: [] } as const;
+    const handlers = group.toLayer({
+      [WS_METHODS.homeFailover]: () => Effect.succeed(off),
+      [WS_METHODS.homeFailoverConfigure]: () => Effect.succeed(off),
+    });
+    const scopes = [AuthSettingsWriteScope, AuthOrchestrationOperateScope, AuthAccessWriteScope];
+    for (const missing of scopes) {
+      const client = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(
+            handlers,
+            RpcAuthorization.layer(scopes.filter((scope) => scope !== missing)),
+          ),
+        ),
+      );
+      expect(yield* client[WS_METHODS.homeFailover]({}).pipe(Effect.flip)).toMatchObject({
+        requiredPermission: missing,
+      });
+      expect(
+        yield* client[WS_METHODS.homeFailoverConfigure]({ role: "off" }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: missing });
+    }
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+    );
+    expect(yield* client[WS_METHODS.homeFailoverConfigure]({ role: "off" })).toEqual(off);
+  }),
 );

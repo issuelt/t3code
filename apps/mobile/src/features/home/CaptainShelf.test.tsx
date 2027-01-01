@@ -1,0 +1,840 @@
+import { RegistryContext } from "@effect/atom-react";
+import {
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  finishThreadMessageJump,
+  pendingThreadMessageJump,
+} from "@t3tools/client-runtime/thread-message-jump";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/models";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as Effect from "effect/Effect";
+
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+import { createCaptainClient, rosterHostAtom, useRosterEnvironment } from "./captainClient";
+import { useDeliveryJump } from "./deliveryJump";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { CaptainMachines } from "./CaptainMachines";
+import { CaptainPanel, CaptainReceipts } from "./CaptainPanel";
+import { CaptainShelf, type CaptainRowProps, type CaptainUI } from "./CaptainShelf";
+
+const calls = vi.fn();
+const allowed = Atom.make(true);
+const operateAllowed = Atom.make(true).pipe(Atom.keepAlive);
+const routingAllowed = Atom.make(true).pipe(Atom.keepAlive);
+const activityAllowed = Atom.make(true).pipe(Atom.keepAlive);
+const generation = Atom.make(1);
+function command(label: string) {
+  return {
+    label,
+    permissionAtom: () =>
+      label === "captain.routing"
+        ? routingAllowed
+        : label === "captain.activity"
+          ? activityAllowed
+          : label === "captain.ensure" || label === "captain.set"
+            ? operateAllowed
+            : allowed,
+    requiredScopes: () => [],
+    run: (_: unknown, input: unknown) => Effect.sync(() => calls(label, input)),
+  };
+}
+
+const environmentId = EnvironmentId.make("hub");
+const home = { environmentId, threadId: ThreadId.make("home:current") };
+const peer = EnvironmentId.make("worker");
+const target = { environmentId: peer, threadId: ThreadId.make("captain:engineering") };
+const runId = RunId.make("r1");
+const messageId = MessageId.make("m1");
+const coordinator = { environmentId, threadId: ThreadId.make("captain:project") };
+const projectId = ProjectId.make("project");
+const homeScope = { homeEnvironmentId: environmentId, homeThreadId: home.threadId };
+
+function Row({ title, onPress, disabled, activity, danger, selected }: CaptainRowProps) {
+  return (
+    <>
+      <button data-selected={selected} data-danger={danger} disabled={disabled} onClick={onPress}>
+        {title}
+      </button>
+      {activity ? <button aria-label="activity" onClick={activity} /> : null}
+    </>
+  );
+}
+
+function setup(selectedKey: string | null = null) {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const registry = AtomRegistry.make();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const connected = Atom.make<readonly EnvironmentId[]>([environmentId, peer]).pipe(Atom.keepAlive);
+  const config = (modern: boolean, routing = modern) =>
+    ({
+      settings: { home: { threadId: home.threadId } },
+      environment: {
+        capabilities: {
+          captainHome: modern,
+          captainProjects: modern,
+          captainRouting: routing,
+          captainReceipts: modern,
+        },
+      },
+    }) as ServerConfig;
+  const configs = Atom.make(
+    new Map([
+      [environmentId, config(true)],
+      [peer, config(true)],
+    ]),
+  ).pipe(Atom.keepAlive);
+  const runs = [
+    { id: runId, userMessageId: messageId, status: "completed" },
+    { id: RunId.make("r2"), userMessageId: MessageId.make("m2"), status: "failed" },
+  ];
+  const detail = Atom.make({
+    projection: { runs, turnItems: [] },
+  } as unknown as EnvironmentThreadStructure);
+  const shell = Atom.make(null);
+  const captains = createCaptainClient(
+    {
+      generation: () => generation,
+      list: command("captain.list"),
+      routing: command("captain.routing"),
+      configure: command("captain.configure"),
+      failover: command("home.failover"),
+      pair: command("home.failover.configure"),
+      receipts: command("captain.receipts"),
+      ensure: command("captain.ensure"),
+      activity: command("captain.activity"),
+      set: command("captain.set"),
+    },
+    configs,
+    connected,
+    Atom.make([
+      {
+        environmentId,
+        id: projectId,
+        title: "Example",
+        workspaceRoot: "/example",
+        repositoryIdentity: null,
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "",
+        updatedAt: "",
+      },
+    ]),
+    () => shell,
+    () => detail,
+  );
+  const panel = vi.fn();
+  const open = vi.fn();
+  const copy = {
+    technical: "Technical",
+    activity: "Activity",
+    projects: "Projects",
+    handed: (name: string) => "Sent to " + name,
+    unavailable: "Unavailable",
+  } as CaptainUI["copy"];
+  const ui = { captains, copy, Row, panel, openThread: open };
+  calls
+    .mockReset()
+    .mockImplementation(
+      (
+        tag: string,
+        { environmentId: id, input }: { environmentId: string; input: { role?: string } },
+      ) => {
+        const technical = { ...target, role: "technical", name: "Engineering", status: "idle" };
+        switch (tag) {
+          case "captain.routing":
+            return {
+              coordinationOnly: false,
+              workers: [
+                { environmentId, eligible: true, online: true, mode: "enabled" },
+                { environmentId: peer, eligible: true, online: true, mode: "preferred" },
+              ],
+            };
+          case "captain.list":
+            return {
+              home: id === environmentId ? { ...home, name: "Home", status: "idle" } : null,
+              captains:
+                id === peer
+                  ? [{ ...technical, role: "specialist", pinned: true, name: "Pinned" }]
+                  : [],
+            };
+          case "captain.ensure":
+            return input.role === "coordinator"
+              ? { ...coordinator, role: "coordinator", name: "Project", projectId, status: "idle" }
+              : technical;
+          case "captain.receipts":
+            return {
+              items: [{ ...target, name: "Engineering", runId, deliveryRunId: "delivery" }],
+            };
+          case "captain.activity":
+            return {
+              items: [
+                { ...target, ...homeScope, id: 1, time: "2027-01-01T00:00:00Z", text: "paired" },
+                { ...target, ...homeScope, homeThreadId: "home:old", id: 2, text: "wrong pair" },
+              ],
+              next: null,
+            };
+          default:
+            throw new Error(tag);
+        }
+      },
+    );
+  return {
+    shelf: (
+      <CaptainShelf
+        {...ui}
+        open={open}
+        label="Home"
+        home={home}
+        selectedKey={selectedKey}
+        fallback="Classic"
+      />
+    ),
+    ui,
+    registry,
+    connected,
+    configs,
+    detail,
+    config,
+    open,
+    panel,
+    container,
+    render: async (child: ReactNode) =>
+      act(async () =>
+        root.render(<RegistryContext.Provider value={registry}>{child}</RegistryContext.Provider>),
+      ),
+    click: async (title: string, index = 0) =>
+      act(async () =>
+        Array.from(container.querySelectorAll("button"))
+          .filter((b) => b.textContent === title)
+          .at(index)!
+          .click(),
+      ),
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      registry.dispose();
+    },
+  };
+}
+
+it("keeps projects folded, opens existing chats directly and only ensures Technical on tap on the preferred connected host", async () => {
+  using view = setup();
+  await view.render(view.shelf);
+  expect(view.container.textContent).not.toContain("Example");
+  expect(view.container.textContent).toMatch(/^HomeTechnical/);
+  await view.click("Projects", 1);
+  expect(view.container.textContent).toContain("Example");
+  await view.click("Pinned");
+  expect(view.open).toHaveBeenCalledWith(target, "Pinned");
+  expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
+  await view.click("Example");
+  expect(calls).toHaveBeenCalledWith("captain.ensure", {
+    environmentId,
+    input: { role: "coordinator", projectId },
+  });
+  expect(view.open).toHaveBeenLastCalledWith(coordinator, "Project");
+  await view.click("Technical");
+  expect(calls).toHaveBeenCalledWith("captain.ensure", {
+    environmentId: peer,
+    input: { role: "technical" },
+  });
+  expect(view.open).toHaveBeenLastCalledWith(target, "Engineering");
+  expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.activity");
+  await act(async () =>
+    view.registry.set(view.configs, new Map([[environmentId, view.config(false)]])),
+  );
+  expect(view.container.textContent).toBe("Classic");
+});
+
+it("opens a specialist's paired blocker without expanding Projects or starting work", async () => {
+  using view = setup();
+  const dispatch = calls.getMockImplementation()!;
+  const specialist = { environmentId, threadId: ThreadId.make("specialist") };
+  calls.mockImplementation((tag, request) => {
+    const result = dispatch(tag, request);
+    if (tag !== "captain.list" || request.environmentId !== environmentId) return result;
+    return {
+      ...result,
+      captains: [
+        {
+          ...specialist,
+          projectId,
+          role: "specialist",
+          name: "Design",
+          pinned: false,
+          status: "attention",
+        },
+      ],
+    };
+  });
+  await view.render(view.shelf);
+  expect(view.container.textContent).not.toContain("Example");
+  expect(view.container.querySelector('[data-danger="true"]')?.textContent).toBe("Projects");
+  const blocked = Array.from(view.container.querySelectorAll('[data-danger="true"]')).find(
+    (node) => node.textContent === "Design",
+  );
+  expect(blocked).toBeDefined();
+  await act(async () => {
+    (blocked!.nextElementSibling as HTMLButtonElement).click();
+  });
+  expect(view.panel).toHaveBeenCalledWith({
+    target: specialist,
+    home,
+    name: "Design",
+    mode: "activity",
+  });
+  expect(view.open).not.toHaveBeenCalled();
+  expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.activity");
+  await view.click("Projects", 1);
+  expect(view.container.textContent).toContain("Example");
+  expect(view.container.textContent?.match(/Design/g)).toHaveLength(1);
+  expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
+});
+
+it("shares a receipt batch, opens only its paired history on demand, and hides it on disconnect", async () => {
+  using view = setup();
+  await view.render(
+    <>
+      <CaptainReceipts {...view.ui} home={home} runId={runId} messageId={messageId} />
+      <CaptainReceipts
+        {...view.ui}
+        home={home}
+        runId={RunId.make("r2")}
+        messageId={MessageId.make("m2")}
+      />
+    </>,
+  );
+  expect(view.container.textContent).toBe("Sent to Engineering");
+  expect(calls.mock.calls.map(([tag]) => tag)).toEqual(["captain.receipts"]);
+  await view.click("Sent to Engineering");
+  expect(view.open).toHaveBeenCalledWith(target, "Engineering");
+  expect(view.panel).not.toHaveBeenCalled();
+  await act(async () =>
+    view.container.querySelector<HTMLButtonElement>('[aria-label="activity"]')!.click(),
+  );
+  const params = { home, target, mode: "activity" as const, name: "Engineering" };
+  expect(view.panel).toHaveBeenCalledWith(params);
+  await view.render(<CaptainPanel {...view.ui} params={params} close={() => {}} />);
+  expect(calls).toHaveBeenLastCalledWith("captain.activity", {
+    environmentId: peer,
+    input: { ...homeScope, threadId: target.threadId },
+  });
+  expect(view.container.textContent).toContain("paired");
+  expect(view.container.textContent).not.toContain("wrong pair");
+  await act(async () => view.registry.set(view.connected, [environmentId]));
+  expect(view.container.textContent).toBe("Unavailable");
+  await act(async () => view.registry.set(view.connected, [environmentId, peer]));
+  expect(view.container.textContent).toContain("paired");
+  await act(async () => view.registry.set(allowed, false));
+  expect(view.container.textContent).toBe("Unavailable");
+  expect(calls.mock.calls.filter(([tag]) => tag === "captain.activity")).toHaveLength(2);
+});
+
+it("checks the running turn again on captain completion and shows only confirmed deliveries", async () => {
+  using view = setup();
+  const update = (toolName: string) =>
+    view.registry.set(view.detail, {
+      projection: {
+        runs: [{ id: runId, userMessageId: messageId, status: "running" }],
+        turnItems: [{ id: toolName, toolName, runId, type: "dynamic_tool", status: "completed" }],
+      },
+    } as unknown as EnvironmentThreadStructure);
+  const release = view.registry.mount(view.detail);
+  update("other");
+  calls.mockReturnValueOnce({ items: [] });
+  await view.render(
+    <CaptainReceipts {...view.ui} home={home} runId={runId} messageId={messageId} />,
+  );
+  await act(async () => update("unrelated"));
+  expect(calls).toHaveBeenCalledTimes(1);
+  expect(view.container.textContent).toBe("");
+  await act(async () => update("mcp__t3_code__t3_captain"));
+  expect(calls).toHaveBeenCalledTimes(2);
+  expect(view.container.textContent).toBe("Sent to Engineering");
+  release();
+});
+
+it("resolves imported messages on the promoted Home and opens only the original private pair", async () => {
+  using view = setup();
+  const originalHomeEnvironmentId = EnvironmentId.make("original");
+  const second = MessageId.make("other");
+  const release = view.registry.mount(view.detail);
+  view.registry.set(view.detail, {
+    projection: {
+      runs: [],
+      visibleTurnItems: [messageId, second].map((id) => ({
+        visibility: "local",
+        sourceThreadId: home.threadId,
+        item: { type: "user_message", messageId: id, runId: null },
+      })),
+    },
+  } as unknown as EnvironmentThreadStructure);
+  const receipt = {
+    ...target,
+    name: "Engineering",
+    messageId,
+    homeEnvironmentId: originalHomeEnvironmentId,
+    deliveryRunId: "delivered",
+  };
+  calls.mockReturnValueOnce({
+    items: [],
+    imported: [receipt, receipt, { ...receipt, messageId: "unknown", name: "Wrong" }],
+  });
+  await view.render(
+    <>
+      <CaptainReceipts {...view.ui} home={home} runId={null} messageId={messageId} />
+      <CaptainReceipts {...view.ui} home={home} runId={null} messageId={second} />
+    </>,
+  );
+  expect(calls).toHaveBeenCalledTimes(1);
+  expect(calls).toHaveBeenCalledWith("captain.receipts", {
+    environmentId,
+    input: { homeThreadId: home.threadId, runIds: [], importedMessageIds: [messageId, second] },
+  });
+  expect(view.container.textContent).toBe("Sent to Engineering");
+  await view.click("Sent to Engineering");
+  expect(view.open).toHaveBeenCalledWith(target, "Engineering");
+  await act(async () =>
+    view.container.querySelector<HTMLButtonElement>('[aria-label="activity"]')!.click(),
+  );
+  const params = {
+    home,
+    originalHomeEnvironmentId,
+    target,
+    mode: "activity" as const,
+    name: "Engineering",
+  };
+  expect(view.panel).toHaveBeenCalledWith(params);
+  calls.mockReturnValueOnce({
+    items: [
+      {
+        ...target,
+        ...homeScope,
+        id: 1,
+        homeEnvironmentId: originalHomeEnvironmentId,
+        text: "original pair",
+      },
+      { ...target, ...homeScope, id: 2, text: "new pair" },
+    ],
+    next: null,
+  });
+  await view.render(<CaptainPanel {...view.ui} params={params} close={() => {}} />);
+  expect(calls).toHaveBeenLastCalledWith("captain.activity", {
+    environmentId: peer,
+    input: {
+      threadId: target.threadId,
+      homeThreadId: home.threadId,
+      homeEnvironmentId: originalHomeEnvironmentId,
+    },
+  });
+  expect(view.container.textContent).toContain("original pair");
+  expect(view.container.textContent).not.toContain("new pair");
+  await act(async () => view.registry.set(view.connected, [peer]));
+  expect(view.container.textContent).toBe("Unavailable");
+  release();
+});
+
+it("does not assume a routing-capable Home is eligible without settings permission", async () => {
+  using view = setup();
+  view.registry.set(routingAllowed, false);
+  await view.render(view.shelf);
+  expect(calls.mock.calls.map(([tag]) => tag)).toEqual(["captain.list", "captain.list"]);
+  expect(view.container.textContent).toContain("Home");
+  expect(view.container.textContent).not.toContain("Technical");
+  await act(async () =>
+    view.registry.set(view.configs, new Map([[environmentId, view.config(true, false)]])),
+  );
+  expect(view.container.textContent).toContain("Technical");
+  expect(view.container.textContent).not.toContain("Pinned");
+});
+
+it("refreshes an already visible roster after private activity closes", async () => {
+  using view = setup();
+  const params = { home, target, mode: "activity" as const, name: "Engineering" };
+  const show = (activity: boolean) =>
+    view.render(
+      <>
+        {view.shelf}
+        {activity ? <CaptainPanel {...view.ui} params={params} close={() => {}} /> : null}
+      </>,
+    );
+  await show(false);
+  await show(true);
+  const lists = () =>
+    calls.mock.calls.filter(([tag, arg]) => tag === "captain.list" && arg.environmentId === peer);
+  expect(lists()).toHaveLength(1);
+  const original = calls.getMockImplementation()!;
+  calls.mockImplementation((tag, arg) =>
+    tag === "captain.list" && arg.environmentId === peer
+      ? {
+          captains: [
+            { ...target, role: "specialist", pinned: true, name: "Pinned", status: "attention" },
+          ],
+        }
+      : original(tag, arg),
+  );
+  await show(false);
+  expect(lists()).toHaveLength(2);
+  expect(calls.mock.calls.filter(([tag]) => tag === "captain.list")).toHaveLength(3);
+  expect(view.container.querySelector('[data-danger="true"]')?.textContent).toBe("Pinned");
+});
+
+it("keeps the selected host while its shortcut is missing and the phone has no selected row", async () => {
+  using view = setup();
+  function Probe({ ids, selected }: { ids: EnvironmentId[]; selected?: string }) {
+    const shortcuts = ids.map((id) => ({
+      connectionState: "connected",
+      thread: { environmentId: id, id: home.threadId },
+    }));
+    return useRosterEnvironment(shortcuts, null, selected ?? null, true) ?? "offline";
+  }
+  await view.render(<Probe ids={[environmentId, peer]} />);
+  expect(view.container.textContent).toBe(environmentId);
+  await view.render(<Probe ids={[peer]} />);
+  expect(view.container.textContent).toBe("offline");
+  await act(async () => view.registry.set(rosterHostAtom, peer));
+  expect(view.container.textContent).toBe(peer);
+  await view.render(null);
+  await view.render(<Probe ids={[environmentId]} />);
+  expect(view.container.textContent).toBe("offline");
+  await view.render(<Probe ids={[environmentId, peer]} />);
+  expect(view.container.textContent).toBe(peer);
+  await view.render(<Probe ids={[environmentId, peer]} selected={scopedThreadKey(home)} />);
+  expect(view.container.textContent).toBe(environmentId);
+});
+
+it("opens only the confirmed delivery run when the target loads without Activity permission", async () => {
+  using view = setup();
+  view.registry.set(activityAllowed, false);
+  const key = scopedThreadKey(target);
+  const prompt = MessageId.make("delivered-prompt");
+  function Timeline({ loaded }: { loaded: boolean }) {
+    useDeliveryJump(
+      key,
+      loaded
+        ? [
+            { id: runId, userMessageId: messageId },
+            { id: RunId.make("delivery"), userMessageId: prompt },
+          ]
+        : [],
+    );
+    return null;
+  }
+  await view.render(
+    <CaptainReceipts {...view.ui} home={home} runId={runId} messageId={messageId} />,
+  );
+  expect(view.container.querySelector('[aria-label="activity"]')).toBeNull();
+  await act(async () => view.registry.set(view.connected, [environmentId]));
+  await view.click("Sent to Engineering");
+  expect(view.open).not.toHaveBeenCalled();
+  await act(async () => view.registry.set(view.connected, [environmentId, peer]));
+  await view.click("Sent to Engineering");
+  expect(view.open).toHaveBeenCalledWith(target, "Engineering");
+  await view.render(<Timeline loaded={false} />);
+  expect(pendingThreadMessageJump(key)).toBeNull();
+  await view.render(<Timeline loaded />);
+  expect(pendingThreadMessageJump(key)).toBe(prompt);
+  finishThreadMessageJump(key);
+  expect(calls.mock.calls.map(([tag]) => tag)).toEqual(["captain.receipts"]);
+});
+
+it("keeps Technical hidden when every worker is ineligible", async () => {
+  using view = setup();
+  const original = calls.getMockImplementation()!;
+  calls.mockImplementation((tag, arg) =>
+    tag === "captain.routing"
+      ? {
+          coordinationOnly: true,
+          workers: [
+            { environmentId, eligible: true, online: true, mode: "preferred" },
+            { environmentId: peer, eligible: false, online: true, mode: "enabled" },
+          ],
+        }
+      : original(tag, arg),
+  );
+  await view.render(view.shelf);
+  expect(view.container.textContent).not.toContain("Technical");
+  expect(
+    calls.mock.calls.filter(([tag]) => tag === "captain.list").map(([, arg]) => arg.environmentId),
+  ).toEqual([environmentId, peer]);
+  expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
+});
+
+it("keeps past decisions on a paused machine without offering it new work", async () => {
+  using view = setup(scopedThreadKey(target));
+  const dispatch = calls.getMockImplementation()!;
+  const designer = { environmentId: peer, threadId: ThreadId.make("specialist:design") };
+  calls.mockImplementation((tag, arg) => {
+    if (tag === "captain.routing")
+      return {
+        coordinationOnly: true,
+        workers: [
+          { environmentId: peer, label: "Workshop", mode: "paused", online: true, eligible: false },
+        ],
+      };
+    if (tag === "captain.list" && arg.environmentId === peer)
+      return {
+        captains: [
+          { ...target, name: "Engineering", role: "technical", pinned: true, status: "attention" },
+          { ...designer, name: "Design", role: "specialist", pinned: false, status: "attention" },
+        ],
+      };
+    return dispatch(tag, arg);
+  });
+  await view.render(view.shelf);
+  expect(view.container.textContent).not.toContain("Technical");
+  expect(view.container.querySelector('[data-danger="true"]')?.textContent).toBe("Activity");
+  expect(view.container.querySelector('[data-selected="true"]')?.textContent).toBe("Activity");
+  await view.click("Activity");
+  expect(view.panel).toHaveBeenCalledWith({ target, home, name: "Engineering", mode: "activity" });
+  await view.click("Projects", 1);
+  expect(view.container.textContent).toContain("Design");
+  expect(view.open).not.toHaveBeenCalled();
+  expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
+  expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.activity");
+  await act(async () => view.registry.set(view.connected, [environmentId]));
+  expect(view.container.textContent).not.toContain("Activity");
+  expect(view.container.textContent).not.toContain("Design");
+});
+
+it("keeps the selected coordinator and a different pending project reachable before project sync", async () => {
+  using view = setup(scopedThreadKey(coordinator));
+  const dispatch = calls.getMockImplementation()!;
+  const other = { environmentId, threadId: ThreadId.make("other") };
+  calls.mockImplementation((tag, arg) => {
+    const value = dispatch(tag, arg);
+    if (tag !== "captain.list" || arg.environmentId !== environmentId) return value;
+    return {
+      ...value,
+      captains: [
+        { ...coordinator, projectId, role: "coordinator", name: "Coordinator", status: "idle" },
+        { ...other, projectId: "missing", role: "coordinator", name: "Other", status: "attention" },
+        { ...other, environmentId: peer, name: "Foreign", role: "specialist", status: "attention" },
+      ],
+    };
+  });
+  await view.render(view.shelf);
+  expect(view.container.querySelector('[data-selected="true"]')?.textContent).toBe("Example");
+  await view.click("Other");
+  expect(view.open).toHaveBeenCalledWith(other, "Other");
+  await view.click("Projects", 1);
+  expect(view.container.textContent).not.toContain("Foreign");
+  expect(view.container.querySelector('[data-selected="true"]')?.textContent).toBe("Example");
+  await view.click("Other");
+  expect(view.open).toHaveBeenCalledTimes(2);
+  expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
+});
+
+it.each([
+  { routing: false, operate: true },
+  { routing: true, operate: false },
+  { routing: false, operate: false },
+])(
+  "keeps remote decisions readable with routing=$routing and operate=$operate",
+  async ({ routing, operate }) => {
+    using view = setup();
+    view.registry.set(routingAllowed, routing);
+    view.registry.set(operateAllowed, operate);
+    const dispatch = calls.getMockImplementation()!;
+    calls.mockImplementation((tag, arg) =>
+      tag === "captain.list" && arg.environmentId === peer
+        ? { captains: [{ ...target, name: "Engineering", role: "technical", status: "attention" }] }
+        : dispatch(tag, arg),
+    );
+    await view.render(view.shelf);
+    expect(calls).toHaveBeenCalledWith("captain.list", { environmentId: peer, input: homeScope });
+    expect(view.container.textContent).not.toContain("Technical");
+    expect(view.container.textContent?.match(/Projects/g)).toHaveLength(1);
+    await view.click("Activity");
+    expect(view.panel).toHaveBeenCalledWith({
+      target,
+      home,
+      name: "Engineering",
+      mode: "activity",
+    });
+    await view.click("Projects");
+    expect(view.container.textContent).not.toContain("Example");
+    expect(view.open).not.toHaveBeenCalled();
+    expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
+    expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.set");
+    expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.activity");
+    await view.render(
+      <CaptainPanel
+        {...view.ui}
+        params={{ target, home, name: "Engineering", mode: "activity" }}
+        close={() => {}}
+      />,
+    );
+    expect(view.container.textContent).toContain("paired");
+    expect(view.container.textContent).not.toContain("wrong pair");
+    expect(calls.mock.calls.filter(([tag]) => tag === "captain.routing")).toHaveLength(
+      routing ? 1 : 0,
+    );
+    await act(async () => view.registry.set(activityAllowed, false));
+    expect(view.container.textContent).toBe("Unavailable");
+    await view.render(view.shelf);
+    expect(view.container.textContent).not.toContain("Activity");
+  },
+);
+
+it("follows only the verified successor when the old Home is selected", async () => {
+  using view = setup();
+  function Probe() {
+    return (
+      useRosterEnvironment(
+        [
+          {
+            thread: { environmentId: peer, id: home.threadId },
+            connectionState: "connected",
+            previousHost: environmentId,
+          },
+        ],
+        null,
+        scopedThreadKey(home),
+        true,
+      ) ?? "offline"
+    );
+  }
+  await view.render(<Probe />);
+  expect(view.container.textContent).toBe(peer);
+  expect(view.registry.get(rosterHostAtom)).toBe(peer);
+});
+
+it("configures routing and explicitly accepts the matching offer before enabling a phone backup", async () => {
+  using view = setup();
+  const homeServer = view.config(true);
+  const config = {
+    ...homeServer,
+    environment: {
+      ...homeServer.environment,
+      capabilities: { ...homeServer.environment.capabilities, homeFailover: true },
+    },
+  };
+  const peerConfig = {
+    ...config,
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultModelSelection: { instanceId: "codex", model: "local" },
+    },
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        enabled: true,
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        models: [{ slug: "local", isCustom: false, capabilities: null }],
+      },
+    ],
+  } as unknown as ServerConfig;
+  view.registry.set(
+    view.configs,
+    new Map([
+      [environmentId, config],
+      [peer, peerConfig],
+    ]),
+  );
+  const copy = {
+    ...view.ui.copy,
+    machines: "Machines",
+    coordination: "Coordinate",
+    save: "Save",
+    backup: "Backup",
+    invite: "Invite",
+    enable: "Enable",
+    accept: "Accept",
+    disarm: "Disarm",
+  };
+  const writes: unknown[] = [];
+  let offered = false,
+    waiting = false,
+    armed = false;
+  calls.mockImplementation((tag, { environmentId: id, input }) => {
+    if (tag === "captain.routing")
+      return {
+        coordinationOnly: false,
+        workers: [
+          { label: "Desk", environmentId, mode: "enabled", online: true },
+          { label: "Lab", environmentId: peer, mode: "paused", online: true },
+        ],
+      };
+    if (tag === "home.failover")
+      return id === environmentId
+        ? {
+            role: armed ? "primary" : "off",
+            state: armed ? "active" : "off",
+            offers: [],
+            canDisable: true,
+            peerEnvironmentId: armed ? peer : undefined,
+          }
+        : {
+            role: waiting ? "backup" : "off",
+            state: waiting ? "waiting" : "off",
+            peerEnvironmentId: environmentId,
+            homeThreadId: home.threadId,
+            offers:
+              offered && !waiting
+                ? [
+                    {
+                      primaryEnvironmentId: environmentId,
+                      homeThreadId: home.threadId,
+                      sessionId: "session",
+                    },
+                  ]
+                : [],
+          };
+    writes.push([id, input]);
+    if (input.role === "offer") offered = true;
+    if (input.role === "backup") waiting = true;
+    if (input.role === "primary") armed = true;
+    return {};
+  });
+  await view.render(<CaptainMachines {...view.ui} copy={copy} home={home} canPair />);
+  await view.click("Machines");
+  await view.click("Lab");
+  await view.click("Save");
+  await view.click("Lab", 1);
+  expect(writes).toHaveLength(1);
+  await view.click("Invite");
+  expect(view.container.textContent).not.toContain("Enable");
+  await view.click("Accept");
+  await view.click("Enable");
+  await view.click("Disarm");
+  expect(writes).toEqual([
+    [
+      environmentId,
+      {
+        coordinationOnly: false,
+        workers: [
+          { environmentId, mode: "enabled" },
+          { environmentId: peer, mode: "enabled" },
+        ],
+      },
+    ],
+    [environmentId, { role: "offer", backupEnvironmentId: peer, homeThreadId: home.threadId }],
+    [
+      peer,
+      {
+        role: "backup",
+        primaryEnvironmentId: environmentId,
+        sessionId: "session",
+        homeThreadId: home.threadId,
+        modelSelection: { instanceId: "codex", model: "local" },
+      },
+    ],
+    [environmentId, { role: "primary", backupEnvironmentId: peer, homeThreadId: home.threadId }],
+    [environmentId, { role: "off" }],
+  ]);
+});

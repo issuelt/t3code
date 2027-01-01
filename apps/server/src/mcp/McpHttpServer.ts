@@ -1603,7 +1603,11 @@ const withToolResultCapture = Effect.fn("McpHttpServer.withToolResultCapture")(f
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
       const toolName = options.tool.name;
       // html_render tracks its own path/hash recovery with publish cleanup in HtmlRender.
-      if (toolName === HTML_RENDER_TOOL_NAME) {
+      if (
+        toolName === HTML_RENDER_TOOL_NAME ||
+        toolName === "t3_captain" ||
+        toolName === "t3_captain_answer"
+      ) {
         return server.addTool(options);
       }
       return server.addTool({

@@ -254,6 +254,15 @@ export function fromRunner(
     generateBranchName,
     generateThreadTitle,
     generateReviewGuide,
+    generateCaptainReply: (input) =>
+      run({
+        ...input,
+        operation: "generateCaptainReply",
+        outputSchema: Schema.Struct({
+          text: Schema.String,
+          kind: Schema.Literals(["private", "decision", "blocker", "result"]),
+        }),
+      }),
     generateTranscriptionPostProcessing,
   } satisfies ProviderTextGeneration;
 }

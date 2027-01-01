@@ -47,6 +47,7 @@ import { McpAppScreen } from "../features/thread/McpApp.tsx";
 import { ThreadAgentsScreen } from "../features/thread/ThreadAgentsScreen.tsx";
 import { ThreadBackgroundWorkScreen } from "../features/thread/ThreadBackgroundWorkScreen.tsx";
 import { NativeChildWorkSheet } from "../features/thread/NativeChildWorkSheet.tsx";
+import { CaptainSheet } from "../features/home/CaptainControls.tsx";
 import { ThreadGuestShareScreen } from "../features/thread/ThreadGuestShareScreen.tsx";
 import { ThreadHandoffSheet } from "../features/thread/ThreadHandoffSheet.tsx";
 import { ThreadPullRequestsScreen } from "../features/thread/ThreadPullRequestsScreen.tsx";
@@ -304,6 +305,14 @@ export function detailScreens(m: MessageResolver) {
         name="ThreadPullRequests"
         component={ThreadPullRequestsScreen}
         options={{ title: m(msg("Linked pull requests")) }}
+      />
+      <DetailStack.Screen
+        name="CaptainPanel"
+        component={CaptainSheet}
+        options={({ route }) => ({
+          title:
+            route.params.mode === "appearance" ? m(msg("Appearance")) : m(msg("Private activity")),
+        })}
       />
       <DetailStack.Screen
         name="ThreadGuestShare"

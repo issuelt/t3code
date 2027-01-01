@@ -25,6 +25,7 @@ import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { isSilentAnswer } from "@t3tools/shared/silentAnswer";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { cutShort, homeFailure } from "../orchestration-v2/CoordinationDelivery.ts";
+import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -77,11 +78,17 @@ export interface HomeRemoteRequest {
   readonly awaited?: boolean;
 }
 
+type Follow = Omit<HomeRemoteRequest, "messageId" | "awaited"> & {
+  readonly requestMessageId: MessageId;
+};
+
 export class HomeRemoteRequests extends Context.Service<
   HomeRemoteRequests,
   {
     /** Records a request Home just sent there and follows its run until it answers. */
     readonly track: (request: HomeRemoteRequest) => Effect.Effect<void, OrchestratorMcpFailure>;
+    /** Resume a persisted request with its original coordination identity and wait policy. */
+    readonly resume: (row: Row) => Effect.Effect<void>;
     /**
      * Whether that run there answers one of Home's requests, so its completion is not news. A
      * restart's continuation of such a run answers in its place.
@@ -104,16 +111,19 @@ const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "thread_not_found" ||
   error.code === "run_not_found";
 
+const localFailure = (error: { readonly _tag: string }) =>
+  new OrchestratorMcpFailure({
+    code:
+      error._tag === "ThreadManagementRunNotFoundError" ? "run_not_found" : "orchestration_error",
+    message: "Could not follow the local worker run.",
+  });
+
 const isTerminal = (status: OrchestratorMcpThreadWaitResult["status"]) =>
   status === "completed" ||
   status === "failed" ||
   status === "interrupted" ||
   status === "cancelled" ||
   status === "rolled_back";
-
-/** The coordination request's id here: one per message there, so a retried send records once. */
-const requestMessageId = (request: Pick<HomeRemoteRequest, "environmentId" | "messageId">) =>
-  MessageId.make(`home-request:${request.environmentId}:${request.messageId}`);
 
 /**
  * Calls a linked environment as Home's own thread, whose modes and title go with each call, as
@@ -171,7 +181,7 @@ const make = Effect.gen(function* () {
    * fresh start replaced is refused here and must not wake for it.
    */
   const reportRefusal = Effect.fn("HomeRemoteRequests.reportRefusal")(function* (
-    request: HomeRemoteRequest,
+    request: Follow,
     requestId: string,
     refused: "wait" | "answer",
   ) {
@@ -192,15 +202,60 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // A promoted backup may already be running the request. Follow the original run locally,
+  // including restart continuations, without a loopback link or a second send.
+  const waitForRun = Effect.fn("HomeRemoteRequests.waitForRun")(function* (
+    scope: McpInvocationContext.McpThreadInvocationScope,
+    environmentId: EnvironmentId,
+    input: { threadId: ThreadId; runId: RunId; timeoutMs: number },
+  ): Effect.fn.Return<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure> {
+    if (environmentId !== hereId)
+      return yield* forwarding.waitForThread(scope, environmentId, input);
+    const shell = yield* threads.getThreadShell(input.threadId).pipe(Effect.mapError(localFailure));
+    if (!shell || shell.deletedAt)
+      return yield* new OrchestratorMcpFailure({
+        code: "thread_not_found",
+        message: "Worker thread is gone.",
+      });
+    const { run, timedOut } = yield* threads
+      .waitForThread({ ...input, projectId: shell.projectId })
+      .pipe(Effect.mapError(localFailure));
+    return {
+      threadId: input.threadId,
+      runId: run?.id ?? null,
+      status: run ? runOutcome(run) : "idle",
+      timedOut,
+    };
+  });
+
   /**
    * Read the remote timeline outside the delivery lock.
    */
   const replyText = Effect.fn("HomeRemoteRequests.replyText")(function* (
     scope: McpInvocationContext.McpThreadInvocationScope,
-    request: HomeRemoteRequest,
+    request: Follow,
     waited: OrchestratorMcpThreadWaitResult,
   ) {
     const runId = waited.runId ?? request.runId;
+    if (request.environmentId === hereId) {
+      const { thread, messages } = yield* threads
+        .getThreadRecords(request.threadId, ["messages"], {
+          messageRunIds: [runId],
+          messageRoles: ["assistant"],
+        })
+        .pipe(Effect.mapError(localFailure));
+      if (thread.lineage.relationshipToParent === "subagent")
+        return { text: undefined, asks: false };
+      const text =
+        messages.findLast((m) => !m.streaming && m.text.trim() && !isSilentAnswer(m.text))?.text ??
+        waited.status;
+      return text.length > REPLY_MAX_CHARS
+        ? {
+            text: text.slice(0, REPLY_MAX_CHARS) + "\n\n(Cut short. Read the thread for the rest.)",
+            asks: true,
+          }
+        : { text, asks: false };
+    }
     // The run's items, newest first, read back from the newest page until its reply turns up or an
     // older run's item shows where it started.
     const items: Array<ThreadItem> = [];
@@ -250,7 +305,7 @@ const make = Effect.gen(function* () {
    * here answers its requesters.
    */
   const answer = Effect.fn("HomeRemoteRequests.answer")(function* (
-    request: HomeRemoteRequest,
+    request: Follow,
     waited: OrchestratorMcpThreadWaitResult,
     reply: RemoteReply | OrchestratorMcpFailure,
   ) {
@@ -309,39 +364,35 @@ const make = Effect.gen(function* () {
   });
 
   /** One wait on the request's run there; true once it is answered or cannot be. */
-  const followOnce = Effect.fn("HomeRemoteRequests.followOnce")(function* (
-    request: HomeRemoteRequest,
-  ) {
+  const followOnce = Effect.fn("HomeRemoteRequests.followOnce")(function* (request: Follow) {
     const scope = yield* homeCallScope(threads, hereId, request.requesterThreadId);
     // Home's thread is gone, so nothing is left to answer.
     if (scope === undefined) {
-      yield* markAnswered([requestMessageId(request)]);
+      yield* markAnswered([request.requestMessageId]);
       return true;
     }
-    const waited = yield* forwarding
-      .waitForThread(scope, request.environmentId, {
-        threadId: request.threadId,
-        runId: request.runId,
-        timeoutMs: 45_000,
-      })
-      .pipe(
-        Effect.catchIf(isFinal, (error) =>
-          Effect.gen(function* () {
-            yield* Effect.logWarning("Home stopped following a request in a linked environment", {
-              environmentId: request.environmentId,
-              threadId: request.threadId,
-              reason: error.message,
-            });
-            yield* reportRefusal(request, requestMessageId(request), "wait");
-            // A refusal closes this attempt, not the request. A failure can arrive later.
-            yield* delivering.withPermits(1)(
-              sql`UPDATE home_remote_requests SET answered=1, wait_refused=1
-                WHERE request_message_id=${requestMessageId(request)} AND answered=0`,
-            );
-            return undefined;
-          }),
-        ),
-      );
+    const waited = yield* waitForRun(scope, request.environmentId, {
+      threadId: request.threadId,
+      runId: request.runId,
+      timeoutMs: 45_000,
+    }).pipe(
+      Effect.catchIf(isFinal, (error) =>
+        Effect.gen(function* () {
+          yield* Effect.logWarning("Home stopped following a request in a linked environment", {
+            environmentId: request.environmentId,
+            threadId: request.threadId,
+            reason: error.message,
+          });
+          yield* reportRefusal(request, request.requestMessageId, "wait");
+          // A refusal closes this attempt, not the request. A failure can arrive later.
+          yield* delivering.withPermits(1)(
+            sql`UPDATE home_remote_requests SET answered=1, wait_refused=1
+                WHERE request_message_id=${request.requestMessageId} AND answered=0`,
+          );
+          return undefined;
+        }),
+      ),
+    );
     if (!waited) return true;
     if (waited.timedOut || !isTerminal(waited.status)) return false;
     // Save both names before the timeline call can block or be interrupted.
@@ -403,7 +454,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const follow = (request: HomeRemoteRequest) =>
+  const follow = (request: Follow) =>
     followOnce(request).pipe(
       // `false` means its run still goes on there: follow again straight away.
       Effect.repeat({ while: (done) => !done }),
@@ -413,13 +464,22 @@ const make = Effect.gen(function* () {
     );
 
   /** `follow`, at most once per request. */
-  const followOne = (request: HomeRemoteRequest) =>
+  const followOne = (request: Follow) =>
     Effect.suspend(() => {
-      const id = requestMessageId(request);
+      const id = request.requestMessageId;
       if (following.has(id)) return Effect.void;
       following.add(id);
       return follow(request).pipe(Effect.ensuring(Effect.sync(() => following.delete(id))));
     }).pipe(Effect.forkIn(followers), Effect.asVoid);
+
+  const resume = (row: Row) =>
+    followOne({
+      requesterThreadId: ThreadId.make(row.requester_thread_id),
+      environmentId: EnvironmentId.make(row.environment_id),
+      threadId: ThreadId.make(row.thread_id),
+      requestMessageId: MessageId.make(row.request_message_id),
+      runId: RunId.make(row.run_id),
+    });
 
   // The message went out before this, so sending it again would only repeat it there.
   const notRecorded = () =>
@@ -430,8 +490,9 @@ const make = Effect.gen(function* () {
     });
 
   return HomeRemoteRequests.of({
+    resume,
     track: Effect.fn("HomeRemoteRequests.track")(function* (request) {
-      const id = requestMessageId(request);
+      const id = MessageId.make(`home-request:${request.environmentId}:${request.messageId}`);
       yield* threads
         .registerCoordinationRequest({
           requesterThreadId: request.requesterThreadId,
@@ -444,7 +505,7 @@ const make = Effect.gen(function* () {
         (request_message_id, requester_thread_id, environment_id, thread_id, run_id)
         VALUES (${id}, ${request.requesterThreadId}, ${request.environmentId}, ${request.threadId}, ${request.runId})
         ON CONFLICT(request_message_id) DO NOTHING`.pipe(Effect.mapError(notRecorded));
-      yield* followOne(request);
+      yield* followOne({ ...request, requestMessageId: id });
     }),
 
     answers: Effect.fn("HomeRemoteRequests.answers")(
@@ -464,7 +525,7 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const scope = yield* homeCallScope(threads, hereId, home);
             if (scope === undefined) return false;
-            const waited = yield* forwarding.waitForThread(scope, environmentId, {
+            const waited = yield* waitForRun(scope, environmentId, {
               threadId,
               runId: RunId.make(owedRunId),
               timeoutMs: 1,
@@ -488,7 +549,7 @@ const make = Effect.gen(function* () {
 
     start: Effect.fn("HomeRemoteRequests.start")(function* () {
       yield* releaseHeldReplies.pipe(Effect.ignoreCause({ log: true }));
-      const resume = Effect.fn("HomeRemoteRequests.resume")(function* (refusedOnly: boolean) {
+      const scan = Effect.fn("HomeRemoteRequests.scan")(function* (refusedOnly: boolean) {
         const rows = yield* sql<Row>`SELECT request_message_id, requester_thread_id, environment_id,
           thread_id, run_id
         FROM home_remote_requests WHERE ${refusedOnly ? sql`wait_refused = 1` : sql`answered = 0 OR wait_refused = 1`}`.pipe(
@@ -497,27 +558,10 @@ const make = Effect.gen(function* () {
           ),
           Effect.orElseSucceed((): ReadonlyArray<Row> => []),
         );
-        yield* Effect.forEach(
-          rows,
-          (row) =>
-            followOne({
-              requesterThreadId: ThreadId.make(row.requester_thread_id),
-              environmentId: EnvironmentId.make(row.environment_id),
-              threadId: ThreadId.make(row.thread_id),
-              messageId: MessageId.make(
-                row.request_message_id.slice(`home-request:${row.environment_id}:`.length),
-              ),
-              runId: RunId.make(row.run_id),
-            }),
-          { discard: true },
-        );
+        yield* Effect.forEach(rows, resume, { discard: true });
       });
-      yield* resume(false);
-      yield* resume(true).pipe(
-        Effect.delay(Duration.minutes(5)),
-        Effect.forever,
-        Effect.forkScoped,
-      );
+      yield* scan(false);
+      yield* scan(true).pipe(Effect.delay(Duration.minutes(5)), Effect.forever, Effect.forkScoped);
     }),
   });
 });

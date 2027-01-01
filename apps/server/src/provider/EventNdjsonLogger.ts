@@ -818,7 +818,12 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
     const write = Effect.fnUntraced(function* (event: unknown, threadId: ThreadId | null) {
       if (!shouldPersistProviderEvent(stream, event)) return;
       let payload = yield* serializeEvent(boundProviderEventForLogging(event));
-      if (payload === undefined) return;
+      if (
+        payload === undefined ||
+        payload.includes("t3_captain") ||
+        (payload.includes("homeEnvironmentId") && payload.includes("homeThreadId"))
+      )
+        return;
       // Escaping can expand strings beyond their input size.
       if (Buffer.byteLength(payload) > MAX_RECORD_CHARACTERS) {
         payload = yield* serializeEvent(summarizeProviderEvent(event));

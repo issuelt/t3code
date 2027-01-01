@@ -30,6 +30,12 @@ import * as Option from "effect/Option";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { resultCommandId } from "../home/homeDelivery.ts";
+import * as CaptainRouting from "../home/CaptainRouting.ts";
+import * as HomeFailover from "../home/HomeFailover.ts";
+import * as CaptainService from "../home/CaptainService.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as HomeRemoteRequests from "../home/HomeRemoteRequests.ts";
 import * as HomeService from "../home/HomeService.ts";
 import * as HomeWorkspace from "../home/HomeWorkspace.ts";
@@ -1103,5 +1109,263 @@ it.effect.each(
       assert.lengthOf(sent, first.delivery === "recorded" ? 0 : 1);
       assert.lengthOf(projection.runs, first.delivery === "recorded" ? 0 : 1);
     }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect(
+  "Home cannot steer a captain through public chat and demotion leaves both threads intact",
+  () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const home = yield* launches.launch(launchInput({ command: "home", thread: "home:quiet" }));
+      const captain = yield* launches.launch(
+        launchInput({ command: "captain", thread: "captain" }),
+      );
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO captains(thread_id,name,job,shape,color,face,active,revision) VALUES ('captain','Captain','job','disk','red','pixel',1,1)`;
+      const before = yield* threads.getShellSnapshot({ location: "active" });
+      for (const [source, target] of [
+        [home, captain],
+        [captain, home],
+      ] as const) {
+        const failure = yield* threads
+          .sendToThread({
+            threadId: target.threadId,
+            projectId,
+            messageId: MessageId.make("private"),
+            commandId: CommandId.make("private"),
+            senderThreadId: source.threadId,
+            mode: "steer",
+            text: "private",
+            attachments: [],
+            createdBy: "agent",
+            creationSource: "mcp",
+          })
+          .pipe(Effect.flip);
+        assert.match(failure.message, /t3_captain/);
+        const projection = yield* threads.getThreadProjection(target.threadId);
+        assert.isEmpty(projection.messages);
+        assert.isEmpty(projection.runs);
+      }
+      yield* sql`UPDATE captains SET active=0`;
+      assert.deepEqual(
+        (yield* threads.getShellSnapshot({ location: "active" })).threads,
+        before.threads,
+      );
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect(
+  "opens idle project roles once and dispatches distinct Home tasks without steering",
+  () => {
+    const here = EnvironmentId.make("host");
+    const home = { environmentId: here, threadId: ThreadId.make("home:captain") };
+    const linked = { ...home, environmentId: EnvironmentId.make("peer") };
+    const harness = makeHarness({
+      serverSettings: {
+        home: { threadId: home.threadId },
+        defaultModelSelection: { ...modelSelection, model: "host-default" },
+        projectSettingsFolded: true,
+        projectSettingsOverrides: {
+          [otherProjectId]: {
+            defaultModelSelection: { ...modelSelection, model: "project-pick" },
+            defaultRuntimeMode: "approval-required",
+          },
+        },
+      },
+    });
+    const consultations: string[] = [];
+    const layer = CaptainService.layer.pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          harness.layer,
+          NodeServices.layer,
+          Layer.mock(HomeFailover.HomeFailover)({ confirm: () => Effect.void }),
+          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(here),
+          }),
+          Layer.mock(HomeWorkspace.HomeWorkspace)({
+            root: project.workspaceRoot,
+            contains: (root) => Effect.succeed(root === project.workspaceRoot),
+            ensureProject: Effect.succeed({ projectId, workspaceRoot: project.workspaceRoot }),
+          }),
+          Layer.mock(PeerMcpClient.PeerMcpClient)({}),
+          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+            getInstance: () =>
+              Effect.succeed({
+                enabled: true,
+                textGeneration: {
+                  generateCaptainReply: ({ prompt }: { prompt: string }) => {
+                    consultations.push(prompt);
+                    return Effect.succeed({ kind: "private", text: "private answer" });
+                  },
+                },
+              } as unknown as ProviderInstance),
+          }),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const service = yield* CaptainService.CaptainService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* launches.launch(launchInput({ command: "home", thread: home.threadId }));
+      const ordinary = yield* launches.launch({
+        ...launchInput({ command: "ordinary", thread: "ordinary" }),
+        title: "Project coordinator",
+        projectId: otherProjectId,
+      });
+      const target = { role: "coordinator", projectId: otherProjectId } as const;
+      const task = { ...target, clientRequestId: "one", task: "fix project" };
+      const attempt = { started: false };
+      const track = Effect.provideService(CaptainRouting.attempt, attempt);
+      yield* service
+        .consult(home, { ...task, projectId: ProjectId.make("missing") })
+        .pipe(track, Effect.flip);
+      assert.isFalse(attempt.started);
+      assert.isEmpty((yield* service.list()).captains);
+      for (const input of [
+        { ...task, message: "private" },
+        { ...task, threadId: ordinary.threadId },
+        { ...task, role: "technical" as const },
+      ]) {
+        yield* service.consult(home, input).pipe(Effect.flip);
+      }
+      yield* service
+        .consult({ environmentId: here, threadId: ordinary.threadId }, task)
+        .pipe(Effect.flip);
+      yield* service
+        .consult({ ...home, threadId: ThreadId.make("home:old") }, task)
+        .pipe(Effect.flip);
+      assert.isEmpty((yield* service.list()).captains);
+      yield* sql`INSERT INTO captain_workers(home_id,worker_id,mode) VALUES(${here},${here},'paused')`;
+      yield* service.consult(linked, task).pipe(Effect.flip);
+      assert.isEmpty((yield* service.list()).captains);
+      yield* sql`DELETE FROM captain_workers`;
+      const [a, b] = yield* Effect.all([service.ensure(target), service.ensure(target)], {
+        concurrency: 2,
+      });
+      assert.deepEqual(a, b);
+      assert.notEqual(a.threadId, ordinary.threadId);
+      assert.equal(a.status, "idle");
+      assert.isFalse(a.pinned);
+      const snapshot = yield* threads.getThreadProjection(a.threadId);
+      assert.equal(snapshot.thread.projectId, otherProjectId);
+      assert.equal(snapshot.thread.modelSelection.model, "project-pick");
+      assert.equal(snapshot.thread.runtimeMode, "approval-required");
+      assert.isEmpty(snapshot.runs);
+      assert.isEmpty(snapshot.messages);
+      assert.isEmpty(consultations);
+      const privateAttempt = { started: false };
+      yield* service
+        .consult(home, { ...target, message: "private", clientRequestId: "one" })
+        .pipe(Effect.provideService(CaptainRouting.attempt, privateAttempt));
+      assert.isTrue(privateAttempt.started);
+      assert.lengthOf(consultations, 1);
+      assert.isEmpty((yield* threads.getThreadProjection(a.threadId)).runs);
+      const [first, retry] = yield* Effect.all(
+        [service.consult(home, task), service.consult(home, task)],
+        { concurrency: 2 },
+      );
+      assert.deepEqual(first, retry);
+      assert.include(first, {
+        threadId: a.threadId,
+        delivery: "started",
+        projectId: otherProjectId,
+      });
+      yield* service.consult(home, { ...task, task: "changed" }).pipe(track, Effect.flip);
+      assert.isTrue(attempt.started);
+      const second = yield* service.consult(linked, { ...task, task: "other home" });
+      assert.include(second, { threadId: a.threadId, delivery: "queued" });
+      yield* sql`INSERT INTO captain_workers(home_id,worker_id,mode,coordination_only) VALUES(${here},${here},'enabled',1)`;
+      yield* service.consult(linked, { ...task, clientRequestId: "blocked" }).pipe(Effect.flip);
+      yield* sql`DELETE FROM captain_workers`;
+      const active = yield* threads.getThreadProjection(a.threadId);
+      assert.lengthOf(active.runs, 2);
+      assert.equal(active.runs[1]?.status, "queued");
+      assert.deepEqual(
+        active.messages.map((m) => m.text),
+        ["fix project", "other home"],
+      );
+      assert.equal(active.messages[0]?.senderThreadId, home.threadId);
+      assert.equal(active.messages[1]?.linkedSender?.environmentId, linked.environmentId);
+      assert.isEmpty((yield* threads.getThreadProjection(home.threadId)).messages);
+      assert.lengthOf((yield* service.activity({ threadId: a.threadId })).items, 2);
+      for (const pinned of [true, false]) {
+        yield* service.set({ threadId: a.threadId, captain: { ...a, name: "Custom" }, pinned });
+        const opened = yield* service.ensure(target);
+        assert.include(opened, { ...target, name: "Custom", threadId: a.threadId, pinned });
+        assert.deepEqual((yield* threads.getThreadProjection(a.threadId)).runs, active.runs);
+      }
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const original = (yield* settings.getSettings).home;
+      yield* settings.updateSettings({ home: { ...original, threadId: null } });
+      yield* sql`CREATE TRIGGER lose_activation BEFORE UPDATE OF active ON captains
+        WHEN NEW.role='technical' BEGIN SELECT RAISE(ABORT, 'lost activation'); END`;
+      yield* service.ensure({ role: "technical" }).pipe(Effect.flip);
+      const [reserved] = yield* sql<{
+        id: string;
+      }>`SELECT thread_id AS id FROM captains WHERE role='technical'`;
+      yield* sql`DROP TRIGGER lose_activation`;
+      const technical = yield* service.ensure({ role: "technical" });
+      assert.equal(technical.threadId, reserved?.id);
+      assert.equal(
+        (yield* threads.getThreadProjection(technical.threadId)).thread.modelSelection.model,
+        "host-default",
+      );
+      assert.isNull((yield* service.list()).home);
+      const review = {
+        role: "technical",
+        task: "review infrastructure",
+        clientRequestId: "review",
+      } as const;
+      yield* service.consult(home, review).pipe(Effect.flip);
+      const delivered = yield* service.consult(linked, review);
+      assert.include(delivered, {
+        threadId: technical.threadId,
+        name: "Technical CoS",
+        delivery: "started",
+      });
+      yield* settings.updateSettings({ home: original });
+      assert.deepEqual(yield* service.ensure({ role: "technical" }), {
+        ...technical,
+        status: "working",
+      });
+      assert.deepEqual(yield* service.consult(linked, review), delivered);
+      assert.lengthOf((yield* threads.getThreadProjection(technical.threadId)).runs, 1);
+      assert.include(technical, { role: "technical", projectId, pinned: true, status: "idle" });
+      yield* service.set({ threadId: technical.threadId, captain: null }).pipe(Effect.flip);
+      yield* service
+        .set({ threadId: technical.threadId, captain: technical, pinned: false })
+        .pipe(Effect.flip);
+      assert.lengthOf((yield* service.list()).captains, 2);
+      assert.isEmpty((yield* threads.getThreadProjection(ordinary.threadId)).runs);
+      assert.lengthOf(yield* sql`SELECT * FROM captains`, 2);
+      yield* threads.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("delete-coordinator"),
+        threadId: a.threadId,
+      });
+      assert.isFalse((yield* service.list()).captains.some((item) => item.threadId === a.threadId));
+      yield* service.consult(home, task).pipe(Effect.flip);
+      const [replacement, again] = yield* Effect.all(
+        [service.ensure(target), service.ensure(target)],
+        { concurrency: 2 },
+      );
+      assert.notEqual(replacement.threadId, a.threadId);
+      assert.equal(again.threadId, replacement.threadId);
+      assert.equal(replacement.name, "Custom");
+      yield* service.consult(home, task).pipe(Effect.flip);
+      assert.isEmpty((yield* threads.getThreadProjection(replacement.threadId)).runs);
+      assert.isEmpty((yield* service.activity({ threadId: replacement.threadId })).items);
+      assert.lengthOf((yield* service.activity({ threadId: a.threadId })).items, 2);
+      yield* service.consult(home, { ...task, clientRequestId: "after-replacement" });
+      assert.lengthOf((yield* threads.getThreadProjection(replacement.threadId)).runs, 1);
+      assert.isEmpty((yield* threads.getThreadProjection(ordinary.threadId)).runs);
+    }).pipe(Effect.provide(layer));
   },
 );

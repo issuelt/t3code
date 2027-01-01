@@ -1,3 +1,5 @@
+import createFailover from "./ForkMigrations/017_HomeFailover.ts";
+import trackDispatch from "./ForkMigrations/019_HomeDispatch.ts";
 import createActivity from "./ForkMigrations/006_HomeActivity.ts";
 import addAwaited from "./ForkMigrations/012_CoordinationAwaited.ts";
 import createRequests from "./ForkMigrations/003_CoordinationRequests.ts";
@@ -54,6 +56,14 @@ const expectUpstreamHistoryAndTaskGraphs = Effect.gen(function* () {
       "HomeRefusedWaits",
       "HomeResultReservations",
       "CoordinationAwaited",
+      "Captains",
+      "HomeAppearance",
+      "CaptainProjects",
+      "CaptainRouting",
+      "HomeFailover",
+      "ImportedCaptainReceipts",
+      "HomeDispatch",
+      "RetiredCaptainPairs",
     ],
   );
   const tables = yield* sql`SELECT name FROM sqlite_master WHERE name = 'task_graphs'`;
@@ -63,6 +73,26 @@ const expectUpstreamHistoryAndTaskGraphs = Effect.gen(function* () {
 const memory = NodeSqliteClient.layer({ filename: ":memory:" });
 
 describe("fork migrations", () => {
+  it.effect("keeps an older witness reservation and its key fenced across upgrades", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* createFailover;
+      yield* sql`INSERT INTO home_failover(singleton,config,state,pending,pending_key)
+        VALUES(1,'{}','standby','operation','launch')`;
+      yield* sql`INSERT INTO home_failover_receipts VALUES('home:original','launch')`;
+      yield* trackDispatch;
+      yield* trackDispatch;
+      assert.deepStrictEqual(
+        yield* sql`SELECT pending,pending_key,preparing,dispatching FROM home_failover`,
+        [{ pending: "operation", pending_key: "launch", preparing: null, dispatching: null }],
+      );
+      assert.deepStrictEqual(
+        yield* sql`SELECT request_key,local_attempts FROM home_failover_receipts`,
+        [{ request_key: "launch", local_attempts: 0 }],
+      );
+    }).pipe(Effect.provide(memory)),
+  );
+
   it.effect("upgrades a fresh fork install's shifted history", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

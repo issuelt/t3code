@@ -26,6 +26,7 @@ import {
 import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import { foldSearchText } from "@t3tools/shared/path";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -62,6 +63,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as CaptainRouting from "./CaptainRouting.ts";
 import * as HomeWorkspace from "./HomeWorkspace.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -130,6 +132,14 @@ type Handlers = {
 };
 
 const make = Effect.gen(function* () {
+  const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+  const captainIds =
+    sql === undefined
+      ? Effect.succeed(new Set<ThreadId>())
+      : sql<{ thread_id: ThreadId }>`SELECT thread_id FROM captains WHERE active=1`.pipe(
+          Effect.map((rows) => new Set(rows.map((row) => row.thread_id))),
+          Effect.mapError(orchestrationError),
+        );
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
@@ -328,13 +338,15 @@ const make = Effect.gen(function* () {
       const { threadGroupsEnabled } = yield* settings.getSettings.pipe(
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
       );
-      const rows = page.map((shell) =>
-        listItemFromShell(shell, {
+      const captains = yield* captainIds;
+      const rows = page.map((shell) => ({
+        ...(captains.has(shell.id) ? { captain: true as const } : {}),
+        ...listItemFromShell(shell, {
           link: formatThreadLink({ environmentId, threadId: shell.id }),
           nowMs,
           threadGroups: threadGroupsEnabled,
         }),
-      );
+      }));
       const total = matched.length;
       const envelope = {
         projectId: projectId ?? null,
@@ -499,6 +511,11 @@ const make = Effect.gen(function* () {
 
     "threads.send": Effect.fn("FleetService.threads.send")(function* (input, actor) {
       const shell = yield* loadShell(input.threadId);
+      if ((yield* captainIds).has(input.threadId))
+        return yield* failure(
+          "invalid_request",
+          "Use t3_captain for private coordination with a captain.",
+        );
       if (input.replyToMessageId !== undefined) {
         const result = yield* threads
           .deliverCoordinationResult(
@@ -741,6 +758,7 @@ const make = Effect.gen(function* () {
           isQuestion ? "A question needs answers." : "An approval needs a decision.",
         );
       }
+      yield* CaptainRouting.dispatchStarted;
       return yield* dispatch({
         type: "runtime-request.respond",
         commandId: yield* commandId(actor, "respond"),

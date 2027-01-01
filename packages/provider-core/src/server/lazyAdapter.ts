@@ -218,6 +218,18 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
       );
 
     return {
+      generateCaptainReply: (input) =>
+        Effect.flatMap(
+          resolve("generateCaptainReply"),
+          (service) =>
+            service.generateCaptainReply?.(input) ??
+            Effect.fail(
+              new TextGenerationError({
+                operation: "generateCaptainReply",
+                detail: "This provider cannot answer private consultations.",
+              }),
+            ),
+        ),
       generateTranscriptionPostProcessing: (input) =>
         Effect.flatMap(resolve("generateTranscriptionPostProcessing"), (service) =>
           service.generateTranscriptionPostProcessing(input),

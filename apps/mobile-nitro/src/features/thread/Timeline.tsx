@@ -63,7 +63,8 @@ import type { ReviewCommentContextRecord } from "@t3tools/contracts/composerCont
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
-import { isAgentDeliveredMessage } from "@t3tools/contracts/home";
+import { HomeReceipts } from "../home/CaptainControls.tsx";
+import { isAgentDeliveredMessage, isHomeThreadId } from "@t3tools/contracts/home";
 import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
 import {
   assistantCitationLabel,
@@ -1267,6 +1268,9 @@ const UserMessage = memo(function UserMessage(props: {
           </Text>
           {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
         </View>
+        {isHomeThreadId(threadRef.threadId) ? (
+          <HomeReceipts home={threadRef} message={message} />
+        ) : null}
       </View>
     </View>
   );

@@ -2,7 +2,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { WorkspaceEnvironment, WorkspaceState } from "../../state/workspaceModel";
-import { deriveHomeEmptyState } from "./home-empty-state";
+import { deriveHomeEmptyState, homeListState } from "./home-empty-state";
 
 function connectingEnvironment(
   connectionState: "connecting" | "reconnecting",
@@ -71,4 +71,12 @@ describe("home empty state", () => {
     const { title, loading, showsAddEnvironment } = deriveHomeEmptyState(state, projectCount);
     expect({ title, loading, showsAddEnvironment }).toEqual(expected);
   });
+});
+
+it("keeps the list header mounted for a lone Home shortcut, including on Android", () => {
+  const empty = { hasThreads: false, hasShortcut: false, rowCount: 0, android: true };
+  expect(homeListState(empty)).toBe("empty");
+  expect(homeListState({ ...empty, hasShortcut: true })).toBe("list");
+  expect(homeListState({ ...empty, android: false, hasShortcut: true })).toBe("list");
+  expect(homeListState({ ...empty, hasThreads: true })).toBe("no-results");
 });

@@ -14,7 +14,15 @@ import ForkMigration0007 from "./ForkMigrations/007_HomeDelivery.ts";
 import ForkMigration0009 from "./ForkMigrations/009_HomeRemoteAncestry.ts";
 import ForkMigration0010 from "./ForkMigrations/010_HomeRefusedWaits.ts";
 import ForkMigration0011 from "./ForkMigrations/011_HomeResultReservations.ts";
+import ForkMigration0013 from "./ForkMigrations/013_Captains.ts";
 import ForkMigration0012 from "./ForkMigrations/012_CoordinationAwaited.ts";
+import ForkMigration0014 from "./ForkMigrations/014_HomeAppearance.ts";
+import ForkMigration0015 from "./ForkMigrations/015_CaptainProjects.ts";
+import ForkMigration0016 from "./ForkMigrations/016_CaptainRouting.ts";
+import ForkMigration0017 from "./ForkMigrations/017_HomeFailover.ts";
+import ForkMigration0018 from "./ForkMigrations/018_ImportedCaptainReceipts.ts";
+import ForkMigration0019 from "./ForkMigrations/019_HomeDispatch.ts";
+import ForkMigration0020 from "./ForkMigrations/020_RetiredCaptainPairs.ts";
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import AutoSettleDisabledAt from "./Migrations/054_ProjectionThreadsAutoSettleDisabledAt.ts";
 
@@ -36,6 +44,14 @@ const forkMigrationEntries = [
   [10, "HomeRefusedWaits", ForkMigration0010],
   [11, "HomeResultReservations", ForkMigration0011],
   [12, "CoordinationAwaited", ForkMigration0012],
+  [13, "Captains", ForkMigration0013],
+  [14, "HomeAppearance", ForkMigration0014],
+  [15, "CaptainProjects", ForkMigration0015],
+  [16, "CaptainRouting", ForkMigration0016],
+  [17, "HomeFailover", ForkMigration0017],
+  [18, "ImportedCaptainReceipts", ForkMigration0018],
+  [19, "HomeDispatch", ForkMigration0019],
+  [20, "RetiredCaptainPairs", ForkMigration0020],
 ] as const;
 
 const FORK_MIGRATIONS_TABLE = "fork_sql_migrations";

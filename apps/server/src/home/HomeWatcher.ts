@@ -308,7 +308,8 @@ const make = Effect.gen(function* () {
     for (const key of listedRequests.keys()) {
       if (key.startsWith(prefix) && !used.has(key)) listedRequests.delete(key);
     }
-    return { views: listViews(items, requests), complete: cursor === null };
+    const captains = new Set(items.filter((item) => item.captain).map((item) => item.threadId));
+    return { views: listViews(items, requests), complete: cursor === null, captains };
   });
 
   const lookThere = Effect.fn("HomeWatcher.lookThere")(function* (current: Watching) {
@@ -343,7 +344,11 @@ const make = Effect.gen(function* () {
         Effect.option,
       );
       if (Option.isSome(looked))
-        events.push(...diff(link.environmentId, link.label, looked.value, current));
+        events.push(
+          ...diff(link.environmentId, link.label, looked.value, current).map((event) =>
+            looked.value.captains.has(event.threadId) ? { ...event, captain: true } : event,
+          ),
+        );
     }
     return events;
   });

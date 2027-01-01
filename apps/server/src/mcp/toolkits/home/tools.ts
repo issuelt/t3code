@@ -1,4 +1,6 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CaptainConsultInput, CaptainConsultResult } from "@t3tools/contracts/home";
+import * as CaptainService from "../../../home/CaptainService.ts";
 import { HomeWatch } from "@t3tools/contracts/homeSettings";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
@@ -22,10 +24,26 @@ const shared = {
   ],
 };
 
+const CaptainTool = Tool.make("t3_captain", {
+  ...shared,
+  dependencies: [...shared.dependencies, CaptainService.CaptainService],
+  description:
+    "Home: {} lists captains. For visible work send task, stable clientRequestId, role technical or coordinator (needs projectId), optional environmentId. Private advice only: message and clientRequestId with role or threadId. Captains ask Home with message and clientRequestId (linked: add homeEnvironmentId and homeThreadId). Never forward private chat to public threads.",
+  parameters: CaptainConsultInput,
+  success: CaptainConsultResult,
+});
+
+const AnswerTool = Tool.make("t3_captain_answer", {
+  ...shared,
+  dependencies: [...shared.dependencies, CaptainService.CaptainService],
+  description: "Linked captain consultation for the current Home.",
+  parameters: CaptainService.LinkedConsultation,
+  success: CaptainService.PrivateAnswer,
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 const EnvironmentListTool = Tool.make("t3_environment_list", {
   ...shared,
-  description:
-    "List accessible environments (normally just yours). Only Home sees linked ones and needs full access to act as Home there.",
+  description: "List this server. Only Home sees linked servers and needs full access there.",
   success: Schema.Struct({
     currentEnvironmentId: EnvironmentId,
     environments: Schema.Array(
@@ -44,7 +62,7 @@ const EnvironmentListTool = Tool.make("t3_environment_list", {
 const ThreadWatchTool = Tool.make("t3_thread_watch", {
   ...shared,
   description:
-    "Home only. watch/unwatch by threadId and optional environmentId. watch_all/unwatch_all covers all environments. Only explicit watches report success. Launched threads and watch_all report failures, questions, approvals. Watches end on settle or archive. Returns current watches.",
+    "Home only. Watch by threadId and optional environmentId. *_all spans hosts. Launch and watch_all report failures, questions and approvals. Only watch adds success. Settle or archive ends watches. Returns watches.",
   parameters: Schema.Struct({
     action: Schema.Literals(["watch", "unwatch", "watch_all", "unwatch_all"]),
     environmentId: Schema.optional(EnvironmentId),
@@ -55,4 +73,9 @@ const ThreadWatchTool = Tool.make("t3_thread_watch", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const HomeToolkit = Toolkit.make(EnvironmentListTool, ThreadWatchTool);
+export const HomeToolkit = Toolkit.make(
+  EnvironmentListTool,
+  ThreadWatchTool,
+  CaptainTool,
+  AnswerTool,
+);

@@ -416,6 +416,19 @@ function runAgent(): void {
         const sessionId = String(params.sessionId);
         const session = sessions.get(sessionId);
         if (session === undefined) throw new Error(`Unknown session ${sessionId}`);
+        if (
+          Array.isArray(params.prompt) &&
+          params.prompt[0]?.text?.startsWith("[T3 private consultation]")
+        ) {
+          sendUpdate(sessionId, {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: JSON.stringify({ kind: "private", text: "Private replay reply." }),
+            },
+          });
+          return { stopReason: "end_turn" };
+        }
         const turns = loadTurns(session.model);
         const turn = turns[session.promptCount % Math.max(turns.length, 1)];
         session.promptCount += 1;

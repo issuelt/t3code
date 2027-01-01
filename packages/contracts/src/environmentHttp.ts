@@ -102,6 +102,7 @@ import {
   EnvironmentSpeechTranscriptionResult,
 } from "./speech.ts";
 import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
+import { HomeExchange, HomeExchangeResult } from "./homeFailover.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
   OrchestrationV2ShellHttpSnapshot,
@@ -1181,6 +1182,16 @@ class EnvironmentConnectHttpApi extends HttpApiGroup.make("connect")
  * only a peer link's own session, so no agent's tool list ever carries it.
  */
 class EnvironmentPeerLinkHttpApi extends HttpApiGroup.make("peerLink").add(
+  HttpApiEndpoint.post("homeExchange", "/api/peer-link/home", {
+    headers: OptionalBearerHeaders,
+    payload: HomeExchange,
+    success: HomeExchangeResult,
+    error: [
+      EnvironmentHttpUnauthorizedError,
+      EnvironmentHttpForbiddenError,
+      EnvironmentHttpInternalServerError,
+    ],
+  }),
   HttpApiEndpoint.post("clientPairing", "/api/peer-link/client-pairing", {
     headers: OptionalBearerHeaders,
     payload: PeerLinkClientPairingRequest,

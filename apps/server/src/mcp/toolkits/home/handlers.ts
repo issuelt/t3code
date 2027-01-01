@@ -3,6 +3,9 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as CaptainRouting from "../../../home/CaptainRouting.ts";
+import * as CaptainService from "../../../home/CaptainService.ts";
+import { isHomeThreadId } from "@t3tools/contracts/home";
 import * as HomeService from "../../../home/HomeService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
@@ -11,7 +14,70 @@ import { callerIsHome, readHomeChangeCaller } from "../../homeRouting.ts";
 import { readCaller, unavailable } from "../../threadAccess.ts";
 import { HomeToolkit } from "./tools.ts";
 
+const denied = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message: "Only a current Home or captain can consult privately.",
+});
+const consultationFailure = (error: { readonly message: string }) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
+
 export const layer = McpToolAccess.toLayer(HomeToolkit, {
+  t3_captain: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const { scope } = yield* readHomeChangeCaller();
+        const actor = scope.thread
+          ? { environmentId: scope.environmentId, threadId: scope.thread.threadId }
+          : scope.client?.senderThread;
+        if (
+          !actor ||
+          ((!scope.thread || isHomeThreadId(actor.threadId)) && !(yield* callerIsHome()))
+        )
+          return yield* denied;
+        if (
+          input.homeEnvironmentId &&
+          input.homeEnvironmentId !== scope.environmentId &&
+          scope.linkedEnvironments === false
+        )
+          return yield* denied;
+        const service = yield* CaptainService.CaptainService;
+        const consult = service.consult(actor, input);
+        if (!scope.client?.linked || (!input.task && !input.message))
+          return yield* consult.pipe(Effect.mapError(consultationFailure));
+        const attempt = { started: false };
+        return yield* consult.pipe(
+          Effect.provideService(CaptainRouting.attempt, attempt),
+          Effect.mapError((error) =>
+            attempt.started
+              ? consultationFailure(error)
+              : new OrchestratorMcpFailure({
+                  code: "captain_not_dispatched",
+                  message: error.message,
+                }),
+          ),
+        );
+      }),
+    { linkedCallers: "allowed" },
+  ),
+  t3_captain_answer: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const { scope } = yield* readHomeChangeCaller();
+        const actor = scope.client?.senderThread;
+        if (
+          !scope.client?.linked ||
+          scope.client.access !== "full-access" ||
+          !actor ||
+          actor.environmentId === scope.environmentId ||
+          isHomeThreadId(actor.threadId)
+        )
+          return yield* denied;
+        return yield* (yield* CaptainService.CaptainService)
+          .answer(actor, input)
+          .pipe(Effect.mapError(consultationFailure));
+      }),
+    { linkedCallers: "allowed" },
+  ),
   t3_environment_list: McpToolAccess.reads(() =>
     Effect.gen(function* () {
       const { scope } = yield* readCaller();

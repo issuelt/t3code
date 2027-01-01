@@ -27,6 +27,71 @@ project here and every linked environment. User guide: [Home](../user/home.md).
 - Home thread ids start with `home:` so any client can label Home's messages
   without knowing which environment sent them.
 
+## Optional failover between two servers
+
+A standalone Home needs only its local database and settings. The optional
+[failover service](../../apps/server/src/home/HomeFailover.ts) uses the backup
+as the sole witness. Two computers suffice for takeover in one direction.
+The primary must reach the backup to dispatch. If the backup goes down,
+dispatch pauses even if the primary is healthy.
+
+The primary offers a specific Home over a full-access peer link. The backup
+must have Home off. Its operator accepts the offer for that thread and
+authenticated peer session and chooses a local model. The primary then
+confirms the pairing before sending a checkpoint. Worker preferences never
+authorize a backup. Each server needs its own provider access and worker links.
+Remote workers must be enabled on both hosts. A replaced link needs a new grant.
+
+The worker identifies the sender by server as well as thread. After promotion,
+the same request could start a second job. Standalone Home records stable
+request IDs locally before dispatch. Retries on that server can still return
+the original result. Each new backup receives those IDs and earlier reservations
+with the first checkpoint. If the backup cannot store them, pairing stops.
+Servers cannot recover IDs that older versions never recorded.
+
+The [witness](../../apps/server/src/home/HomeWitness.ts) reserves each command
+before dispatch. The primary records its intent before it asks for a reservation.
+It marks the command as potentially issued before calling the destination.
+If the first reply goes missing, the primary can cancel only its own unissued
+reservation. A new checkpoint prevents a delayed request from reserving it
+again. When the primary has recorded an outcome, it can resend the confirmation
+without repeating the command. A definite refusal before a captain task or
+private message leaves the request ID available. Uncertain delivery keeps it
+reserved.
+
+If Home pauses with no confirmed outcome, reconnect the original servers with
+their current databases and the same peer link. Keep both online so the primary
+can reconcile its record with the witness. Do not replace the link, roll back
+a database or clear a reservation. On the destination server, open the worker
+thread and check the run history and pending approvals. A missing result does
+not prove the command failed. Do not resend the job or repeat the decision,
+even with a new ID. Other threads and existing worker jobs remain available.
+If neither server can prove the outcome or rule out dispatch, Home stays
+paused. There is no forced takeover.
+
+After contact stops between commands, the backup records the change of owner
+before importing the last confirmed checkpoint. The import keeps the Home
+thread ID and conversation text. The next turn uses the backup's provider.
+Attachments, workspace files, native approvals, provider sessions and
+credentials stay on their original machines. Treat the conversation and
+Activity as private because they can contain sensitive text. Changes since
+the last checkpoint can be lost. A checkpoint must fit the server's API
+request size limit. An oversized checkpoint pauses replication and dispatch.
+Jobs stay on their workers. Home follows
+existing requests and watches without launching the jobs again. Private
+captain history still belongs to its original environment and thread pair.
+
+A reconnect before takeover lets the primary publish its latest checkpoint.
+After takeover the original server retires its Home when it reconnects.
+Continue on the backup. There is no automatic return to the original server.
+Before planned maintenance, disarm on the primary while both servers can
+communicate. A backup still waiting for its first checkpoint can cancel
+locally. The backup remembers the pending pairing before it acknowledges
+setup. A cancellation then rejects delayed checkpoints even after a restart.
+Disarm before archiving or deleting a paired Home. A pending confirmation
+still needs the original conversation. After takeover, the promoted backup
+can continue as standalone Home.
+
 ## Sessions roll instead of compacting
 
 Home is one thread that lives for weeks, so routine idle and pre-send compaction skip it in favor

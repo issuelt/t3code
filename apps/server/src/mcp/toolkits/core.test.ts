@@ -1409,6 +1409,7 @@ it.effect("only the caller that prepared a pending upload can discard it", () =>
 });
 
 it.effect("replays an attachment send after the client loses the reply", () => {
+  const home = ThreadId.make("home:attachment-sender");
   const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
@@ -1498,6 +1499,19 @@ it.effect("replays an attachment send after the client loses the reply", () => {
     const after = yield* threads.getThreadRecords(threadId, ["messages"]);
     expect(after.messages.filter((message) => message.createdBy === "agent")).toHaveLength(5);
 
+    const sendAsHome = (session: string) =>
+      send(
+        { ...fresh, clientRequestId: input.clientRequestId },
+        {
+          ...scope,
+          requestNamespace: session,
+          thread: { ...scope.thread!, threadId: home, providerSessionId: session },
+        },
+      );
+    const first = yield* sendAsHome("first");
+    expect(first.isError).toBe(false);
+    expect((yield* sendAsHome("replacement")).structuredContent).toEqual(first.structuredContent);
+
     // A send dispatch rejected replays that rejection on a retry with the same key.
     const quote = `[Assistant quote](${formatAssistantCitationHref({
       version: 1,
@@ -1535,7 +1549,10 @@ it.effect("replays an attachment send after the client loses the reply", () => {
         Layer.provide(AssetSigner.layer),
         Layer.provideMerge(
           layerCoreSupport({
-            seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: null })],
+            seedThreads: [
+              McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: null }),
+              McpToolAccessTestkit.liveThreadShell(home),
+            ],
             adapterRegistry: ProviderAdapterRegistry.layerSingle(
               McpToolkitSupport.makeScriptedProviderAdapter({
                 instanceId: ProviderInstanceId.make("codex"),
