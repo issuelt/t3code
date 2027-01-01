@@ -20,7 +20,13 @@ export function PhoneHomeSettings({
   copy,
   environmentsAtom,
   isReadyAtom,
-}: CaptainUI & HomeConnections) {
+  saved = null,
+  saveHost,
+}: CaptainUI &
+  HomeConnections & {
+    saved?: EnvironmentId | null;
+    saveHost?: (id: EnvironmentId | null) => void;
+  }) {
   const registry = useContext(RegistryContext);
   const choice = useMemo(
     () =>
@@ -30,18 +36,35 @@ export function PhoneHomeSettings({
         rosterHostAtom,
         captains.list.permissionAtom,
         captains.enableHome.permissionAtom,
+        saved,
       ),
-    [captains, environmentsAtom, isReadyAtom],
+    [captains, environmentsAtom, isReadyAtom, saved],
   );
-  const current = useAtomValue(choice);
+  const selection = useAtomValue(choice);
+  const current = selection?.current;
   const [confirm, setConfirm] = useState<ScopedThreadRef | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  if (!current) return null;
+  const alternatives = selection?.alternatives.map(({ id, label, connected }) => (
+    <Row
+      key={id}
+      title={"Home · " + label}
+      selected={id === selection.host}
+      detail={connected ? "" : copy.unavailable}
+      disabled={busy}
+      onPress={() => {
+        if (!registry.get(choice)?.alternatives.some((h) => h.id === id)) return;
+        setConfirm(null);
+        registry.set(rosterHostAtom, id);
+        saveHost?.(id);
+      }}
+    />
+  ));
+  if (!current) return <>{alternatives}</>;
   const { id: environmentId, model, threadId, label } = current;
   const confirmed = confirm?.environmentId === environmentId && confirm.threadId === threadId;
   async function change() {
-    if (busy || registry.get(choice) !== current) return;
+    if (busy || registry.get(choice)?.current !== current) return;
     if (threadId && !confirmed) {
       setConfirm({ environmentId, threadId });
       return;
@@ -70,9 +93,11 @@ export function PhoneHomeSettings({
     }
     setError("");
     registry.set(rosterHostAtom, threadId ? null : environmentId);
+    saveHost?.(threadId ? null : environmentId);
   }
   return (
     <>
+      {alternatives}
       <Row
         title={threadId ? (confirmed ? copy.confirmDisable : copy.disableHome) : copy.enableHome}
         detail={[label, model?.model].filter(Boolean).join("  ")}

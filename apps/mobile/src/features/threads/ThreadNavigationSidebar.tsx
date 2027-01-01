@@ -398,6 +398,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
     olderSettledFailed,
+    captainRows,
   } = useThreadList({
     threads: launchingThreads,
     pendingTasks,
@@ -884,8 +885,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
 
   const homeShortcuts = (
     <HomeShortcuts
+      rows={captainRows}
       visible={listActive && !searching}
-      selectedEnvironmentId={options.selectedEnvironmentId}
       selectedThreadKey={props.selectedThreadKey}
       onSelectThread={onSelectThread}
     />

@@ -1,3 +1,4 @@
+import { createCaptainRows, withoutCaptainRows } from "@t3tools/client-runtime/state/coordinators";
 import { isEditableFocused } from "../lib/editableFocus";
 import { isScopedSelectAllEvent } from "../lib/selectAll";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -1250,25 +1251,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
   const homeTarget = useHomeTarget();
   const { home } = homeTarget;
-  // A paired Home can be present on both hosts during a partition. Keep the
-  // legacy shortcut only for servers outside the captain host selector.
-  const formerHost = home ? homeTarget.successors.get(home.environmentId) : undefined;
-  const retiredCopy = (id: string, env: EnvironmentId) =>
-    env === formerHost && id === home?.threadId;
-  const otherHomes = homeThreadRefs.filter(
-    (ref) =>
-      !retiredCopy(ref.threadId, ref.environmentId) &&
-      !homeTarget.choices.some((choice) => choice.environmentId === ref.environmentId),
-  );
+  // A legacy server can own Home, but the sidebar never guesses a substitute.
+  const legacyHome = home
+    ? []
+    : homeThreadRefs.filter((ref) => ref.environmentId === homeTarget.host && !homeTarget.current);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
-  const listedThreads =
+  const [captainRows] = useState(createCaptainRows);
+  const mounted = useAtomValue(captainRows);
+  const listedThreads = withoutCaptainRows(
     promotingDraftThreadKeys.length === 0
       ? threads
       : threads.map((thread) =>
           promotingDraftThreadKeys.includes(threadShellKey(thread))
             ? asLaunchingThread(thread)
             : thread,
-        );
+        ),
+    mounted,
+    !showThreadList,
+  );
   const routeRowThreadKey =
     routeThreadRef === null
       ? null
@@ -3972,7 +3972,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         {showThreadList && (
-          <CaptainShelf target={homeTarget} active={routeThreadRef} onOpen={navigateToThread} />
+          <CaptainShelf
+            rows={captainRows}
+            target={homeTarget}
+            active={routeThreadRef}
+            onOpen={navigateToThread}
+          />
         )}
         <SidebarGroup className="flex-1" role="presentation">
           {showRecentSearches ? (
@@ -4242,10 +4247,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         scopedProjectGroups.length > 0);
                     const items: ReactNode[] = [
                       <SidebarDecisionsRow key="decisions" />,
-                      scopedProjectGroups.length === 0 && otherHomes.length > 0 ? (
+                      scopedProjectGroups.length === 0 && legacyHome.length > 0 ? (
                         <SidebarHomeRows
                           key="home-rows"
-                          threadRefs={otherHomes}
+                          threadRefs={legacyHome}
                           environmentLabelById={environmentLabelById}
                           activeThreadKey={routeThreadKey}
                           revealThreadKey={routeRowThreadKey}

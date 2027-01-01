@@ -1,4 +1,3 @@
-import { homeShortcutVisible } from "@t3tools/client-runtime/state/home-shortcuts";
 import { HomeShortcuts, homeShortcutsAtom } from "./HomeShortcuts";
 import {
   createListedThreadGroupsCache,
@@ -563,6 +562,7 @@ export function HomeScreen(props: HomeScreenProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
     olderSettledFailed,
+    captainRows,
   } = useThreadList({
     threads: props.threads,
     pendingTasks: props.pendingTasks,
@@ -654,9 +654,7 @@ export function HomeScreen(props: HomeScreenProps) {
         ? workspace.bottomClearance
         : Math.max(insets.bottom, 16, (fabTop ?? 0) + 12),
   );
-  const hasShortcut = useAtomValue(homeShortcutsAtom, (shortcuts) =>
-    shortcuts.some((shortcut) => homeShortcutVisible(shortcut, props.selectedEnvironmentId)),
-  );
+  const hasShortcut = useAtomValue(homeShortcutsAtom, (shortcuts) => shortcuts.length > 0);
   const listState = homeListState({
     hasThreads: hasAnyThreads,
     hasShortcut,
@@ -1042,7 +1040,7 @@ export function HomeScreen(props: HomeScreenProps) {
     <>
       {topSpacer}
       <HomeShortcuts
-        selectedEnvironmentId={props.selectedEnvironmentId}
+        rows={captainRows}
         selectedThreadKey={selectedThreadKey}
         onSelectThread={onSelectThread}
       />

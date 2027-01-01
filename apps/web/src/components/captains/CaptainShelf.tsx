@@ -1,8 +1,9 @@
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { useEffect, useState } from "react";
-import { useAtomValue } from "@effect/atom-react";
+import { createContext, useContext, useEffect, useState } from "react";
+import { useAtomValue, RegistryContext } from "@effect/atom-react";
+import { Link } from "@tanstack/react-router";
 import { ArrowUpRightIcon, EllipsisIcon, PencilIcon, PlusIcon } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
 import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -10,9 +11,11 @@ import { type Captain } from "@t3tools/contracts/home";
 import { type EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type ScopedThreadRef, type ScopedProjectRef } from "@t3tools/contracts/environment";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  captainRowStatus as statusFor,
+  captainNeedsAction,
+  mountCaptainRow,
+  type CaptainRows,
   coordinatorCommand,
   coordinatorProjects,
   partitionCaptains,
@@ -47,38 +50,33 @@ import { CaptainActivity } from "./CaptainActivity";
 
 type Navigation = { onOpen: (ref: ScopedThreadRef) => void; active: ScopedThreadRef | null };
 
-function statusFor(
-  thread: EnvironmentThreadShell | null,
-  fallback: Captain["status"],
-): Captain["status"] {
-  if (!thread || fallback === "attention") return fallback;
-  switch (resolveThreadListStatus(thread)) {
-    case "input":
-    case "approval":
-    case "failed":
-    case "limited":
-    case "request":
-    case "action":
-      return "attention";
-    case "working":
-    case "preparing":
-      return "working";
-    case "offline":
-    case "connecting":
-    case "reconnecting":
-      return "unavailable";
-    default:
-      return thread.runningSubagentCount ? "working" : fallback === "working" ? "idle" : fallback;
-  }
+const RowsContext = createContext<CaptainRows | null>(null);
+type RowStatus = ReturnType<typeof statusFor>;
+function portraitStatus(status: RowStatus): Captain["status"] {
+  return status === "idle" || status === "unavailable"
+    ? status
+    : captainNeedsAction(status)
+      ? "attention"
+      : "working";
 }
 
-function Status({ status }: { status: Captain["status"] }) {
+function useCaptainRow({ environmentId, threadId }: ScopedThreadRef, direct: boolean) {
+  const rows = useContext(RowsContext);
+  const registry = useContext(RegistryContext);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Only a mounted button that opens the chat can replace its ordinary list row.
+  useEffect(
+    () => (rows && direct ? mountCaptainRow(registry, rows, environmentId, threadId) : undefined),
+    [registry, rows, direct, environmentId, threadId],
+  );
+}
+
+function Status({ status }: { status: RowStatus }) {
   const gt = useGT();
   return (
     <span
       className={cn(
         "shrink-0 text-xs text-muted-foreground",
-        status === "attention" && "text-warning",
+        captainNeedsAction(status) && "text-warning",
         status === "working" && "text-info",
       )}
     >
@@ -86,6 +84,11 @@ function Status({ status }: { status: Captain["status"] }) {
         {
           idle: gt`Idle`,
           working: gt`Working`,
+          waiting: gt`Waiting`,
+          approval: gt`Approval`,
+          input: gt({ context: "thread status: needs user input" })`Input`,
+          failed: gt`Failed`,
+          decision: gt`Decision`,
           attention: gt`Needs you`,
           unavailable: gt`Unavailable`,
         }[status]
@@ -111,7 +114,7 @@ function CrewRow({
       className="flex pointer-coarse:min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-start hover:bg-accent"
     >
       <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
-      <Status status={statusFor(thread, "idle")} />
+      <Status status={statusFor(thread)} />
       <ArrowUpRightIcon className="size-3.5 text-muted-foreground" />
     </button>
   );
@@ -172,17 +175,20 @@ function CaptainRow({
   captain,
   onSelect,
   isHome = false,
+  direct = false,
   compact = false,
   active = false,
 }: {
   captain: Captain;
   onSelect: () => void;
   isHome?: boolean;
+  direct?: boolean;
   compact?: boolean;
   active?: boolean;
 }) {
   const thread = useQuietThreadShell(scopeThreadRef(captain.environmentId, captain.threadId));
-  const status = statusFor(thread, captain.status);
+  const status = statusFor(thread, captain);
+  useCaptainRow(captain, direct && status !== "unavailable");
   return (
     <button
       type="button"
@@ -196,7 +202,7 @@ function CaptainRow({
       <CaptainPortrait
         {...captain}
         size={isHome ? 64 : compact ? 27 : 48}
-        status={status}
+        status={portraitStatus(status)}
         animate={!compact}
       />
       <span className="flex min-w-0 flex-1 flex-col items-start">
@@ -221,6 +227,7 @@ function Roster({
   groups,
   technical,
   hostLabel,
+  expanded = true,
   unavailable = false,
   modern,
   controls,
@@ -233,6 +240,7 @@ function Roster({
   groups: readonly CoordinatorProject[];
   technical?: boolean;
   hostLabel?: string;
+  expanded?: boolean;
   unavailable?: boolean;
   modern: boolean;
   controls?: React.ReactNode;
@@ -280,7 +288,8 @@ function Roster({
   const shell = useQuietThreadShell(
     profile ? scopeThreadRef(environmentId, profile.threadId) : null,
   );
-  const current = profile ? { ...profile, status: statusFor(shell, profile.status) } : undefined;
+  const currentStatus = statusFor(shell, profile);
+  const current = profile ? { ...profile, status: portraitStatus(currentStatus) } : undefined;
   const close = () => setView(null);
   const open = (ref: ScopedThreadRef) => {
     close();
@@ -308,23 +317,30 @@ function Roster({
   const role = technical ? "technical" : null;
   const builtin = role && captains.find((c) => c.role === role);
   const previousTechnical =
-    modern && home && hostLabel && !role && captains.find((c) => c.role === "technical");
+    home && hostLabel && !role && captains.find((c) => c.role === "technical");
   const { profiles, history } = partitionCaptains(captains, groups);
-  const activityProfiles = projectId
-    ? captains.filter((c) => c.role === "coordinator" && c.projectId === projectId)
-    : previousTechnical
-      ? [previousTechnical, ...history]
-      : history;
+  const activityProfiles = (
+    projectId
+      ? captains.filter((c) => c.role === "coordinator" && c.projectId === projectId)
+      : previousTechnical
+        ? [previousTechnical, ...history]
+        : history
+  ).filter(
+    (c) =>
+      expanded ||
+      c.privateDecision ||
+      (active?.environmentId === environmentId && active.threadId === c.threadId),
+  );
   const visible = profiles.filter(
     (c) =>
-      !modern ||
+      (!modern && (!home || c.role !== "technical")) ||
       (projectId
         ? c.projectId === projectId && c.role !== "technical" && !c.pinned
         : c.pinned && c.role !== "technical"),
   );
   const pending =
     !projectId && home && modern
-      ? profiles.filter((c) => c.privateAttention && !c.pinned && c.role !== "technical")
+      ? profiles.filter((c) => c.privateDecision && !c.pinned && c.role !== "technical")
       : [];
   const openRole = async () => {
     if (opening || !role) return;
@@ -345,13 +361,14 @@ function Roster({
   const renderCaptain = (c: Captain) => {
     const inspect = () => {
       setSelected(c.threadId);
-      setView(c.privateAttention ? "activity" : "crew");
+      setView(c.privateDecision ? "activity" : "crew");
       refresh();
     };
     return (
       <div className="flex items-center pe-1" key={c.threadId}>
         <CaptainRow
           captain={c}
+          direct={modern && c.status !== "unavailable"}
           compact={!!projectId}
           active={active?.environmentId === environmentId && active.threadId === c.threadId}
           onSelect={() =>
@@ -362,12 +379,12 @@ function Roster({
         />
         {modern && (
           <Button
-            size="icon"
+            size={c.privateDecision ? "xs" : "icon"}
             variant="ghost-muted"
             aria-label={gt`Details for ${{ name: c.name }}`}
             onClick={inspect}
           >
-            <EllipsisIcon />
+            {c.privateDecision ? <T>Activity</T> : <EllipsisIcon />}
           </Button>
         )}
       </div>
@@ -485,7 +502,7 @@ function Roster({
               ? [captain.name, hostLabel].filter(Boolean).join("  ")
               : hostLabel}
           </span>
-          {captain.status !== "idle" && <Status status={captain.status} />}
+          {captain.privateDecision && <Status status="decision" />}
         </button>
       ))}
       {pending.map((captain) => (
@@ -501,7 +518,7 @@ function Roster({
         >
           <CaptainPortrait {...captain} size={28} status="attention" />
           <span className="min-w-0 flex-1 truncate text-sm font-medium">{captain.name}</span>
-          <Status status="attention" />
+          <Status status="decision" />
           <ArrowUpRightIcon className="size-3.5 text-muted-foreground" />
         </button>
       ))}
@@ -554,7 +571,7 @@ function Roster({
                       <DialogTitle>
                         <span className="block truncate">{current.name}</span>
                       </DialogTitle>
-                      <Status status={current.status} />
+                      <Status status={currentStatus} />
                     </div>
                     {write && (
                       <Button
@@ -618,7 +635,12 @@ function Roster({
   );
 }
 
-export function CaptainShelf({ target, ...props }: Navigation & { target: HomeTarget }) {
+export function CaptainShelf({
+  target,
+  rows,
+  ...props
+}: Navigation & { target: HomeTarget; rows: CaptainRows }) {
+  const [expanded, setExpanded] = useState(false);
   const { home, host, technical, modern } = target;
   const supported = target.choices
     .filter((e) => e.environmentId === host || home !== null)
@@ -631,47 +653,104 @@ export function CaptainShelf({ target, ...props }: Navigation & { target: HomeTa
     home && target.routing?.coordinators
       ? coordinatorProjects(all, configs, target.routing, writable)
       : [];
+  if (!home && target.conflict)
+    return host ? null : (
+      <Link className="mx-3 p-2 text-sm" to="/settings/home">
+        <T>Home host</T>
+      </Link>
+    );
   if (!supported.length && !target.choices.length) return null;
+  const showProjects = !!home && (groups.length > 0 || supported.length > 1);
   return (
-    <div className="mb-1 max-h-[min(51dvh,24rem)] shrink-0 overflow-y-auto">
-      {!supported.some((e) => e.environmentId === host) && controls}
-      {supported.map((e) => (
-        <Roster
-          key={JSON.stringify([e.environmentId, home?.environmentId, home?.threadId])}
-          {...props}
-          home={home}
-          groups={groups}
-          environmentId={e.environmentId}
-          modern={modern && !!e.serverConfig?.environment.capabilities.captainProjects}
-          technical={modern && !!home && e.environmentId === technical}
-          hostLabel={e.label}
-          unavailable={modern && e.environmentId === host && technical === null}
-          controls={e.environmentId === host ? controls : null}
-        />
-      ))}
-      {home && target.routing?.coordinators && (
-        <ProjectCaptains
-          groups={groups}
-          key={scopedThreadKey(home)}
-          {...props}
-          target={target}
-          home={home}
-        />
-      )}
-    </div>
+    <RowsContext value={rows}>
+      <div className="mb-1 max-h-[min(51dvh,24rem)] shrink-0 overflow-y-auto">
+        {!supported.some((e) => e.environmentId === host) && controls}
+        {supported.map((e) => (
+          <Roster
+            key={JSON.stringify([e.environmentId, home?.environmentId, home?.threadId])}
+            {...props}
+            home={home}
+            expanded={expanded || !showProjects}
+            groups={groups}
+            environmentId={e.environmentId}
+            modern={modern && !!e.serverConfig?.environment.capabilities.captainProjects}
+            technical={modern && !!home && e.environmentId === technical}
+            hostLabel={e.label}
+            unavailable={modern && e.environmentId === host && technical === null}
+            controls={e.environmentId === host ? controls : null}
+          />
+        ))}
+        {showProjects && (
+          <Button
+            className="mx-2"
+            variant="ghost-muted"
+            size="sm-touch"
+            aria-expanded={expanded}
+            onClick={() => {
+              setExpanded(!expanded);
+              if (!expanded && target.routing) target.refresh();
+            }}
+          >
+            <T>Projects</T>
+          </Button>
+        )}
+        {home && target.routing?.coordinators && groups.length > 0 && (
+          <ProjectCaptains
+            expanded={expanded}
+            groups={groups}
+            key={scopedThreadKey(home)}
+            {...props}
+            target={target}
+            home={home}
+          />
+        )}
+      </div>
+    </RowsContext>
   );
 }
 
 const changeCoordinator = coordinatorCommand(configureCaptains, ensureCaptain);
 
+function CoordinatorRow({
+  threadRef,
+  onOpen,
+  active,
+  title,
+  label,
+  connected,
+}: Navigation & { threadRef: ScopedThreadRef; title: string; label: string; connected: boolean }) {
+  const thread = useQuietThreadShell(threadRef);
+  const readable = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationReadScope);
+  const status = connected && readable ? statusFor(thread) : "unavailable";
+  const direct = status !== "unavailable";
+  useCaptainRow(threadRef, direct);
+  return (
+    <Button
+      variant="ghost"
+      size="sm-touch"
+      disabled={!direct}
+      onClick={() => onOpen(threadRef)}
+      aria-current={
+        active && scopedThreadKey(active) === scopedThreadKey(threadRef) ? "page" : undefined
+      }
+    >
+      <span className="truncate">{title}</span>
+      <span className="truncate text-xs text-muted-foreground">{label}</span>
+      {status !== "idle" && <Status status={status} />}
+    </Button>
+  );
+}
+
 function ProjectCaptains({
   home,
+  expanded,
   target,
   groups,
   ...props
 }: Navigation & {
   home: ScopedThreadRef;
   target: HomeTarget;
+  expanded: boolean;
   groups: readonly CoordinatorProject[];
 }) {
   const gt = useGT();
@@ -680,10 +759,8 @@ function ProjectCaptains({
   const run = useAtomCommand(changeCoordinator, { reportFailure: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [expanded, setExpanded] = useState(false);
   const routing = target.routing;
   if (!routing) return null;
-  if (!groups.length) return null;
   const change = async (
     project: CoordinatorProject,
     host: ScopedProjectRef,
@@ -708,17 +785,6 @@ function ProjectCaptains({
     host.environmentId;
   return (
     <div className="mx-2">
-      <Button
-        variant="ghost-muted"
-        size="sm-touch"
-        aria-expanded={expanded}
-        onClick={() => {
-          setExpanded(!expanded);
-          if (!expanded) target.refresh();
-        }}
-      >
-        <T>Projects</T>
-      </Button>
       {error && (
         <p role="alert" className="text-xs text-destructive">
           {error}
@@ -746,15 +812,13 @@ function ProjectCaptains({
           const ref = scopeThreadRef(host.environmentId, route.threadId);
           return (
             <div key={project.key}>
-              <Button
-                variant="ghost"
-                size="sm-touch"
-                disabled={!connected}
-                onClick={() => props.onOpen(ref)}
-              >
-                <span className="truncate">{project.title}</span>
-                <span className="truncate text-xs text-muted-foreground">{label(host)}</span>
-              </Button>
+              <CoordinatorRow
+                {...props}
+                threadRef={ref}
+                title={project.title}
+                label={label(host)}
+                connected={!!connected}
+              />
               {expanded && (
                 <>
                   <Button

@@ -90,38 +90,46 @@ function selectedHome(selectedKey: string | null) {
 
 export function rosterEnvironment(
   shortcuts: readonly Shortcut[],
-  filter: EnvironmentId | null,
+  saved: EnvironmentId | null,
   selectedKey: string | null,
   retained: EnvironmentId | null = null,
 ) {
   const sole = shortcuts.length === 1 && shortcuts[0]?.soleHome !== false;
   const selected = selectedHome(selectedKey);
-  const chosen = (sole ? null : filter) ?? selected?.environmentId ?? retained;
+  const chosen = saved ?? selected?.environmentId ?? retained;
   const host = chosen && !shortcuts[0]?.disabledHomes?.includes(chosen) ? chosen : null;
   return shortcuts.find(
     ({ thread, connectionState, previousHost }) =>
       connectionState === "connected" &&
       ((host === null && sole) ||
         thread.environmentId === host ||
-        (host !== null && previousHost === host && (!selected || selected.threadId === thread.id))),
+        (host !== null &&
+          previousHost === host &&
+          (saved || !selected || selected.threadId === thread.id))),
   )?.thread.environmentId;
 }
 
 export function useRosterEnvironment(
   shortcuts: readonly Shortcut[],
-  filter: EnvironmentId | null,
+  saved: EnvironmentId | null,
   selectedKey: string | null,
   visible: boolean,
 ) {
   const registry = useContext(RegistryContext);
   const retained = useAtomValue(rosterHostAtom);
-  const expanded = rosterEnvironment(shortcuts, filter, selectedKey, retained);
-  const host = expanded ?? selectedHome(selectedKey)?.environmentId;
+  const expanded = rosterEnvironment(shortcuts, saved, selectedKey, retained);
+  const host = expanded ?? saved ?? selectedHome(selectedKey)?.environmentId ?? retained;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Phone navigation drops the selected row when Home is covered.
   useEffect(() => {
-    if (visible && host) registry.set(rosterHostAtom, host);
-  }, [registry, visible, host]);
-  return expanded;
+    if (visible && host && host !== retained) registry.set(rosterHostAtom, host);
+  }, [registry, visible, host, retained]);
+  // Cached offline Home stays readable, never substitute a peer.
+  return (
+    host ??
+    (shortcuts.length === 1 && shortcuts[0]?.soleHome
+      ? shortcuts[0].thread.environmentId
+      : undefined)
+  );
 }
 
 export function eligibleWorkers(
@@ -374,14 +382,21 @@ export function useCaptainRead<I, A, E>(
   command: AtomCommand<I, A, E>,
   target: I | null,
   revision: string | number = 0,
+  retainGeneration?: number,
 ) {
   const registry = useContext(RegistryContext);
   const [retry, setRetry] = useState(0);
-  const key = target === null ? null : JSON.stringify([target, revision, retry]);
+  const scope =
+    target === null || retainGeneration === undefined
+      ? null
+      : JSON.stringify([target, retainGeneration]);
+  const key = target === null ? null : JSON.stringify([target, revision, retry, retainGeneration]);
   const request = useEffectEvent(() => target);
-  const [answer, setAnswer] = useState<{ key: string; result: AtomCommandResult<A, E> } | null>(
-    null,
-  );
+  const [answer, setAnswer] = useState<{
+    key: string;
+    scope: string | null;
+    result: AtomCommandResult<A, E>;
+  } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Interrupt the guarded RPC on blur, disconnect, permission change or a different pair.
   useEffect(() => {
     const input = request();
@@ -391,11 +406,13 @@ export function useCaptainRead<I, A, E>(
       signal: controller.signal,
       reportFailure: false,
     }).then((result) => {
-      if (!controller.signal.aborted) setAnswer({ key, result });
+      if (!controller.signal.aborted) setAnswer({ key, scope, result });
     });
     return () => controller.abort();
-  }, [command, key, registry]);
-  const result = answer?.key === key ? answer.result : null;
+  }, [command, key, scope, registry]);
+  // Refreshes of the same authorized roster keep their rows. Never retain a
+  // private transcript, a different pair, or a previous connection generation.
+  const result = answer?.key === key || (scope && answer?.scope === scope) ? answer.result : null;
   return {
     data: result?._tag === "Success" ? result.value : null,
     failed: result?._tag === "Failure",

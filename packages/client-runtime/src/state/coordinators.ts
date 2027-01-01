@@ -14,7 +14,11 @@ import {
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { EnvironmentProject } from "./models.ts";
+import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { scopedThreadKey } from "../environment/scoped.ts";
+import { resolveThreadListRowStatus } from "./threadStatus.ts";
 import {
   coordinatorProjectKey,
   coordinatorRepositoryKey,
@@ -225,4 +229,85 @@ export function coordinatorCommand<E, F>(
       return { environmentId: host.environmentId, threadId: captain.threadId };
     }),
   };
+}
+
+// Each list owns its registrations. A hidden pane or another window cannot
+// suppress a conversation whose shortcut is absent from this list.
+export function createCaptainRows() {
+  return Atom.make<ReadonlyMap<string, number>>(new Map());
+}
+export type CaptainRows = ReturnType<typeof createCaptainRows>;
+
+export function mountCaptainRow(
+  registry: AtomRegistry.AtomRegistry,
+  rows: CaptainRows,
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+) {
+  const key = scopedThreadKey({ environmentId, threadId });
+  const adjust = (delta: number) =>
+    registry.update(rows, (current) => {
+      const next = new Map(current);
+      const count = (next.get(key) ?? 0) + delta;
+      if (count > 0) next.set(key, count);
+      else next.delete(key);
+      return next;
+    });
+  adjust(1);
+  return () => adjust(-1);
+}
+
+export function withoutCaptainRows<T extends Pick<EnvironmentThreadShell, "environmentId" | "id">>(
+  threads: readonly T[],
+  rows: ReadonlyMap<string, number>,
+  searching: boolean,
+) {
+  if (searching || !rows.size) return threads;
+  const listed = threads.filter(
+    (t) => !rows.has(scopedThreadKey({ environmentId: t.environmentId, threadId: t.id })),
+  );
+  return listed.length === threads.length ? threads : listed;
+}
+
+export function captainRowStatus(
+  thread: EnvironmentThreadShell | null,
+  captain?: Partial<Pick<Captain, "status" | "privateAttention" | "privateDecision">>,
+): Captain["status"] | "waiting" | "approval" | "input" | "failed" | "decision" {
+  if (captain?.status === "unavailable" || thread?.archivedAt) return "unavailable";
+  if (!thread) {
+    if (captain?.privateDecision) return "decision";
+    return captain?.privateAttention ? "idle" : (captain?.status ?? "idle");
+  }
+  // On .245 an internal blocker and a decision both set privateAttention.
+  // The live shell owns chat requests, only confirmed private decisions alert separately.
+  const status = resolveThreadListRowStatus(thread);
+  switch (status) {
+    case "approval":
+    case "input":
+    case "failed":
+      return status;
+    case "limited":
+    case "request":
+    case "action":
+      return "attention";
+    case "offline":
+    case "connecting":
+    case "reconnecting":
+      return "unavailable";
+  }
+  if (captain?.privateDecision) return "decision";
+  if (status === "waiting") return "waiting";
+  return status === "working" || status === "preparing" || thread.runningSubagentCount
+    ? "working"
+    : "idle";
+}
+
+export function captainNeedsAction(status: ReturnType<typeof captainRowStatus>) {
+  return (
+    status === "approval" ||
+    status === "input" ||
+    status === "attention" ||
+    status === "failed" ||
+    status === "decision"
+  );
 }

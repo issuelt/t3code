@@ -64,7 +64,14 @@ export function SettingsProjectGroupingRouteScreen() {
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
         <LanguageSettingsSection />
-        <PhoneHomeSettings {...ui} {...workspaceConnections} />
+        {preferencesReady && (
+          <PhoneHomeSettings
+            {...ui}
+            {...workspaceConnections}
+            saved={preferencesResult.value.homeHost ?? null}
+            saveHost={(homeHost) => void savePreferences({ homeHost })}
+          />
+        )}
         <SettingsSection title={gt`Project grouping`}>
           {GROUPING_OPTIONS.map((option, index) => (
             <SettingsChoiceRow

@@ -18,7 +18,9 @@ it("limits the roster to the selected connected Home or one default", () => {
   });
   const homes = [shortcut("offline", "disconnected"), shortcut("first"), shortcut("second")];
   expect(rosterEnvironment(homes, null, null)).toBeUndefined();
-  expect(rosterEnvironment([shortcut("first")], EnvironmentId.make("worker"), null)).toBe("first");
+  expect(
+    rosterEnvironment([shortcut("first")], EnvironmentId.make("worker"), null),
+  ).toBeUndefined();
   expect(
     rosterEnvironment([shortcut("first")], null, null, EnvironmentId.make("offline")),
   ).toBeUndefined();

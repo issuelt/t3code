@@ -80,7 +80,7 @@ function CaptainRow(props: CaptainRowProps) {
   const size = props.size ?? 28;
   const isAction =
     props.onPress && !props.portrait && props.expanded === undefined && !props.handoff;
-  const attention = props.danger && !props.disabled;
+  const attention = props.activityAttention && !props.disabled;
   const content = (
     <>
       {props.portrait ? (
@@ -214,6 +214,7 @@ export function useCaptainUI() {
     confirmDisable: m(msg("Confirm disable")),
     cancel: m(msg("Cancel")),
     technical: m(msg("Technical CoS")),
+    settings: m(msg("Settings")),
     machines: m(msg("Machines")),
     preferred: m(msg("Preferred")),
     enabled: m(msg("Enabled")),
@@ -247,6 +248,9 @@ export function useCaptainUI() {
     retry: m(msg("Try again")),
     failure: m(msg("Could not load Home.")),
     unavailable: m(msg("Unavailable")),
+    input: m(msg({ context: "thread status, waiting for user input" })`Input`),
+    failed: m(msg({ context: "thread status" })`Failed`),
+    approval: m(msg({ context: "thread status, waiting for approval" })`Approval`),
     attention: m(msg("Needs attention")),
     working: m(msg("Working")),
     activity: m(msg("Private activity")),

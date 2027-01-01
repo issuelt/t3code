@@ -51,6 +51,7 @@ describe("decodePreferences", () => {
   it("round-trips what it writes", () => {
     const preferences = {
       language: "de",
+      homeHost: EnvironmentId.make("personal-host"),
       theme: "light",
       lightThemeId: "grove",
       darkThemeId: "custom:mine",

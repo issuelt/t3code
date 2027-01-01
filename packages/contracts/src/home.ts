@@ -461,6 +461,8 @@ export const Captain = Schema.Struct({
   threadId: ThreadId,
   environmentId: EnvironmentId,
   privateAttention: Schema.optionalKey(Schema.Boolean),
+  // .245 privateAttention also covered internal consultation failures.
+  privateDecision: Schema.optionalKey(Schema.Boolean),
   status: Schema.Literals(["idle", "working", "attention", "unavailable"]),
 });
 export type Captain = typeof Captain.Type;

@@ -23,7 +23,7 @@ import {
   providerModelLabel,
 } from "../../providerInstances";
 import { useThreadShell } from "../../state/entities";
-import { useEnvironment } from "../../state/environments";
+import { useEnvironment, useEnvironments } from "../../state/environments";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { homeSelectionAtom, chooseHome } from "../../state/homeSelection";
 import { HomeControls, useHomeTarget } from "../captains/HomeControls";
@@ -54,13 +54,44 @@ function ResolveHome() {
 export function HomeSettings() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
-  const { host: environmentId, home, canSetup, conflict, ids } = useAtomValue(homeSelectionAtom);
+  const {
+    host: environmentId,
+    home,
+    canSetup,
+    conflict,
+    ids,
+    successors,
+  } = useAtomValue(homeSelectionAtom);
+  const { environments } = useEnvironments();
+  const retired = new Set(successors.values());
+  const alternatives = environments.filter(
+    (e) =>
+      ids.has(e.environmentId) &&
+      e.serverConfig?.settings.home.threadId &&
+      !retired.has(e.environmentId),
+  );
   const homeWorkspaceRoot = useEnvironment(environmentId)?.serverConfig?.homeWorkspaceRoot ?? null;
   const homeThreadId = home?.threadId ?? null;
   return (
     <SettingsPageContainer>
       <SettingsSection title={gt({ context: "Home settings section" })`Home`}>
-        {conflict && <SettingsRow title={gt`Home host`} control={<ResolveHome />} />}
+        {conflict && alternatives.some((e) => !e.serverConfig?.environment.capabilities.captainHome)
+          ? alternatives.map((e) => (
+              <SettingsRow
+                key={e.environmentId}
+                title={gt`Home host`}
+                control={
+                  <Button
+                    variant="ghost"
+                    disabled={environmentId === e.environmentId}
+                    onClick={() => chooseHome(e.environmentId)}
+                  >
+                    {e.label}
+                  </Button>
+                }
+              />
+            ))
+          : conflict && <SettingsRow title={gt`Home host`} control={<ResolveHome />} />}
         {environmentId === null ||
         !ids.has(environmentId) ||
         homeWorkspaceRoot === null ||

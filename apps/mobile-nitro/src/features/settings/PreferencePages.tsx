@@ -125,7 +125,12 @@ export function GeneralScreen() {
           onPress={() => navigation.navigate("Language")}
         />
       </GroupedSection>
-      <PhoneHomeSettings {...ui} {...workspaceConnections} />
+      <PhoneHomeSettings
+        {...ui}
+        {...workspaceConnections}
+        saved={preferences.homeHost}
+        saveHost={(homeHost) => void savePreferences({ homeHost })}
+      />
       <GroupedSection footer={m(msg("Used by Settings → Projects."))}>
         <ChoiceMenuRow
           label={m(msg("Project grouping"))}

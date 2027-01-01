@@ -65,7 +65,7 @@ const setup = (
   kinds: ReadonlyArray<"decision" | "private" | "result"> = [],
 ) => {
   const prompts: string[] = [];
-  const link = { connected: true, dropReply: false };
+  const link = { connected: true, dropReply: false, waiting: false };
   const instance = {
     enabled: true,
     textGeneration: {
@@ -102,7 +102,12 @@ const setup = (
           ThreadManagement.ThreadManagementService,
           Effect.map(ThreadManagement.ThreadManagementService, (threads) => ({
             ...threads,
-            getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+            getThreadShell: (id) =>
+              Effect.succeed(
+                link.waiting
+                  ? { ...liveThreadShell(id), status: "waiting" as const }
+                  : liveThreadShell(id),
+              ),
           })),
         ),
         Layer.succeed(PeerMcpClient.PeerMcpClient, {
@@ -377,7 +382,7 @@ it.layer(NodeServices.layer)("Private consultations", (it) => {
             expect(local.prompts).toHaveLength(1);
             expect(remote.prompts).toEqual([]);
             expect((yield* service.list()).captains[0]?.status).toBe("working");
-            expect((yield* service.list(linkedScope)).captains[0]?.status).toBe("attention");
+            expect((yield* service.list(linkedScope)).captains[0]?.status).toBe("working");
             local.link.connected = true;
             const reply = yield* service.consult({ environmentId, threadId }, toPeer);
             expect(reply).toMatchObject({
@@ -419,7 +424,7 @@ it.layer(NodeServices.layer)("Private consultations", (it) => {
             );
             expect(remote.prompts[2]).toContain("new request");
             expect(remote.prompts[2]).not.toContain("outbound");
-            expect((yield* service.list(linkedScope)).captains[0]?.status).toBe("attention");
+            expect((yield* service.list(linkedScope)).captains[0]?.status).toBe("working");
             expect(
               (yield* service.list({ ...linkedScope, homeThreadId: fresh })).captains[0]?.status,
             ).toBe("working");
@@ -446,6 +451,7 @@ it.layer(NodeServices.layer)("Private consultations", (it) => {
         expect((yield* service.list(localScope)).captains[0]).toMatchObject({
           status: "attention",
           privateAttention: true,
+          privateDecision: true,
         });
         for (const next of [ThreadId.make("home:new"), null]) {
           yield* settings.updateSettings({ home: { ...original, threadId: next } });
@@ -500,6 +506,33 @@ it.layer(NodeServices.layer)("Private consultations", (it) => {
       expect(yield* service.activity({ threadId })).toEqual({ items: [], next: null });
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect(
+    "keeps .245 private blockers inspectable without alerting a working or waiting Technical CoS",
+    () => {
+      const { layer, link } = setup(":memory:");
+      return Effect.gen(function* () {
+        const service = yield* Captains.CaptainService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* service.set({ threadId, captain });
+        yield* sql`UPDATE captains SET role='technical',pinned=1 WHERE thread_id=${threadId}`;
+        for (const part of ["failure", "reply"]) {
+          yield* sql`INSERT INTO captain_messages(home_environment_id,home_thread_id,environment_id,thread_id,sender,kind,text,request_id,part)
+          VALUES(${environmentId},${home.threadId},${environmentId},${threadId},'captain','blocker','private error',${"home:" + part},${part})`;
+        }
+        for (const waiting of [false, true, false]) {
+          link.waiting = waiting;
+          const row = (yield* service.list()).captains[0];
+          expect(row).toMatchObject({ role: "technical", status: "working" });
+          expect(row?.privateAttention).toBeUndefined();
+        }
+        expect((yield* service.activity({ threadId })).items.map((i) => i.kind)).toEqual([
+          "blocker",
+          "blocker",
+        ]);
+      }).pipe(Effect.provide(layer));
+    },
+  );
 
   it.effect("keeps decisions open until that Home and captain report a result", () => {
     const { layer } = setup(":memory:", undefined, environmentId, [
@@ -600,7 +633,7 @@ it.layer(NodeServices.layer)("Private consultations", (it) => {
           "blocker",
           "private",
         ]);
-        expect((yield* service.list()).captains[0]?.status).toBe("attention");
+        expect((yield* service.list()).captains[0]?.status).toBe("working");
       }).pipe(Effect.provide(layer));
     },
   );

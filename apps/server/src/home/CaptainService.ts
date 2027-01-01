@@ -124,9 +124,8 @@ const eligible = (shell: OrchestrationV2ThreadShell | null): shell is Orchestrat
 const statusOf = (shell: OrchestrationV2ThreadShell, attention = false): Captain["status"] => {
   if (
     attention ||
-    shell.pendingRuntimeRequest !== null ||
-    shell.status === "failed" ||
-    shell.status === "waiting"
+    (shell.pendingRuntimeRequest !== null && shell.pendingRuntimeRequest.kind !== "auth_refresh") ||
+    shell.status === "failed"
   )
     return "attention";
   return shell.activeRunId !== null || shell.status === "queued" || shell.runningSubagentCount
@@ -245,7 +244,7 @@ const make = Effect.gen(function* () {
       face,
       status,
       role,
-      ...(attention === 1 ? { privateAttention: true } : {}),
+      ...(attention === 1 ? { privateAttention: true, privateDecision: true } : {}),
       pinned: pinned === 1,
       ...(project ? { projectId: project } : {}),
     };
@@ -259,11 +258,11 @@ const make = Effect.gen(function* () {
       EXISTS (
         SELECT 1 FROM captain_messages m WHERE m.thread_id=c.thread_id AND m.environment_id=${environmentId}
           AND m.home_environment_id=${home.environmentId} AND m.home_thread_id=${home.threadId}
-          AND m.kind IN ('decision','blocker')
+          AND m.kind='decision'
           AND NOT EXISTS (
             SELECT 1 FROM captain_messages n WHERE n.thread_id=m.thread_id AND n.environment_id=m.environment_id
               AND n.home_thread_id=m.home_thread_id AND n.home_environment_id=m.home_environment_id
-              AND n.id>m.id AND (n.kind='result' OR (m.part='failure' AND n.request_id=m.request_id AND n.part='reply'))
+              AND n.id>m.id AND n.kind='result'
           )
       ) AS attention
       FROM captains c WHERE active=1 ORDER BY c.rowid`.pipe(Effect.mapError(storage));

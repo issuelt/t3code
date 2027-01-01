@@ -1,3 +1,4 @@
+import type { CaptainRows } from "@t3tools/client-runtime/state/coordinators";
 import { useAtomSet } from "@effect/atom-react";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -29,10 +30,13 @@ import {
 
 /** A machine's Home, first in the thread list, with a dot while its machine is not connected. */
 export function HomeShortcutRow(props: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly label: string;
-  readonly connectionState: EnvironmentConnectionPhase;
+  readonly rows: CaptainRows;
+  readonly current: null | {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly label: string;
+    readonly connectionState: EnvironmentConnectionPhase;
+  };
   readonly selected: boolean;
   readonly expanded: boolean;
   readonly selectedKey: string | null;
@@ -42,7 +46,7 @@ export function HomeShortcutRow(props: {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const splitRole = useSplitRole();
-  const connected = props.connectionState === "connected";
+
   const selectedInSidebar = props.sidebarPane && props.selected;
   const color = selectedInSidebar
     ? theme.threadSelectedForeground
@@ -53,7 +57,7 @@ export function HomeShortcutRow(props: {
   const active = useAppForeground();
   const ui = useCaptainUI();
   const selectHost = useAtomSet(rosterHostAtom);
-  const home = { environmentId: props.environmentId, threadId: props.threadId };
+
   const open = (ref: ScopedThreadRef, title: string) => {
     const release = warmThread(ref);
     selectSplitDetail<DetailRoutes, "Thread">(navigation, splitRole, "Thread", {
@@ -63,14 +67,25 @@ export function HomeShortcutRow(props: {
     });
     setTimeout(release, 1000);
   };
+  if (!props.current)
+    return (
+      <ui.Row
+        title="Home"
+        detail={props.expanded ? ui.copy.unavailable : ui.copy.settings}
+        disabled
+      />
+    );
+  const { label, environmentId, threadId, connectionState } = props.current;
+  const home = { environmentId, threadId };
+  const connected = connectionState === "connected";
   const fallback = (
     <View {...(props.sidebarPane ? { layout: SIDEBAR_ROW_LAYOUT } : {})}>
       <Pressable
         onPress={() => {
           selectHost(home.environmentId);
-          open(home, props.label);
+          open(home, label);
         }}
-        {...(connected ? {} : { accessibilityTitle: m(msg`${{ label: props.label }}, Offline`) })}
+        {...(connected ? {} : { accessibilityTitle: m(msg`${{ label }}, Offline`) })}
         layout={props.sidebarPane ? SIDEBAR_SLIM_CONTAINER_LAYOUT : SLIM_CONTAINER_LAYOUT}
         style={
           selectedInSidebar
@@ -93,21 +108,22 @@ export function HomeShortcutRow(props: {
           iosRenderer="label"
           layout={{ flex: 1 }}
         >
-          {props.label}
+          {label}
         </Text>
-        {connected ? null : <StatusDot phase={props.connectionState} size={6} />}
+        {connected ? null : <StatusDot phase={connectionState} size={6} />}
       </Pressable>
     </View>
   );
-  if (!focused || !active || !connected || !props.expanded) return fallback;
+  if (!focused || !active || !connected) return fallback;
   return (
     <CaptainShelf
-      key={props.environmentId + ":" + props.threadId}
+      rows={props.rows}
+      key={environmentId + ":" + threadId}
       {...ui}
       home={home}
       selectedKey={props.selectedKey}
       open={open}
-      label={props.label}
+      label={label}
       fallback={fallback}
     />
   );

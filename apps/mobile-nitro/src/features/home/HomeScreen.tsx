@@ -1,4 +1,5 @@
-import { homeShortcutVisible } from "@t3tools/client-runtime/state/home-shortcuts";
+import { createCaptainRows, withoutCaptainRows } from "@t3tools/client-runtime/state/coordinators";
+import { personalHome } from "@t3tools/client-runtime/state/home-shortcuts";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
@@ -414,8 +415,10 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
   home: (left, right) =>
     left.data.expanded === right.data.expanded &&
     left.data.selectedKey === right.data.selectedKey &&
-    left.data.label === right.data.label &&
-    left.data.connectionState === right.data.connectionState &&
+    left.data.current?.environmentId === right.data.current?.environmentId &&
+    left.data.current?.threadId === right.data.current?.threadId &&
+    left.data.current?.connectionState === right.data.current?.connectionState &&
+    left.data.rows === right.data.rows &&
     left.data.selected === right.data.selected &&
     left.data.sidebarPane === right.data.sidebarPane,
   group: (left, right) =>
@@ -688,7 +691,12 @@ function ChatsContent() {
   );
   const launching = useAtomValueWhileVisible(launchingChatsAtom, focused);
   const homeShortcuts = useAtomValueWhileVisible(homeShortcutsAtom, focused);
-  const threads = useMemo(() => withLaunchingThreads(shells, launching), [shells, launching]);
+  const [captainRows] = useState(createCaptainRows);
+  const mounted = useAtomValue(captainRows);
+  const threads = useMemo(
+    () => withoutCaptainRows(withLaunchingThreads(shells, launching), mounted, searching),
+    [shells, launching, mounted, searching],
+  );
   const activeDraftKey = useAtomValue(newChatDraftAtom, (draft) =>
     inSidebar && selectedSplitDetail?.name === "NewChat" && draft !== null
       ? `${draft.environmentId}:${draft.threadId}`
@@ -1505,10 +1513,11 @@ function ChatsContent() {
 
   const expandedHome = useRosterEnvironment(
     homeShortcuts,
-    environmentFilter === "all" ? null : environmentFilter,
+    preferences.homeHost,
     selectedThreadKey,
     focused && !searching,
   );
+  const currentHome = personalHome(homeShortcuts, expandedHome);
   const hasAnyThreads =
     homeShortcuts.length > 0 ||
     threads.some((thread) => thread.archivedAt === null) ||
@@ -1547,29 +1556,30 @@ function ChatsContent() {
           ]
         : [];
     // Search lists matches only; Home is a destination, not a match.
-    const homeRows: ListItem<Rows>[] = searching
-      ? []
-      : homeShortcuts
-          .filter((shortcut) =>
-            homeShortcutVisible(shortcut, environmentFilter === "all" ? null : environmentFilter),
-          )
-          .map(({ label, connectionState, thread }) => {
-            const key = `${thread.environmentId}:${thread.id}`;
-            return {
-              type: "home" as const,
-              key: `home:${key}`,
-              data: {
-                environmentId: thread.environmentId,
-                threadId: thread.id,
-                label,
-                connectionState,
-                expanded: thread.environmentId === expandedHome,
-                selectedKey: selectedThreadKey,
-                selected: selectedThreadKey === key,
-                sidebarPane: inSidebar,
-              },
-            };
-          });
+    const homeRows: ListItem<Rows>[] = [];
+    if (!searching && homeShortcuts.length) {
+      const current = currentHome;
+      const key = current ? current.thread.environmentId + ":" + current.thread.id : "choose";
+      homeRows.push({
+        type: "home",
+        key: "personal-home",
+        data: {
+          rows: captainRows,
+          current: current
+            ? {
+                environmentId: current.thread.environmentId,
+                threadId: current.thread.id,
+                label: "Home",
+                connectionState: current.connectionState,
+              }
+            : null,
+          expanded: !!expandedHome,
+          selectedKey: selectedThreadKey,
+          selected: selectedThreadKey === key,
+          sidebarPane: inSidebar,
+        },
+      });
+    }
     const listRows: ListItem<Rows>[] = [];
     let includesThread = false;
     for (const entry of items) {
@@ -1736,10 +1746,11 @@ function ChatsContent() {
     rowChips,
     gap,
     items,
-    homeShortcuts,
+    currentHome,
+    homeShortcuts.length,
+    captainRows,
     expandedHome,
     searching,
-    environmentFilter,
     selectedThreadKey,
     jumpHintByKey,
     contextFor,

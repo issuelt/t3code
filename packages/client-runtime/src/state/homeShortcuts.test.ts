@@ -7,7 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   createHomeShortcutsAtom,
   resolveHomeSelection,
-  homeShortcutVisible,
+  personalHome,
   createListThreadShellsAtom,
   type HomeShortcutEnvironment,
 } from "./homeShortcuts.ts";
@@ -116,7 +116,7 @@ describe("Home shortcuts", () => {
     expect(h.registry.get(h.shortcuts)[0]?.soleHome).toBe(false);
     h.registry.set(h.settings(remote), { home: { threadId: null, watches: [], watchAll: false } });
     expect(h.registry.get(h.shortcuts)[0]?.soleHome).toBe(true);
-    expect(homeShortcutVisible(h.registry.get(h.shortcuts)[0]!, remote)).toBe(true);
+
     h.registry.set(h.shells(remote + "/" + homeId), null);
     h.registry.set(h.settings(remote), {
       home: { threadId: homeId, watches: [], watchAll: false },
@@ -275,4 +275,21 @@ describe("Home shortcuts", () => {
     h.registry.set(h.environments, []);
     expect(h.registry.get(h.shortcuts)).toEqual([]);
   });
+});
+
+it("keeps exactly the chosen Home on the main list through mixed versions, late peers and reconnect", () => {
+  using h = harness();
+  const current = (host = remote) => personalHome(h.registry.get(h.shortcuts), host);
+  h.registry.set(h.environments, [environment(), environment(remote)]);
+  h.registry.set(h.settings(remote), null);
+  expect(current()).toBeUndefined();
+  h.registry.set(h.settings(remote), { home: { threadId: homeId, watches: [], watchAll: false } });
+  expect(personalHome(h.registry.get(h.shortcuts), undefined)).toBeUndefined();
+  for (const connectionState of ["connected", "offline", "reconnecting", "connected"] as const) {
+    h.registry.set(h.environments, [{ ...environment(remote), connectionState }, environment()]);
+    expect(current()?.thread.environmentId).toBe(remote);
+    expect(h.registry.get(h.shortcuts)).toHaveLength(2);
+  }
+  h.registry.set(h.shells(remote + "/" + homeId), null);
+  expect(current()).toBeUndefined();
 });

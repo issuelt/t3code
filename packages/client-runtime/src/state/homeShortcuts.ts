@@ -92,6 +92,7 @@ export function createHomeSetupAtom(
   preference: Atom.Atom<EnvironmentId | null>,
   canRead: (id: EnvironmentId) => Atom.Atom<boolean>,
   canOperate: (id: EnvironmentId) => Atom.Atom<boolean>,
+  saved: EnvironmentId | null = null,
 ) {
   return Atom.make((get) => {
     if (!get(connections.isReadyAtom)) return null;
@@ -109,14 +110,19 @@ export function createHomeSetupAtom(
         (connected && !config)
       )
         return null;
-      if (!config?.environment.capabilities.captainHome) continue;
+      if (
+        !config ||
+        (!config.environment.capabilities.captainHome && !config.settings.home.threadId)
+      )
+        continue;
       if (connected && !get(canRead(id))) {
         if (config.settings.home.threadId) return null;
         continue;
       }
       const home = config.settings.home;
       settings.set(id, home);
-      const writable = connected && get(canOperate(id));
+      const writable =
+        !!config.environment.capabilities.captainHome && connected && get(canOperate(id));
       const model =
         writable && !home.threadId && config.providers?.length
           ? scheduledTaskDefaultModel(config, null)
@@ -132,22 +138,28 @@ export function createHomeSetupAtom(
         threadId: home.threadId,
       });
     }
-    const { current, canSetup } = resolveHomeSelection(
-      get(preference),
+    const { current, canSetup, conflict, successors, host } = resolveHomeSelection(
+      saved ?? get(preference),
       null,
       hosts,
       settings,
       true,
     );
-    return current?.writable && (current.enabled || canSetup) ? current : null;
+    const retired = new Set(successors.values());
+    return {
+      current: current?.writable && (current.enabled || canSetup) ? current : null,
+      host,
+      alternatives: conflict ? hosts.filter((h) => h.enabled && !retired.has(h.id)) : [],
+    };
   });
 }
 
-export function homeShortcutVisible(
-  shortcut: { soleHome: boolean; thread: { environmentId: EnvironmentId } },
-  filter: EnvironmentId | null,
+/** A temporarily missing host does not transfer ownership to the first server to connect. */
+export function personalHome<T extends { thread: { environmentId: EnvironmentId } }>(
+  shortcuts: readonly T[],
+  host: EnvironmentId | undefined,
 ) {
-  return shortcut.soleHome || !filter || shortcut.thread.environmentId === filter;
+  return shortcuts.find((s) => s.thread.environmentId === host);
 }
 
 /** One row per enabled machine whose Home is on, labelled with the machine when there are several. */
