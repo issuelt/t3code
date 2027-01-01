@@ -57,7 +57,16 @@ it.effect("makes Home name a project and watches the thread before launching it"
     const launched: Array<unknown> = [];
     const jobs: Array<string | undefined> = [];
     let home = { threadId: homeThreadId, watchAll: false, watches: [] } as HomeSettings;
+    const invocation = (session: string): McpInvocationContext.McpInvocationScope => ({
+      environmentId: EnvironmentId.make("environment"),
+      requestNamespace: session,
+      thread: { threadId: homeThreadId, providerSessionId: session, providerInstanceId },
+      client: undefined,
+      issuedAt: 0,
+      capabilities: new Set(["orchestration"]),
+    });
     const dependencies = Layer.mergeAll(
+      Layer.succeed(McpInvocationContext.McpInvocationContext, invocation("session")),
       NodeCrypto.layer,
       Layer.mock(HomeService.HomeService)({
         isHome: () => Effect.succeed(true),
@@ -99,14 +108,6 @@ it.effect("makes Home name a project and watches the thread before launching it"
       }),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       ServerSettings.layerTest(),
-      Layer.succeed(McpInvocationContext.McpInvocationContext, {
-        environmentId: EnvironmentId.make("environment"),
-        requestNamespace: "session",
-        thread: { threadId: homeThreadId, providerSessionId: "session", providerInstanceId },
-        client: undefined,
-        issuedAt: 0,
-        capabilities: new Set(["orchestration" as const]),
-      }),
       Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadShell: () => Effect.succeed(caller),
       }),
@@ -144,10 +145,18 @@ it.effect("makes Home name a project and watches the thread before launching it"
         McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
       ),
     );
-    const handle = (params: Parameters<typeof toolkit.handle<"t3_thread_launch">>[1]) =>
+    const handle = (
+      params: Parameters<typeof toolkit.handle<"t3_thread_launch">>[1],
+      session = "session",
+    ) =>
       toolkit
         .handle("t3_thread_launch", params)
-        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(session)),
+          Effect.provide(dependencies),
+        );
 
     const unnamed = yield* handle({ title: "Audit", message: "Review the change" });
     expect(unnamed.at(-1)?.result).toMatchObject({ code: "invalid_request" });
@@ -156,16 +165,22 @@ it.effect("makes Home name a project and watches the thread before launching it"
     expect(steps).toEqual([]);
 
     // The watch is saved before the launch, under the id the launch then uses.
-    const result = yield* handle({
+    const launch = {
       title: "Audit",
       job: "Release audit",
       projectId: ProjectId.make("project:app"),
-    });
+      clientRequestId: "audit",
+    };
+    const result = yield* handle(launch);
     const { threadId } = result.at(-1)!.result as { threadId: string };
     expect(isHomeLaunchedThreadId(threadId)).toBe(true);
     expect(steps).toEqual([`watch ${threadId}`, `launch ${threadId}`]);
     expect(jobs).toEqual(["Release audit"]);
     expect(launched).toHaveLength(0);
+
+    const retried = yield* handle(launch, "replacement-session");
+    expect(retried.at(-1)?.result).toMatchObject({ threadId });
+    expect(home.watches).toHaveLength(1);
 
     // A launch in a linked environment goes over its link, and Home watches what it started there.
     steps.length = 0;

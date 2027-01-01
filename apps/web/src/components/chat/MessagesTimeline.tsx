@@ -2,6 +2,7 @@ import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkill
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
+import { toastManager } from "../ui/toast";
 import { toastReadAloudError } from "./ReadAloudButton";
 import { T, useGT, useMessages, Var } from "gt-react";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
@@ -35,6 +36,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
+  OrchestrationV2ProjectedTurnItem,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
@@ -166,6 +168,8 @@ import {
   WorkGroupToggleTimelineRow,
 } from "./TimelineWorkGroupRows";
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
+import { isHomeThreadId } from "@t3tools/contracts/home";
+import { Handoffs, HandoffRow } from "../captains/Handoffs";
 import { UserMessageRow } from "./TimelineUserMessageRow";
 import {
   AssistantTimelineRow,
@@ -277,7 +281,11 @@ export interface MessagesTimelineHistoryControls {
   readonly hasMoreHistory: boolean;
   readonly loading: boolean;
   readonly error: string | null;
-  readonly onLoadEarlier: (throughEntryId?: string, runId?: RunId | null) => void;
+  readonly earlierCursor?: string | null;
+  readonly onLoadEarlier: (
+    throughEntryId?: string,
+    runId?: RunId | null,
+  ) => void | Promise<unknown>;
   readonly gaps?: ReadonlyArray<ThreadHistoryGapSeam>;
   readonly onLoadGap?: (seamItemId: string) => Promise<unknown>;
 }
@@ -381,6 +389,7 @@ interface MessagesTimelineProps {
   workspaceRoot: string | undefined;
   skills?: ReadonlyArray<ProviderMentionSkill>;
   runs: ReadonlyArray<OrchestrationV2Run>;
+  homeConversationRows?: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
   anchorMessageId: MessageId | null;
   onAnchorReady: (messageId: MessageId, anchorIndex: number) => void;
   onAnchorSizeChanged: (messageId: MessageId, size: number) => void;
@@ -542,6 +551,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   workspaceRoot,
   skills = EMPTY_TIMELINE_SKILLS,
   runs: runsProp,
+  homeConversationRows,
   anchorMessageId,
   onAnchorReady,
   onAnchorSizeChanged,
@@ -697,7 +707,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const toolCallVisibility =
     findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
-  const revealedMessageId = citationRequest?.citation.messageId ?? null;
+  const deliveryRun =
+    restoringThreadPosition && !citationRequest ? rememberedPosition?.runId : undefined;
+  const deliveryMessage = deliveryRun
+    ? runsProp.find((run) => run.id === deliveryRun)?.userMessageId
+    : undefined;
+  const revealedMessageId = citationRequest?.citation.messageId ?? deliveryMessage ?? null;
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
   const findFoldRunIds = findActive
     ? timelineTurnFoldRunIdsByEntryId(
@@ -971,7 +986,59 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // release follow where nothing listens.
   const [attachedViewport, setAttachedViewport] = useState<TimelineViewport | null>(null);
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
-  const restoreReady = restoringThreadPosition && rows.length > 0;
+  const [deliveryPages, setDeliveryPages] = useState<{
+    target: RememberedTimelinePosition;
+    cursor: string;
+    count: number;
+  }>();
+  const inFlightDelivery = useRef<RememberedTimelinePosition | undefined>(undefined);
+  const missingDelivery = !!deliveryRun && restoreRowIndex < 0;
+  const deliveryRow = deliveryRun ? rows[restoreRowIndex] : undefined;
+  const needsOriginal =
+    deliveryRow?.kind === "message" &&
+    deliveryMessage &&
+    deliveryRow.message.id !== deliveryMessage;
+  const gap = historyControls?.gaps?.at(-1);
+  const cursor = deliveryRun
+    ? (deliveryMessage ?? historyControls?.earlierCursor ?? gap?.seamItemId ?? rows[0]?.id)
+    : undefined;
+  const previous = deliveryPages?.target === rememberedPosition ? deliveryPages : undefined;
+  const loadDelivery =
+    (missingDelivery || needsOriginal) &&
+    !!cursor &&
+    !!historyControls &&
+    !historyControls.error &&
+    (!!deliveryMessage || !!gap || historyControls.hasMoreHistory) &&
+    previous?.cursor !== cursor &&
+    (previous?.count ?? 0) < 20;
+  const requestDelivery = useEffectEvent(() =>
+    !deliveryMessage && gap && historyControls?.onLoadGap
+      ? historyControls.onLoadGap(gap.seamItemId)
+      : historyControls?.onLoadEarlier(deliveryMessage, deliveryRun),
+  );
+  const historyBusy = historyControls?.loading;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A delivery can predate the loaded runs. Load one page at a time until its original message is available.
+  useEffect(() => {
+    if (
+      !loadDelivery ||
+      historyBusy ||
+      !rememberedPosition ||
+      inFlightDelivery.current === rememberedPosition
+    )
+      return;
+    inFlightDelivery.current = rememberedPosition;
+    const finish = () => {
+      if (inFlightDelivery.current !== rememberedPosition) return;
+      inFlightDelivery.current = undefined;
+      setDeliveryPages({ target: rememberedPosition, cursor, count: (previous?.count ?? 0) + 1 });
+    };
+    void Promise.resolve(requestDelivery()).then(finish, finish);
+  }, [loadDelivery, historyBusy, rememberedPosition, cursor, previous]);
+  const restoreReady = restoringThreadPosition && rows.length > 0 && !loadDelivery;
+  const warnMissingDelivery = useEffectEvent(() => {
+    if (missingDelivery)
+      toastManager.add({ type: "warning", title: gt`Could not load earlier activity.` });
+  });
   const reportLeftEnd = useStableCallback(() => onIsAtEndChange(false));
   // A find jump is the reader's navigation only once it leaves the end: a match in the end
   // band keeps following. The DOM is read because LegendList's scroll state lags a frame.
@@ -1011,6 +1078,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     const list = listRef.current;
     const viewport = attachedViewport;
     if (!restoreReady || !list || !viewport) return;
+    warnMissingDelivery();
     return startTimelinePositionRestore({
       list,
       viewport,
@@ -2046,54 +2114,61 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 {...(readFromHere ? { readFromHere } : {})}
               />
             ) : null}
-            <SelectedTimelineRowIdsCtx value={selectedRowIds}>
-              <LegendList<MessagesTimelineRow>
-                ref={setTimelineList}
-                data={rows}
-                extraData={listExtraData}
-                keyExtractor={keyExtractor}
-                getItemType={getItemType}
-                renderItem={renderItem}
-                estimatedItemSize={90}
-                initialScrollAtEnd={!findActive && citationRequest === null && !opensAwayFromEnd}
-                // Legend needs a data refresh to mount new pins without a scroll event.
-                dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}
-                {...(alwaysRender ? { alwaysRender } : {})}
-                onLoad={handleListLoad}
-                {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
-                contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
-                maintainScrollAtEnd={maintainScrollAtEnd}
-                onLayout={pinEndOnViewportResize}
-                // A restore owns the scroll position until it lands. Anchoring would
-                // move it for the previous thread's header as the list swaps threads.
-                maintainVisibleContentPosition={
-                  findActive || citationPositioning || restoringThreadPosition
-                    ? false
-                    : maintainVisibleContentPosition
-                }
-                maintainScrollAtEndThreshold={1}
-                onScroll={handleScroll}
-                onItemSizeChanged={handleItemSizeChanged}
-                onMetricsChange={handleListMetricsChange}
-                // Keyboard scrolling only moves the focused element; F6 and clicks land here.
-                tabIndex={-1}
-                data-workspace-focus-default
-                // LegendList defaults this to true and writes inline overflowX: "auto", overriding overflow-x-hidden.
-                showsHorizontalScrollIndicator={false}
-                className={cn(
-                  "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
-                  topFadeEnabled && "topbar-scroll-fade",
-                  // Scrolling to an unmeasured row lands a frame late; don't paint the rows it passes.
-                  restoringThreadPosition &&
-                    anchorLastUserMessage &&
-                    restoreRowIndex >= 0 &&
-                    alignedThreadKey !== listIdentityKey &&
-                    "invisible",
-                )}
-                ListHeaderComponent={listHeader}
-                ListFooterComponent={timelineListFooter}
-              />
-            </SelectedTimelineRowIdsCtx>
+            <Handoffs
+              home={citationThreadRef}
+              rows={homeConversationRows}
+              latest={latestRun?.runId ?? null}
+              running={latestRun?.status === "running"}
+            >
+              <SelectedTimelineRowIdsCtx value={selectedRowIds}>
+                <LegendList<MessagesTimelineRow>
+                  ref={setTimelineList}
+                  data={rows}
+                  extraData={listExtraData}
+                  keyExtractor={keyExtractor}
+                  getItemType={getItemType}
+                  renderItem={renderItem}
+                  estimatedItemSize={90}
+                  initialScrollAtEnd={!findActive && citationRequest === null && !opensAwayFromEnd}
+                  // Legend needs a data refresh to mount new pins without a scroll event.
+                  dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}
+                  {...(alwaysRender ? { alwaysRender } : {})}
+                  onLoad={handleListLoad}
+                  {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
+                  contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
+                  maintainScrollAtEnd={maintainScrollAtEnd}
+                  onLayout={pinEndOnViewportResize}
+                  // A restore owns the scroll position until it lands. Anchoring would
+                  // move it for the previous thread's header as the list swaps threads.
+                  maintainVisibleContentPosition={
+                    findActive || citationPositioning || restoringThreadPosition
+                      ? false
+                      : maintainVisibleContentPosition
+                  }
+                  maintainScrollAtEndThreshold={1}
+                  onScroll={handleScroll}
+                  onItemSizeChanged={handleItemSizeChanged}
+                  onMetricsChange={handleListMetricsChange}
+                  // Keyboard scrolling only moves the focused element; F6 and clicks land here.
+                  tabIndex={-1}
+                  data-workspace-focus-default
+                  // LegendList defaults this to true and writes inline overflowX: "auto", overriding overflow-x-hidden.
+                  showsHorizontalScrollIndicator={false}
+                  className={cn(
+                    "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
+                    topFadeEnabled && "topbar-scroll-fade",
+                    // Scrolling to an unmeasured row lands a frame late; don't paint the rows it passes.
+                    restoringThreadPosition &&
+                      anchorLastUserMessage &&
+                      restoreRowIndex >= 0 &&
+                      alignedThreadKey !== listIdentityKey &&
+                      "invisible",
+                  )}
+                  ListHeaderComponent={listHeader}
+                  ListFooterComponent={timelineListFooter}
+                />
+              </SelectedTimelineRowIdsCtx>
+            </Handoffs>
             {timelineScrollNode ? (
               <TimelineMinimap
                 ref={minimapRef}
@@ -2335,7 +2410,14 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
-      {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
+      {row.kind === "message" && row.message.role === "user" ? (
+        <>
+          <UserMessageRow row={row} />
+          {row.projectedItem && isHomeThreadId(row.projectedItem.item.threadId) ? (
+            <HandoffRow messageId={row.message.id} runId={row.message.runId} />
+          ) : null}
+        </>
+      ) : null}
       {row.kind === "message" && row.message.role === "assistant" ? (
         <AssistantTimelineRow row={row} />
       ) : null}

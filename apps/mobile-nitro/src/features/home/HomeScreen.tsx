@@ -185,6 +185,7 @@ import {
   threadJumpIndex,
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands.ts";
+import { useRosterEnvironment } from "../../../../mobile/src/features/home/captainClient.ts";
 import { HomeShortcutRow } from "./HomeShortcutRow.tsx";
 import { openPendingTask, PendingTaskRow } from "./PendingTaskRow.tsx";
 import { useScreenSize } from "../thread/embedWidth.ts";
@@ -410,6 +411,8 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
   shelfGap: () => true,
   chips: (left, right) => left.key === right.key,
   home: (left, right) =>
+    left.data.expanded === right.data.expanded &&
+    left.data.selectedKey === right.data.selectedKey &&
     left.data.label === right.data.label &&
     left.data.connectionState === right.data.connectionState &&
     left.data.selected === right.data.selected &&
@@ -1499,6 +1502,12 @@ function ChatsContent() {
     [rows, renderers, horizontalInsets.left, horizontalInsets.right, listBottomPadding],
   );
 
+  const expandedHome = useRosterEnvironment(
+    homeShortcuts,
+    environmentFilter === "all" ? null : environmentFilter,
+    selectedThreadKey,
+    focused && !searching,
+  );
   const hasAnyThreads =
     homeShortcuts.length > 0 ||
     threads.some((thread) => thread.archivedAt === null) ||
@@ -1554,6 +1563,8 @@ function ChatsContent() {
                 threadId: thread.id,
                 label,
                 connectionState,
+                expanded: thread.environmentId === expandedHome,
+                selectedKey: selectedThreadKey,
                 selected: selectedThreadKey === key,
                 sidebarPane: inSidebar,
               },
@@ -1726,6 +1737,7 @@ function ChatsContent() {
     gap,
     items,
     homeShortcuts,
+    expandedHome,
     searching,
     environmentFilter,
     selectedThreadKey,

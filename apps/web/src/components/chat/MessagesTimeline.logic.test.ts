@@ -39,8 +39,43 @@ import {
   workEntryDisplayLabel,
   workEntryIsVisibleInGroup,
 } from "./MessagesTimeline.logic";
+import { resolveTimelineOpeningTarget } from "./useTimelinePositionRestore";
 
 describe("deriveMessagesTimelineRows", () => {
+  it("opens a receipt at the original agent message after its page loads", () => {
+    const { visibleTurnItems, historyRunId } = makeStreamingTimelineFixture();
+    const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: visibleTurnItems.map((row) =>
+        row.item.type === "user_message" && row.item.runId === historyRunId
+          ? { ...row, item: { ...row.item, createdBy: "agent", creationSource: "mcp" } }
+          : row,
+      ),
+      optimisticMessages: [],
+    });
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries,
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      threadStartCheckpointAvailable: false,
+    });
+    const position = {
+      rowId: "",
+      runId: historyRunId,
+      offsetWithinRow: 0,
+      scrollOffset: 0,
+      atEnd: false,
+    };
+    expect(resolveTimelineOpeningTarget(rows, position, false)?.rowId).toBe("history-user-item");
+    expect(resolveTimelineOpeningTarget(rows.slice(1), position, false)?.rowId).toBe(
+      "history-assistant",
+    );
+    expect(
+      resolveTimelineOpeningTarget(rows, { ...position, runId: RunId.make("missing") }, true),
+    ).toBeNull();
+  });
+
   it.each(["waiting"] as const)(
     "groups approval and user-input requests with commands without expanding them when %s",
     (status) => {

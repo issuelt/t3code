@@ -1,4 +1,9 @@
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  type CaptainConsultInput,
+  isHomeThreadId,
+  HomeUnavailableError,
+} from "@t3tools/contracts/home";
 import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpEnvironmentTarget,
@@ -10,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
@@ -23,6 +29,8 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as HomeFailover from "../home/HomeFailover.ts";
+import { encodeActivity } from "../home/homeDelivery.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { linkOnlyParameters } from "./advertisedJsonSchema.ts";
 import * as ToolFailures from "./ToolFailures.ts";
@@ -58,6 +66,7 @@ let declare: <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   remote: RemoteCheck<P> | undefined,
   forwarded?: Forwarded<P, A, E, R>,
+  readsOnly?: (params: P) => boolean,
 ) => Declaration<(params: P) => Effect.Effect<A, E, R>>;
 
 /**
@@ -98,24 +107,28 @@ export class Declaration<out Handler> {
   readonly #handle: Handler;
   readonly #remote: RemoteCheck<never> | undefined;
   readonly #forwarded: Forwarded<never, unknown, unknown, unknown> | undefined;
+  readonly readsOnly: (params: unknown) => boolean;
   private constructor(
     token: typeof builtHere,
     handle: Handler,
     remote: RemoteCheck<never> | undefined,
     forwarded: Forwarded<never, unknown, unknown, unknown> | undefined,
+    readsOnly: (params: unknown) => boolean,
   ) {
     refuseOutsideConstruction(token);
     this.#handle = handle;
     this.#remote = remote;
     this.#forwarded = forwarded;
+    this.readsOnly = readsOnly;
   }
   static {
-    declare = (handle, remote, forwarded) =>
+    declare = (handle, remote, forwarded, readsOnly = () => false) =>
       new Declaration(
         builtHere,
         handle,
         remote,
         forwarded as Forwarded<never, unknown, unknown, unknown> | undefined,
+        readsOnly as (params: unknown) => boolean,
       );
     checkedHandler = Struct.lambda<CheckedHandler>((declaration) => declaration.#handle);
     remoteCheckOf = (declaration) => declaration.#remote;
@@ -175,6 +188,8 @@ export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>)
   declare(
     (params: P) => handle(params),
     () => Effect.void,
+    undefined,
+    () => true,
   );
 
 // Each of these reads holds one of the server's four SQLite readers for seconds on a large
@@ -186,7 +201,12 @@ export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
   reads((params: P) => historyReads.withPermits(1)(handle(params)));
 
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
+  declare(
+    (params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))),
+    undefined,
+    undefined,
+    () => true,
+  );
 
 export const actsAsCaller = <P, A, E, R>(
   handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
@@ -362,6 +382,8 @@ export const either = <P, A, E, R, A2, E2, R2>(
           message: "This action acts as the calling thread, which is here. Omit environmentId.",
         }),
       ),
+    undefined,
+    (params) => (useFirst(params) ? first : second).readsOnly(params),
   );
 };
 
@@ -377,6 +399,7 @@ export const afterForwarding = <P, A, E, R, E2, R2>(
     checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
     remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
     forwarded,
+    declaration.readsOnly,
   );
 
 /**
@@ -401,6 +424,8 @@ export const beforeCall = <P, A, E, R>(
       ? undefined
       : (params: P, environmentId: EnvironmentId) =>
           remote(params, environmentId).pipe(Effect.andThen(before(params, environmentId))),
+    undefined,
+    declaration.readsOnly,
   );
 };
 
@@ -513,6 +538,7 @@ const linksUnavailable = new OrchestratorMcpFailure({
   message: "This environment cannot reach linked environments.",
 });
 
+const isUnavailable = Schema.is(HomeUnavailableError);
 const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenFromOutsideClients,
   McpInvocationContext.hiddenWithoutBackgroundWait,
@@ -531,6 +557,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const failover = yield* Effect.serviceOption(HomeFailover.HomeFailover);
   const handlers: Record<string, unknown> = { ...checked };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
@@ -555,7 +582,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     const here = handlers[name] as (
       params: object,
     ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
-    const needsThreadIdThere = takesThreadId(tool);
+    const needsThreadIdThere = name !== "t3_captain" && takesThreadId(tool);
     handlers[name] = ({
       environmentId,
       ...params
@@ -565,10 +592,28 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
-        const target = PeerForwarding.remoteTarget(scope, environmentId);
+        // Only the originating Home selects a worker. A forwarded call terminates here.
+        let captain;
+        if (
+          name === "t3_captain" &&
+          "task" in params &&
+          params.task !== undefined &&
+          scope.thread
+        ) {
+          if (Option.isNone(forwarding)) return yield* linksUnavailable;
+          captain = yield* forwarding.value.captainTarget(scope, {
+            ...(params as CaptainConsultInput),
+            environmentId,
+          });
+        }
+        const target = PeerForwarding.remoteTarget(scope, captain?.environmentId ?? environmentId);
         if (target !== undefined && needsThreadIdThere && params.threadId === undefined)
           return yield* threadIdRequiredThere;
-        if (target === undefined) return yield* here(params);
+        if (target === undefined) {
+          const result = yield* here(params);
+          if (captain) yield* captain.accept(result);
+          return result;
+        }
         const failure = yield* ToolFailures.ToolCallFailure;
         if (failure !== undefined) failure.linked = true;
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
@@ -581,17 +626,104 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
             : Object.fromEntries(Object.entries(params).filter(([key]) => !linkOnly.includes(key)));
         const result = yield* forwarding.value.call(scope, tool, target, {
           ...sent,
-          environmentId,
+          environmentId: target,
         });
+        if (captain) yield* captain.accept(result);
         return forwarded === undefined ? result : yield* forwarded(sent, target, result);
       });
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.
-  for (const [name, handle] of Object.entries(handlers)) {
+  for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
+    const handle = handlers[name];
+    const dispatch =
+      name === "t3_thread_launch" ||
+      name === "t3_thread_send_attachments" ||
+      name === "delegate_task";
     handlers[name] = (params: unknown) =>
       (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
         params,
       ).pipe(
+        (invoke) =>
+          Effect.gen(function* () {
+            if (!dispatch && Option.isNone(failover)) return yield* invoke;
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            const id = scope.thread?.threadId;
+            if (!id || !isHomeThreadId(id)) return yield* invoke;
+            const args = Predicate.isObject(params) ? (params as Record<string, unknown>) : {};
+            // Use the actual access branch. A history read may deliver a result
+            // and thus lack the MCP readonly hint, but it cannot dispatch a job.
+            if (declaration.readsOnly(params) || name === "task_status") return yield* invoke;
+            // Home retries span provider sessions. Keep the live credential for authorization.
+            const execute =
+              dispatch && typeof args.clientRequestId === "string"
+                ? invoke.pipe(
+                    Effect.provideService(McpInvocationContext.McpInvocationContext, {
+                      ...scope,
+                      requestNamespace: encodeActivity(["home", scope.environmentId, id]),
+                    }),
+                  )
+                : invoke;
+            if (Option.isNone(failover)) return yield* execute;
+            const key =
+              name === "t3_pending_request" && args.action === "respond"
+                ? encodeActivity([
+                    name,
+                    args.environmentId ?? scope.environmentId,
+                    args.threadId,
+                    args.requestId,
+                  ])
+                : typeof args.clientRequestId === "string"
+                  ? encodeActivity([name, args.clientRequestId])
+                  : [
+                        "t3_thread_send",
+                        "t3_thread_launch",
+                        "delegate_task",
+                        "create_threads",
+                      ].includes(name)
+                    ? ""
+                    : undefined;
+            return yield* failover.value
+              .guard(id, key, execute, {
+                captainCall: name === "t3_captain",
+                pendingResponse: name === "t3_pending_request",
+                ...(name === "t3_thread_launch"
+                  ? {
+                      retryTarget: encodeActivity([
+                        args.environmentId ?? scope.environmentId,
+                        args.projectId,
+                        args.scratch ?? false,
+                      ]),
+                      ...(typeof args.environmentId === "string"
+                        ? { launchHost: args.environmentId as EnvironmentId }
+                        : {}),
+                    }
+                  : {}),
+                ...(name === "t3_thread_send"
+                  ? {
+                      retryTarget: encodeActivity([
+                        args.environmentId ?? scope.environmentId,
+                        args.threadId ?? id,
+                        args.replyToMessageId,
+                      ]),
+                    }
+                  : {}),
+                ...(name === "t3_captain" &&
+                typeof args.task === "string" &&
+                typeof args.clientRequestId === "string"
+                  ? { captainTaskId: args.clientRequestId }
+                  : {}),
+              })
+              .pipe(
+                Effect.mapError((error) =>
+                  isUnavailable(error)
+                    ? new OrchestratorMcpFailure({
+                        code: "capability_denied",
+                        message: error.message,
+                      })
+                    : error,
+                ),
+              );
+          }),
         Effect.tapError(
           Effect.fnUntraced(function* (error) {
             const failure = yield* ToolFailures.ToolCallFailure;

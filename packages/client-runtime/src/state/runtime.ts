@@ -111,6 +111,7 @@ interface EnvironmentQueryAtomOptions<Input, A, E, R> extends Omit<
     input: Input,
     emit: (value: A) => Effect.Effect<void>,
     previous: Option.Option<A>,
+    environmentId: EnvironmentIdType,
   ) => Effect.Effect<A, E, R>;
   readonly persistence?: QueryPersistence<A>;
   readonly staleTimeMs?: number;
@@ -880,6 +881,7 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
                           get.self<AsyncResult.AsyncResult<A, unknown>>(),
                           AsyncResult.value,
                         ),
+                        target.environmentId,
                       )
                       .pipe(pendingOnceSessionReplaced(session.value)),
                   )
@@ -1114,6 +1116,36 @@ export const runEnvironmentRpcCommand = <TTag extends EnvironmentUnaryRpcTag>(
   tag: TTag,
   input: EnvironmentRpcInput<TTag>,
 ) => runEnvironmentCommand(environmentId, requestGuarded(tag, input), { method: tag, input });
+
+export function createGuardedEnvironmentRpcQuery<
+  R,
+  ER,
+  TTag extends EnvironmentUnaryRpcTag & ClientGuardedRpcTag,
+>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
+  options: { readonly tag: TTag; readonly label: string; readonly idleTtlMs: number },
+) {
+  const permissions = createCommandPermissions(runtime, options.tag);
+  return createEnvironmentQueryAtomFamily(runtime, {
+    label: options.label,
+    idleTtlMs: options.idleTtlMs,
+    execute: Effect.fn("EnvironmentQuery.guarded")(function* (
+      input: EnvironmentRpcInput<TTag>,
+      _emit: (value: EnvironmentRpcSuccess<TTag>) => Effect.Effect<void>,
+      _previous: Option.Option<EnvironmentRpcSuccess<TTag>>,
+      environmentId: EnvironmentIdType,
+    ) {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      yield* permissions.authorize(registry, environmentId, input);
+      return yield* requestGuarded(options.tag, input).pipe(
+        Effect.provideService(RpcPermissionGuard, {
+          authorize: (id, method, payload) =>
+            createCommandPermissions(runtime, method).authorize(registry, id, payload),
+        }),
+      );
+    }),
+  });
+}
 
 export function createEnvironmentRpcQueryAtomFamily<
   R,

@@ -1,3 +1,4 @@
+import { useDeliveryJump } from "../../../../mobile/src/features/home/deliveryJump.ts";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { cutOffRun } from "@t3tools/client-runtime/state/thread-history-merge";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
@@ -1760,6 +1761,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   }, [foldExpansion]);
   const { expandedRuns, failedAnchorsByRun } = foldExpansionState;
   const threadKey = scopedThreadKey(threadRef);
+  useDeliveryJump(threadKey, projection?.runs);
   const jumpId = useSyncExternalStore(subscribeThreadMessageJump, () =>
     pendingThreadMessageJump(threadKey),
   );

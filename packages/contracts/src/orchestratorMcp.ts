@@ -519,6 +519,7 @@ export const OrchestratorMcpThreadBackgroundTask = Schema.Struct({
 export type OrchestratorMcpThreadBackgroundTask = typeof OrchestratorMcpThreadBackgroundTask.Type;
 
 export const OrchestratorMcpThreadListItem = Schema.Struct({
+  captain: Schema.optional(Schema.Literal(true)),
   threadId: ThreadId,
   projectId: ProjectId,
   title: Schema.String,
@@ -1497,6 +1498,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
   {
     code: Schema.Literals([
       "capability_denied",
+      "captain_not_dispatched",
       "parent_not_active",
       "provider_unavailable",
       "model_unavailable",

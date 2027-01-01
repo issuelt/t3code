@@ -391,7 +391,11 @@ import type {
   ProviderLoginStreamEvent,
 } from "@t3tools/contracts/providerLogin";
 import { ProviderLoginManager } from "./provider/ProviderLoginManager.ts";
+import * as CaptainService from "./home/CaptainService.ts";
+import * as CaptainRouting from "./home/CaptainRouting.ts";
 import * as HomeService from "./home/HomeService.ts";
+import * as HomeFailover from "./home/HomeFailover.ts";
+import { isHomeThreadId } from "@t3tools/contracts/home";
 import * as HomeWorkspace from "./home/HomeWorkspace.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
@@ -3261,6 +3265,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
   OrchestrationDispatchWsRpcGroup.toLayer(
     Effect.gen(function* () {
       const { currentSession, clientAnalyticsProps: originProps } = options;
+      const failover = yield* Effect.serviceOption(HomeFailover.HomeFailover);
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
@@ -3334,6 +3339,16 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                   ),
                 )
                 .pipe(
+                  (dispatch) =>
+                    command.type === "message.dispatch" &&
+                    isHomeThreadId(command.threadId) &&
+                    Option.isSome(failover)
+                      ? failover.value.guard(
+                          command.threadId,
+                          `message:${command.messageId}`,
+                          dispatch,
+                        )
+                      : dispatch,
                   Effect.tap((result) =>
                     result.replayed ? Effect.void : recordClientCommandAnalytics(command),
                   ),
@@ -3505,7 +3520,10 @@ const layerWsRpc = (
         const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
         const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
         const deviceService = yield* DeviceService.DeviceService;
+        const captains = yield* CaptainService.CaptainService;
+        const captainRouting = yield* CaptainRouting.make;
         const home = yield* HomeService.HomeService;
+        const failover = yield* HomeFailover.HomeFailover;
         const providerLoginManager = yield* ProviderLoginManager;
         const orchestrationEngine = yield* Orchestrator.OrchestratorV2;
         const random = yield* SecureRandom.SecureRandom;
@@ -5123,6 +5141,15 @@ const layerWsRpc = (
             threadViewers.watchPreviewTheme(threadId, theme),
           [WS_METHODS.deviceConfigure]: (input) => deviceService.configure(input),
           [WS_METHODS.deviceTestHost]: (input) => deviceService.testHost(input),
+          [WS_METHODS.captainList]: (input) => captains.list(input),
+          [WS_METHODS.captainEnsure]: (input) => captains.ensure(input),
+          [WS_METHODS.captainRouting]: () => captainRouting.read(),
+          [WS_METHODS.captainConfigure]: (input) => captainRouting.configure(input),
+          [WS_METHODS.homeFailover]: () => failover.status,
+          [WS_METHODS.homeFailoverConfigure]: (input) => failover.configure(input),
+          [WS_METHODS.captainReceipts]: (input) => captainRouting.receipts(input),
+          [WS_METHODS.captainSet]: (input) => captains.set(input),
+          [WS_METHODS.captainActivity]: (input) => captains.activity(input),
           [WS_METHODS.homeEnable]: (input) => home.enable(input),
           [WS_METHODS.homeDisable]: (_input) => home.disable,
           [WS_METHODS.homeActivity]: (input) => home.activity(input),
@@ -5337,7 +5364,9 @@ export const layer = Layer.unwrap(
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
     const homeLayer = Layer.mergeAll(
       Layer.succeed(HomeWorkspace.HomeWorkspace, yield* HomeWorkspace.HomeWorkspace),
+      Layer.succeed(CaptainService.CaptainService, yield* CaptainService.CaptainService),
       Layer.succeed(HomeService.HomeService, yield* HomeService.HomeService),
+      Layer.succeed(HomeFailover.HomeFailover, yield* HomeFailover.HomeFailover),
     );
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const refusedUpdates = yield* ServerSelfUpdate.RefusedUpdates;

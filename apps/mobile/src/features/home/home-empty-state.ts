@@ -12,3 +12,14 @@ export function deriveHomeEmptyState(
 ) {
   return Workspace.deriveHomeEmptyState(catalogState, projectCount, resolve);
 }
+
+export function homeListState(input: {
+  hasThreads: boolean;
+  hasShortcut: boolean;
+  rowCount: number;
+  android: boolean;
+}) {
+  if (input.hasShortcut) return "list";
+  if (!input.hasThreads) return "empty";
+  return input.android && input.rowCount === 0 ? "no-results" : "list";
+}

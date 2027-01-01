@@ -19,6 +19,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import type * as Tool from "effect/ai/Tool";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -28,6 +29,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import {
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
+  assertLiveCaller,
   readCaller,
   unavailable,
   validateThreadWaitTimeoutMs,
@@ -35,10 +37,20 @@ import {
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
-import { isHomeThreadId } from "@t3tools/contracts/home";
+import * as CaptainRouting from "../home/CaptainRouting.ts";
+import { encodeActivity } from "../home/homeDelivery.ts";
+import { type CaptainConsultInput, isHomeThreadId } from "@t3tools/contracts/home";
 import * as ServerSettings from "../serverSettings.ts";
 
 type Scope = McpInvocationContext.McpInvocationScope;
+
+interface CaptainTarget {
+  readonly environmentId: EnvironmentId;
+  readonly accept: (result: unknown) => Effect.Effect<void, OrchestratorMcpFailure>;
+}
+
+const routingDenied = (error: { readonly message: string }) =>
+  new OrchestratorMcpFailure({ code: "capability_denied", message: error.message });
 
 /**
  * Runs T3 MCP tools in a linked environment for an agent here. The tool's own
@@ -59,6 +71,10 @@ export class PeerForwarding extends Context.Service<
       environmentId: EnvironmentId,
       params: Tool.Parameters<T>,
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
+    readonly captainTarget: (
+      scope: Scope,
+      input: CaptainConsultInput,
+    ) => Effect.Effect<CaptainTarget, OrchestratorMcpFailure>;
     /** `t3_thread_read` there. */
     readonly readThread: (
       scope: Scope,
@@ -128,6 +144,7 @@ const readNewestOrRetry = Effect.fn("PeerForwarding.readNewestOrRetry")(function
 
 const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const links = yield* PeerLinks.PeerLinks;
   const crypto = yield* Digest.Digest;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -191,14 +208,27 @@ const make = Effect.gen(function* () {
     questionCursor?: string,
   ) {
     const { caller, limits } = yield* forwardingCaller(scope);
+    const homeThreadId = caller && isHomeThreadId(caller.id) ? caller.id : undefined;
+    if (
+      toolName === "t3_captain" &&
+      (homeThreadId === undefined ||
+        limits.runtimeMode !== "full-access" ||
+        limits.interactionMode !== "default")
+    ) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "Only Home can address a linked captain. A captain addresses Home with homeEnvironmentId and homeThreadId.",
+      });
+    }
     // A linked environment answers a full-access link from a Home thread as Home, so only the
     // current Home may send as one; a thread a fresh start replaced has lost that reach.
-    if (caller !== undefined && isHomeThreadId(caller.id)) {
+    if (homeThreadId !== undefined) {
       const home = yield* settings.getSettings.pipe(
         Effect.map((current) => current.home.threadId),
         Effect.mapError(unavailable),
       );
-      if (home !== caller.id) {
+      if (home !== homeThreadId) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message: "This thread is no longer Home, so it cannot act in another environment.",
@@ -221,8 +251,32 @@ const make = Effect.gen(function* () {
         message: "A launch in a linked environment cannot carry attachments yet.",
       });
     }
-    if (typeof args.clientRequestId === "string") {
-      args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
+    if (
+      toolName === "t3_thread_send" &&
+      caller &&
+      typeof args.threadId === "string" &&
+      isHomeThreadId(args.threadId) &&
+      !args.homeSignal &&
+      Option.isSome(sql)
+    ) {
+      const captain =
+        yield* sql.value`SELECT 1 FROM captains WHERE thread_id=${caller.id} AND active=1`.pipe(
+          Effect.mapError(unavailable),
+        );
+      if (captain.length)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Use t3_captain for private coordination with Home.",
+        });
+    }
+    // Captain requests are already unique per pair and sender, even across provider restarts.
+    if (typeof args.clientRequestId === "string" && toolName !== "t3_captain") {
+      // Home can retry the same dispatch after its provider session rolls.
+      const namespace =
+        homeThreadId === undefined
+          ? scope.requestNamespace
+          : encodeActivity(["home", scope.environmentId, homeThreadId]);
+      args.clientRequestId = yield* scopedRequestId(namespace, args.clientRequestId);
     }
     // So a message sent there names the thread that sent it, even to a client that cannot reach here.
     const sender =
@@ -381,7 +435,48 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const routing = Option.isSome(sql)
+    ? yield* CaptainRouting.make.pipe(Effect.provideService(SqlClient.SqlClient, sql.value))
+    : undefined;
+  const captainTarget = Effect.fn("PeerForwarding.captainTarget")(function* (
+    scope: Scope,
+    input: CaptainConsultInput,
+  ): Effect.fn.Return<CaptainTarget, OrchestratorMcpFailure> {
+    const context = yield* forwardingCaller(scope);
+    yield* assertLiveCaller(context);
+    const { caller, limits } = context;
+    if (
+      !caller ||
+      !isHomeThreadId(caller.id) ||
+      limits.runtimeMode !== "full-access" ||
+      limits.interactionMode !== "default" ||
+      (yield* settings.getSettings.pipe(Effect.mapError(unavailable))).home.threadId !== caller.id
+    )
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "Only the current full-access Home can assign captain tasks.",
+      });
+    if (!routing)
+      return yield* new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "Captain routing is unavailable.",
+      });
+    const route = yield* routing
+      .select(
+        { environmentId: scope.environmentId, threadId: caller.id },
+        input,
+        scope.linkedEnvironments !== false,
+        caller.activeRunId,
+      )
+      .pipe(Effect.mapError(routingDenied));
+    return {
+      environmentId: route.environmentId,
+      accept: (result: unknown) => route.accept(result).pipe(Effect.mapError(routingDenied)),
+    };
+  });
+
   return PeerForwarding.of({
+    captainTarget,
     call,
     readThread,
     interruptThread,

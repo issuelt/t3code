@@ -217,6 +217,13 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Thread shells carry `handoffBlocked`. Older servers hide held runs from the shell and never
       send it, so its absence there does not mean a move would be accepted. */
   threadHandoffBlocked: Schema.optionalKey(Schema.Boolean),
+  captains: Schema.optionalKey(Schema.Boolean),
+  /** Captain history and attention are scoped to a Home, with separate Home appearance. */
+  captainHome: Schema.optionalKey(Schema.Boolean),
+  captainProjects: Schema.optionalKey(Schema.Boolean),
+  homeFailover: Schema.optionalKey(Schema.Boolean),
+  captainRouting: Schema.optionalKey(Schema.Boolean),
+  captainReceipts: Schema.optionalKey(Schema.Boolean),
   /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */
   threadGroups: Schema.optionalKey(Schema.Boolean),
   /** Server's `/mcp` narrows an OAuth client's modes from `T3-Mode-Limit`, so

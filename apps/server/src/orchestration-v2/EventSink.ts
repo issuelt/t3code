@@ -1817,9 +1817,13 @@ const layerBase: Layer.Layer<
           input.commandType === "run.interrupt" ||
           input.commandType === "thread.stop") &&
         input.events.some((event) => event.type === "provider-thread.updated");
+      const closingHome =
+        (input.commandType === "thread.delete" || input.commandType === "thread.archive") &&
+        isHomeThreadId(input.threadId);
       if (
         input.commandType !== "thread.fork" &&
         input.commandType !== "thread.merge_back" &&
+        !closingHome &&
         !keepsStoredGoal &&
         input.updateDelegatedCompletionOnlyRunId === undefined &&
         input.unlessGroupShared === undefined &&
@@ -1912,6 +1916,14 @@ const layerBase: Layer.Layer<
               cancelledEffectIds: [],
             };
           });
+
+          // A paired Home needs its original records to finish an interrupted checkpoint.
+          if (closingHome) {
+            const paired = yield* sql`SELECT 1 FROM home_failover
+              WHERE state <> 'retired' AND json_extract(config, '$.homeThreadId') = ${input.threadId}`;
+            if (paired.length)
+              return yield* reject("Disarm Home backup before archiving or deleting this Home.");
+          }
 
           // Joins commit under the joining thread's lock, so only this transaction excludes them.
           if (input.unlessGroupShared !== undefined) {

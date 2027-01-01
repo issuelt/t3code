@@ -95,6 +95,7 @@ import type {
   ThreadContextRecord,
 } from "@t3tools/contracts/composerContext";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isHomeThreadId } from "@t3tools/contracts/home";
 import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -831,8 +832,9 @@ export default function ChatView(props: ChatViewProps) {
       loading: serverThreadHistory.loading,
       error: serverThreadHistory.error,
       gaps: historyGaps,
+      earlierCursor: historyGaps.at(-1)?.cursor ?? serverThreadHistory.historyCursor,
       onLoadEarlier: (throughEntryId, runId) => {
-        void loadEarlierThreadHistory({
+        return loadEarlierThreadHistory({
           environmentId: routeThreadDetailRef.environmentId,
           input: {
             threadId: routeThreadDetailRef.threadId,
@@ -4432,6 +4434,9 @@ export default function ChatView(props: ChatViewProps) {
                   }
                   listRef={legendListRef}
                   runs={serverProjection?.runs ?? []}
+                  {...(displayedThreadRef && isHomeThreadId(displayedThreadRef.threadId)
+                    ? { homeConversationRows: serverConversationRows }
+                    : {})}
                   latestRun={activeActivityRun}
                   announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
                   detailBehindShell={isDetailBehindShell(

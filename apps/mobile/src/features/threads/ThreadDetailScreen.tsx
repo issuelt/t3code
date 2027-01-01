@@ -1,3 +1,4 @@
+import { useDeliveryJump } from "../home/deliveryJump";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
@@ -526,6 +527,7 @@ function ThreadTimelineFeed(
   const structure = useQuietThreadStructure(feedProps.detailRef);
   const acknowledgedMessages = useAtomValue(acknowledgedThreadMessagesAtom);
   const threadKey = scopedThreadKey(feedProps.environmentId, feedProps.threadId);
+  useDeliveryJump(threadKey, structure?.projection.runs);
   const hasAcknowledgedForThread = acknowledgedMessages.some(
     (entry) =>
       entry.environmentId === feedProps.environmentId && entry.threadId === feedProps.threadId,

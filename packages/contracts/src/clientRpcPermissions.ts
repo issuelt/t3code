@@ -20,6 +20,15 @@ import { WS_METHODS } from "./rpc.ts";
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.subscribeVoiceCall]: AuthOrchestrationOperateScope,
+  [WS_METHODS.captainList]: AuthOrchestrationReadScope,
+  [WS_METHODS.captainEnsure]: AuthOrchestrationOperateScope,
+  [WS_METHODS.captainRouting]: AuthSettingsWriteScope,
+  [WS_METHODS.captainConfigure]: AuthSettingsWriteScope,
+  [WS_METHODS.captainReceipts]: AuthOrchestrationReadScope,
+  [WS_METHODS.homeFailover]: AuthSettingsWriteScope,
+  [WS_METHODS.homeFailoverConfigure]: AuthSettingsWriteScope,
+  [WS_METHODS.captainSet]: AuthOrchestrationOperateScope,
+  [WS_METHODS.captainActivity]: AuthOrchestrationReadScope,
   [WS_METHODS.homeActivity]: AuthOrchestrationOperateScope,
   [WS_METHODS.providerLoginWrite]: AuthProvidersManageScope,
   [WS_METHODS.providerLoginResize]: AuthProvidersManageScope,
@@ -135,6 +144,9 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (method === WS_METHODS.homeFailover || method === WS_METHODS.homeFailoverConfigure) {
+    return [AuthSettingsWriteScope, AuthOrchestrationOperateScope, AuthAccessWriteScope];
+  }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)

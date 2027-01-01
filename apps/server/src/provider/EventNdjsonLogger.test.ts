@@ -59,6 +59,14 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
         const threadId = ThreadId.make("thread-shared-close");
 
         yield* native.write({ id: "before-close" }, threadId);
+        yield* native.write(
+          { tool: "t3_captain", arguments: { message: "private request" } },
+          threadId,
+        );
+        yield* canonical.write(
+          { reply: { homeEnvironmentId: "env", homeThreadId: "home:1", text: "private reply" } },
+          threadId,
+        );
         yield* native.close();
         yield* canonical.write({ type: "item.completed", id: "after-close" }, threadId);
         yield* store.close();

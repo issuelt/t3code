@@ -104,6 +104,33 @@ describe("Home shortcuts", () => {
     ]);
   });
 
+  it("keeps one promoted Home through a partition, reconnect and retirement", () => {
+    using h = harness();
+    const home = { threadId: homeId, watches: [], watchAll: false };
+    const backup = { environmentId: remote, threadId: homeId };
+    h.registry.set(h.environments, [
+      { ...environment(), connectionState: "offline" },
+      environment(remote),
+    ]);
+    h.registry.set(h.settings(mac), { home: { ...home, backup } });
+    expect(h.registry.get(h.shortcuts)).toHaveLength(2);
+    h.registry.set(h.settings(remote), { home: { ...home, promotedFrom: mac } });
+    const single = () =>
+      expect(h.registry.get(h.shortcuts)).toMatchObject([
+        { label: "Home", thread: { environmentId: remote }, previousHost: mac },
+      ]);
+    single();
+    h.registry.set(h.environments, [environment(), environment(remote)]);
+    single();
+    h.registry.set(h.settings(mac), { home: { ...home, threadId: null, backup } });
+    single();
+    h.registry.set(h.environments, [
+      environment(),
+      { ...environment(remote), connectionState: "offline" },
+    ]);
+    single();
+  });
+
   it("lists each environment's current Home thread only as its shortcut", () => {
     using h = harness();
     const remoteHomeId = ThreadId.make("home:remote-current");

@@ -443,3 +443,107 @@ export const HomeActivityResult = Schema.Struct({
   next: Schema.NullOr(NonNegativeInt),
 });
 export type HomeActivityResult = typeof HomeActivityResult.Type;
+
+const captainStyle = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
+export const CaptainProfile = Schema.Struct({
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+  job: TrimmedNonEmptyString.check(Schema.isMaxLength(4000)),
+  shape: captainStyle,
+  color: captainStyle,
+  face: captainStyle,
+});
+export type CaptainProfile = typeof CaptainProfile.Type;
+export const Captain = Schema.Struct({
+  ...CaptainProfile.fields,
+  projectId: Schema.optionalKey(ProjectId),
+  role: Schema.optionalKey(Schema.Literals(["specialist", "technical", "coordinator"])),
+  pinned: Schema.optionalKey(Schema.Boolean),
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+  privateAttention: Schema.optionalKey(Schema.Boolean),
+  status: Schema.Literals(["idle", "working", "attention", "unavailable"]),
+});
+export type Captain = typeof Captain.Type;
+const CaptainHomeScope = Schema.Struct({
+  homeEnvironmentId: Schema.optional(EnvironmentId),
+  homeThreadId: Schema.optional(ThreadId),
+});
+const pairedHome = Schema.makeFilter(
+  ({ homeEnvironmentId, homeThreadId }: typeof CaptainHomeScope.Type) =>
+    (homeEnvironmentId === undefined) === (homeThreadId === undefined)
+      ? true
+      : "Supply homeEnvironmentId and homeThreadId together.",
+);
+export const CaptainListInput = CaptainHomeScope.check(pairedHome);
+export type CaptainListInput = typeof CaptainListInput.Type;
+const CaptainRoster = Schema.Struct({ captains: Schema.Array(Captain) });
+export const CaptainListResult = Schema.Struct({
+  ...CaptainRoster.fields,
+  home: Schema.optionalKey(Schema.NullOr(Captain)),
+});
+export type CaptainListResult = typeof CaptainListResult.Type;
+const CaptainRole = Schema.Literals(["technical", "coordinator"]);
+export const CaptainEnsureInput = Schema.Struct({
+  role: CaptainRole,
+  projectId: Schema.optional(ProjectId),
+});
+export type CaptainEnsureInput = typeof CaptainEnsureInput.Type;
+export const CaptainSetInput = Schema.Struct({
+  threadId: ThreadId,
+  captain: Schema.NullOr(CaptainProfile),
+  pinned: Schema.optionalKey(Schema.Boolean),
+  homeAppearance: Schema.optionalKey(Schema.Literal(true)),
+});
+export type CaptainSetInput = typeof CaptainSetInput.Type;
+
+export const CaptainActivityInput = Schema.Struct({
+  ...CaptainHomeScope.fields,
+  threadId: ThreadId,
+  before: Schema.optional(NonNegativeInt),
+}).check(pairedHome);
+export type CaptainActivityInput = typeof CaptainActivityInput.Type;
+export const CaptainActivityItem = Schema.Struct({
+  id: NonNegativeInt,
+  homeEnvironmentId: EnvironmentId,
+  homeThreadId: ThreadId,
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  sender: Schema.Literals(["home", "captain"]),
+  kind: Schema.Literals(["private", "decision", "blocker", "result"]),
+  text: Schema.String,
+  time: IsoDateTime,
+});
+export type CaptainActivityItem = typeof CaptainActivityItem.Type;
+export const CaptainActivityResult = Schema.Struct({
+  items: Schema.Array(CaptainActivityItem),
+  next: Schema.NullOr(NonNegativeInt),
+});
+export type CaptainActivityResult = typeof CaptainActivityResult.Type;
+
+export const CaptainConsultInput = Schema.Struct({
+  role: Schema.optional(CaptainRole),
+  projectId: Schema.optional(ProjectId),
+  task: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(12000))),
+  ...CaptainHomeScope.fields,
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  threadId: Schema.optional(ThreadId),
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+  message: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(12000))),
+});
+export type CaptainConsultInput = typeof CaptainConsultInput.Type;
+export const CaptainConsultResult = Schema.Union([
+  CaptainRoster,
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    projectId: ProjectId,
+    runId: RunId,
+    name: CaptainProfile.fields.name,
+    delivery: Schema.Literals(["started", "queued"]),
+    link: Schema.String,
+  }),
+  Schema.Struct({
+    reply: CaptainActivityItem,
+  }),
+]);
+export type CaptainConsultResult = typeof CaptainConsultResult.Type;

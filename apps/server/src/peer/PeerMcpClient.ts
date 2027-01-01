@@ -11,17 +11,23 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as CaptainRouting from "../home/CaptainRouting.ts";
 import * as ToolFailures from "../mcp/ToolFailures.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /** The only MCP protocol version a T3 Code `/mcp` registers. */
 const PROTOCOL_VERSION = "2025-06-18";
+export const expectedLaunchLink = Context.Reference<string | undefined>(
+  "t3/peer/PeerMcpClient/expectedLaunchLink",
+  { defaultValue: () => undefined },
+);
 
 /** A title can be any length; the header carrying it stays well under HTTP header limits. */
 const SENDER_TITLE_MAX_LENGTH = 200;
@@ -62,7 +68,10 @@ export const KeepLinkExpiry = Context.Reference<boolean>("t3/peer/PeerMcpClient/
   defaultValue: () => false,
 });
 
+const TOOL_CALL_ID = 1;
 const ToolCallResponse = Schema.Struct({
+  jsonrpc: Schema.optional(Schema.Unknown),
+  id: Schema.optional(Schema.Unknown),
   result: Schema.optional(
     Schema.Struct({
       content: Schema.Array(
@@ -77,7 +86,11 @@ const ToolCallResponse = Schema.Struct({
 const decodeToolCallResponse = Schema.decodeUnknownEffect(Schema.fromJsonString(ToolCallResponse));
 const decodeFailure = Schema.decodeUnknownOption(
   Schema.fromJsonString(
-    Schema.Struct({ code: OrchestratorMcpFailure.fields.code, message: Schema.String }),
+    Schema.Struct({
+      _tag: Schema.optional(Schema.String),
+      code: OrchestratorMcpFailure.fields.code,
+      message: Schema.String,
+    }),
   ),
 );
 
@@ -211,6 +224,7 @@ const responseJson = (contentType: string | undefined, text: string) =>
 
 const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   // One MCP session per peer and address, reused across calls. The peer keeps
@@ -311,6 +325,40 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       const resolved = yield* links.resolve(input.environmentId);
+      if (input.tool === "t3_thread_launch") {
+        const expected = yield* expectedLaunchLink;
+        if (expected !== undefined && expected !== DateTime.formatIso(resolved.link.linkedAt))
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "The link changed before launch. Check the original worker for this job.",
+          });
+      }
+      const answering = input.tool === "t3_pending_request" && input.arguments.action === "respond";
+      const task = input.tool === "t3_captain" && input.arguments.task !== undefined;
+      if (task && (resolved.capabilities.captainRouting !== true || Option.isNone(sql)))
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Captain task routing requires updated servers on both machines.",
+        });
+      if (
+        (input.tool === "t3_captain" || input.tool === "t3_captain_answer") &&
+        (resolved.capabilities.captains !== true ||
+          resolved.link.access !== "full-access" ||
+          ((input.arguments.role !== undefined ||
+            input.arguments.task !== undefined ||
+            (input.tool === "t3_captain_answer" &&
+              input.arguments.clientRequestId !== undefined)) &&
+            resolved.capabilities.captainProjects !== true) ||
+          // Older rosters combine decisions from every Home. Direct consultations already use the pair.
+          (input.tool === "t3_captain" &&
+            input.arguments.threadId === undefined &&
+            resolved.capabilities.captainHome !== true))
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Private consultations require an updated peer and a full-access link.",
+        });
+      }
       const callHeaders = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
         ...((yield* KeepLinkExpiry) ? { [McpInvocationContext.KEEP_LINK_EXPIRY_HEADER]: "1" } : {}),
@@ -336,13 +384,23 @@ const make = Effect.gen(function* () {
         ),
       };
       const sessionKey = `${input.environmentId} ${resolved.url}`;
+      const checkWorker =
+        task && Option.isSome(sql)
+          ? CaptainRouting.requireLink(yield* environment.getEnvironmentId, resolved.link).pipe(
+              Effect.provideService(SqlClient.SqlClient, sql.value),
+              Effect.mapError(
+                (error) =>
+                  new OrchestratorMcpFailure({ code: "capability_denied", message: error.message }),
+              ),
+            )
+          : Effect.void;
       const callOnce = (sessionId: string) =>
         post(
           resolved.url,
           resolved.token,
           {
             jsonrpc: "2.0",
-            id: 1,
+            id: TOOL_CALL_ID,
             method: "tools/call",
             params: { name: input.tool, arguments: input.arguments },
           },
@@ -363,11 +421,21 @@ const make = Effect.gen(function* () {
       if (existing === undefined) {
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
       }
-      let response = yield* callOnce(sessionId);
+      const send = Effect.fnUntraced(function* (session: string) {
+        yield* checkWorker;
+        const pending = answering ? yield* CaptainRouting.attempt : undefined;
+        if (input.tool === "t3_captain" || answering) yield* CaptainRouting.dispatchStarted;
+        const response = yield* callOnce(session);
+        // The session rejected the call before the handler ran. A dropped
+        // response or gateway error gives no such guarantee.
+        if (pending && [401, 403, 404].includes(response.status)) pending.started = false;
+        return response;
+      });
+      let response = yield* send(sessionId);
       if (response.status === 404) {
         const renewed = yield* openSession(resolved, callHeaders);
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
-        response = yield* callOnce(renewed);
+        response = yield* send(renewed);
       }
       if (response.status === 401) {
         return yield* new OrchestratorMcpFailure({
@@ -412,6 +480,23 @@ const make = Effect.gen(function* () {
       if (body.result.isError === true) {
         // A refusal keeps the peer's own code, so the agent sees why it was refused.
         const refused = decodeFailure(text);
+        // Only the authenticated worker knows whether setup failed before dispatch.
+        // Old peers, transport failures and generic refusals leave the reservation intact.
+        if (
+          body.jsonrpc === "2.0" &&
+          body.id === TOOL_CALL_ID &&
+          body.result.content.length === 1 &&
+          body.result.content[0]?.type === "text" &&
+          refused._tag === "Some" &&
+          refused.value._tag === "OrchestratorMcpFailure" &&
+          ((input.tool === "t3_captain" &&
+            (task || input.arguments.message !== undefined) &&
+            refused.value.code === "captain_not_dispatched") ||
+            (answering && refused.value.code === "invalid_request"))
+        ) {
+          const current = yield* CaptainRouting.attempt;
+          if (current) current.started = false;
+        }
         return Result.fail(
           refused._tag === "Some"
             ? ToolFailures.atStage(

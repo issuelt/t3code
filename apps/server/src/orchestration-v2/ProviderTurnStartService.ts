@@ -142,6 +142,8 @@ import {
   stoppedDelegatedTasksNote,
   stoppedPullRequestWatchesNote,
 } from "./RestartBackgroundNote.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import { encodeActivity } from "../home/homeDelivery.ts";
 import { isHomeThreadId } from "@t3tools/contracts/home";
 import { homeSessionRollReason } from "./homeSessionRoll.ts";
 
@@ -565,6 +567,7 @@ export const layer: Layer.Layer<
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
+    const captainSql = yield* Effect.serviceOption(SqlClient.SqlClient);
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
@@ -1345,6 +1348,27 @@ export const layer: Layer.Layer<
       if (projection.thread.deletedAt != null || run.status !== "starting") {
         return;
       }
+      captureStartingRun(run);
+      if (isHomeThreadId(threadId) && Option.isSome(captainSql)) {
+        // A recovered or queued run can start without passing through WebSocket intake.
+        const [fence] = yield* captainSql.value<{
+          state: string;
+          deadline: number;
+          reason: string | null;
+        }>`
+          SELECT state,deadline,reason FROM home_failover WHERE json_extract(config,'$.homeThreadId')=${threadId}`.pipe(
+          Effect.mapError((cause) => new ProviderTurnStartError({ runId, cause })),
+        );
+        if (
+          fence &&
+          fence.state !== "promoted" &&
+          (fence.state !== "active" || fence.deadline <= (yield* DateTime.now).epochMilliseconds)
+        )
+          return yield* new ProviderTurnStartError({
+            runId,
+            cause: fence.reason ?? "Home paused until the backup confirms ownership.",
+          });
+      }
       const resolvePolicy = runtimePolicy
         .resolve({ thread: projection.thread, modelSelection: run.modelSelection })
         .pipe(Effect.result);
@@ -1359,7 +1383,6 @@ export const layer: Layer.Layer<
           return { retryCheckout: { thread: projection.thread, policyPaths } };
         }
       }
-      captureStartingRun(run);
       const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
       const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
       const providerThread = projection.providerThreads.find(
@@ -2454,19 +2477,47 @@ export const layer: Layer.Layer<
         session,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
+      const role =
+        Option.isSome(captainSql) &&
+        !slashCommand &&
+        !goalCommand &&
+        !isProviderCommand(providerMessage)
+          ? yield* captainSql.value<{
+              active: number;
+              name: string;
+              job: string;
+              role: string;
+            }>`SELECT active,name,job,role FROM captains WHERE thread_id=${projection.thread.id}`.pipe(
+              Effect.map((rows) => rows[0]),
+              Effect.orElseSucceed(() => undefined),
+            )
+          : undefined;
+      const responsibility =
+        role?.role === "coordinator"
+          ? "You are this project's coordinator. Keep its context, plan the work, use delegate_task for implementation workers in this project and verify their results."
+          : role?.role === "technical"
+            ? "You are Technical CoS, separate from Home. Advise on engineering decisions, infrastructure and technical work across projects. Home instructions in this directory apply only to Home."
+            : "";
+      const brief =
+        role === undefined
+          ? ""
+          : role.active === 0
+            ? "You are no longer a captain. Reply normally."
+            : `You are captain ${encodeActivity(role.name)}. ${responsibility} Your job is ${encodeActivity(role.job)}. This is the user's public chat. Coordinate your threads and check their results. Keep routine coordination private via t3_captain. Share only meaningful results, decisions or blockers. Leave approvals and questions for the user when needed. Direct user instructions take precedence.`;
       const request =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
       // Added here, not to the stored wake: the snooze can start or end while the wake is queued.
       const wakeSource = providerMessage.notification?.source;
-      const userText =
+      const wakeRequest =
         wakeSource?.kind === "monitor" &&
         wakeSource.pullRequest !== undefined &&
         projection.thread.snoozedUntil != null &&
         DateTime.formatIso(projection.thread.snoozedUntil) === INDEFINITE_SNOOZE_UNTIL
           ? `${request}\n\n${SNOOZED_WAKE_NOTE}`
           : request;
+      const userText = (brief ? `[T3 Code: ${brief}]\n\n` : "") + wakeRequest;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.
       const earlierRuns = projection.runs.filter((source) => source.ordinal < followUp.ordinal);

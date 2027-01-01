@@ -1,6 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { useAppActive } from "../../lib/appState";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useHomeRouteVisible } from "./home-route-visibility";
+import { useCaptainUI } from "./CaptainControls";
+import { rosterHostAtom, useRosterEnvironment } from "./captainClient";
+import { CaptainShelf } from "./CaptainShelf";
 import { useGT } from "gt-react-native";
 import { View } from "react-native";
 
@@ -16,19 +22,30 @@ import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
 import { workspaceConnections } from "../../state/workspace";
 
-const homeShortcutsAtom = createHomeShortcutsAtom({
+export const homeShortcutsAtom = createHomeShortcutsAtom({
   environmentsAtom: workspaceConnections.environmentsAtom,
   settingsValueAtom: serverEnvironment.settingsValueAtom,
   threadShellAtom: environmentThreadShells.threadShellAtom,
 });
 
 export function HomeShortcuts(props: {
+  readonly visible?: boolean;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedThreadKey: string | null;
   readonly onSelectThread: (thread: EnvironmentThreadShell) => void;
 }) {
   const gt = useGT();
+  const visible = useHomeRouteVisible();
+  const active = useAppActive();
+  const select = useSelectWorkspaceDetail();
+  const ui = useCaptainUI();
   const shortcuts = useAtomValue(homeShortcutsAtom);
+  const expanded = useRosterEnvironment(
+    shortcuts,
+    props.selectedEnvironmentId,
+    props.selectedThreadKey,
+    (props.visible ?? visible) && active,
+  );
   return (
     <View>
       {shortcuts
@@ -40,7 +57,7 @@ export function HomeShortcuts(props: {
         .map(({ label, connectionState, thread }) => {
           const key = scopedThreadKey(thread.environmentId, thread.id);
           const selected = props.selectedThreadKey === key;
-          return (
+          const fallback = (
             <RowPressable
               key={key}
               accessibilityRole="button"
@@ -60,7 +77,10 @@ export function HomeShortcuts(props: {
                       candidate.thread.environmentId === thread.environmentId &&
                       candidate.thread.id === thread.id,
                   );
-                if (current) props.onSelectThread(current.thread);
+                if (current) {
+                  appAtomRegistry.set(rosterHostAtom, current.thread.environmentId);
+                  props.onSelectThread(current.thread);
+                }
               }}
             >
               <SymbolView name="house" size={20} tintColorClassName="accent-icon" />
@@ -71,6 +91,27 @@ export function HomeShortcuts(props: {
                 <ConnectionStatusDot state={connectionState} pulse={false} size={6} />
               )}
             </RowPressable>
+          );
+          if (!(props.visible ?? visible) || !active || thread.environmentId !== expanded)
+            return fallback;
+          return (
+            <CaptainShelf
+              key={key}
+              {...ui}
+              home={{ environmentId: thread.environmentId, threadId: thread.id }}
+              selectedKey={props.selectedThreadKey}
+              label={label}
+              fallback={fallback}
+              open={(ref) => {
+                const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+                if (shell) props.onSelectThread(shell);
+                else
+                  select({
+                    name: "Thread",
+                    params: { environmentId: ref.environmentId, threadId: ref.threadId },
+                  });
+              }}
+            />
           );
         })}
     </View>

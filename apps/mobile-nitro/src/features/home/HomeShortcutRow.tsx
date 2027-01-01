@@ -1,9 +1,15 @@
+import { useAtomSet } from "@effect/atom-react";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { rosterHostAtom } from "../../../../mobile/src/features/home/captainClient.ts";
+import { CaptainShelf } from "../../../../mobile/src/features/home/CaptainShelf.tsx";
+import { useAppForeground, useIsFocused } from "../../lib/screenState.ts";
+import { useCaptainUI } from "./CaptainControls.tsx";
 import { useMessages } from "../../i18n/messages.ts";
 import { selectSplitDetail, useSplitRole } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
@@ -28,6 +34,8 @@ export function HomeShortcutRow(props: {
   readonly label: string;
   readonly connectionState: EnvironmentConnectionPhase;
   readonly selected: boolean;
+  readonly expanded: boolean;
+  readonly selectedKey: string | null;
   readonly sidebarPane: boolean;
 }) {
   const theme = useTheme();
@@ -41,20 +49,27 @@ export function HomeShortcutRow(props: {
     : props.sidebarPane
       ? theme.drawerForeground
       : theme.foreground;
-  const open = () => {
-    const ref = { environmentId: props.environmentId, threadId: props.threadId };
+  const focused = useIsFocused();
+  const active = useAppForeground();
+  const ui = useCaptainUI();
+  const selectHost = useAtomSet(rosterHostAtom);
+  const home = { environmentId: props.environmentId, threadId: props.threadId };
+  const open = (ref: ScopedThreadRef, title: string) => {
     const release = warmThread(ref);
     selectSplitDetail<DetailRoutes, "Thread">(navigation, splitRole, "Thread", {
       ...ref,
-      title: props.label,
+      title,
       subtitle: "",
     });
     setTimeout(release, 1000);
   };
-  return (
+  const fallback = (
     <View {...(props.sidebarPane ? { layout: SIDEBAR_ROW_LAYOUT } : {})}>
       <Pressable
-        onPress={open}
+        onPress={() => {
+          selectHost(home.environmentId);
+          open(home, props.label);
+        }}
         {...(connected ? {} : { accessibilityTitle: m(msg`${{ label: props.label }}, Offline`) })}
         layout={props.sidebarPane ? SIDEBAR_SLIM_CONTAINER_LAYOUT : SLIM_CONTAINER_LAYOUT}
         style={
@@ -83,5 +98,17 @@ export function HomeShortcutRow(props: {
         {connected ? null : <StatusDot phase={props.connectionState} size={6} />}
       </Pressable>
     </View>
+  );
+  if (!focused || !active || !connected || !props.expanded) return fallback;
+  return (
+    <CaptainShelf
+      key={props.environmentId + ":" + props.threadId}
+      {...ui}
+      home={home}
+      selectedKey={props.selectedKey}
+      open={open}
+      label={props.label}
+      fallback={fallback}
+    />
   );
 }

@@ -33,6 +33,7 @@ export const HomeWatchEvent = Schema.Struct({
   environmentLabel: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
   threadId: ThreadId,
   title: Schema.String.check(Schema.isMaxLength(300)),
+  captain: Schema.optional(Schema.Boolean),
   kind: HomeWatchEventKind,
   runId: Schema.optional(RunId),
   attentionKeys: Schema.optional(Schema.Array(Schema.String)),

@@ -96,6 +96,8 @@ export interface ResolvedPeerLink {
   readonly capabilities: ExecutionEnvironmentCapabilities;
 }
 
+export type ListedPeer = PeerLinkSummary & { readonly supportsCaptainTasks?: boolean };
+
 /** What a link's session is called in the peer's Connections, before this environment's label. */
 export const LINK_CLIENT_NAME_PREFIX = "T3 Code · ";
 
@@ -118,7 +120,7 @@ export class PeerLinks extends Context.Service<
     readonly linkUnlessLinked: (
       input: PeerLinkCreateInput,
     ) => Effect.Effect<{ readonly link: PeerLink; readonly alreadyLinked: boolean }, PeerLinkError>;
-    readonly list: Effect.Effect<ReadonlyArray<PeerLinkSummary>, PeerLinkError>;
+    readonly list: Effect.Effect<ReadonlyArray<ListedPeer>, PeerLinkError>;
     /** One link as `list` shows it, asking only that peer. */
     readonly summary: (
       environmentId: EnvironmentId,
@@ -782,7 +784,7 @@ const make = Effect.gen(function* () {
   const statusOf = Effect.fn("PeerLinks.statusOf")(function* (
     link: PeerLink,
     now: DateTime.Utc,
-  ): Effect.fn.Return<PeerLinkSummary> {
+  ): Effect.fn.Return<ListedPeer> {
     const expired = DateTime.isLessThanOrEqualTo(link.expiresAt, now);
     if (disabled !== undefined) {
       return { ...link, status: expired ? "expired" : "unreachable", lastError: disabled };
@@ -798,7 +800,16 @@ const make = Effect.gen(function* () {
       ),
     ).pipe(Effect.timeoutOption(LIST_PROBE_TIMEOUT), Effect.orElseSucceed(Option.none));
     if (Option.isNone(answered)) return { ...link, status: "unreachable" };
-    return { ...(yield* withLabel(link, answered.value.label)), status: "reachable" };
+    const { capabilities, label } = answered.value;
+    return {
+      ...(yield* withLabel(link, label)),
+      status: "reachable",
+      supportsCaptainTasks:
+        capabilities.captains === true &&
+        capabilities.captainHome === true &&
+        capabilities.captainProjects === true &&
+        capabilities.captainRouting === true,
+    };
   });
 
   const list: PeerLinks["Service"]["list"] = Effect.gen(function* () {

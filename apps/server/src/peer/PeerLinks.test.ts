@@ -526,12 +526,9 @@ it.effect("resolves a link at its answering address without waiting out a sleepi
       });
 
       yield* Ref.set(b.asleep, true);
-      const first = yield* a.links.resolve(box.environmentId).pipe(Effect.forkScoped);
-      yield* Queue.take(b.unanswered);
-      yield* TestClock.adjust(Duration.seconds(3));
-      expect((yield* Fiber.join(first)).url).toBe(elsewhere);
-
-      // The clock no longer moves: a resolve that probes the sleeping address first never returns.
+      // Keep the clock frozen for both calls. Advancing it can time out even
+      // the healthy address before its real HTTP response reaches the client.
+      expect((yield* a.links.resolve(box.environmentId)).url).toBe(elsewhere);
       expect((yield* a.links.resolve(box.environmentId)).url).toBe(elsewhere);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
