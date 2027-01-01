@@ -1205,7 +1205,7 @@ it.effect.each([false, true])(
         coordinator: { ...choice, enabled: true, threadId: ThreadId.make("captain:missing") },
       });
       const dispatch = Effect.gen(function* () {
-        yield* routing.select(actor, task, true, null);
+        yield* routing.select(actor, task, true, null, () => Effect.succeed(choice.key));
         return yield* service.consult(actor, task);
       });
       const key = encodeActivity(["t3_captain", task.clientRequestId]);

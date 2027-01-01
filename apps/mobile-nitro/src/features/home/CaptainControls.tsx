@@ -235,6 +235,7 @@ export function useCaptainUI() {
     provider: m(msg("Connect a provider first.")),
 
     projects: m(msg("Projects")),
+    openThread: m(msg("Open thread")),
     enableCoordinator: m(msg("Enable coordinator")),
     disableCoordinator: m(msg("Disable coordinator")),
     replaceCoordinator: m(msg("Replace deleted coordinator")),

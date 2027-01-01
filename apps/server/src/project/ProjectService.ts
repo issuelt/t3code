@@ -568,10 +568,23 @@ export const make = Effect.gen(function* () {
     function* (projectId, options) {
       const row = yield* readRow(projectId, options);
       if (Option.isNone(row)) return Option.none();
+      if (!options?.resolveRepository) return Option.some(yield* hydrate(row.value));
+      if (row.value.deletedAt || row.value.archivedAt)
+        return Option.some(toProject(row.value, null));
+      const { workspaceRoot } = row.value;
+      const repositoryIdentity = yield* projectEnrichment
+        .verifyRepositoryIdentity(workspaceRoot)
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProjectOperationError({ operation: "read-project", projectId, cause }),
+          ),
+        );
       return Option.some(
-        yield* options?.resolveRepository && row.value.deletedAt === null
-          ? catalogProject(row.value)
-          : hydrate(row.value),
+        toProject(row.value, {
+          ...(yield* projectEnrichment.peek(workspaceRoot)),
+          repositoryIdentity,
+          repositoryIdentityResolved: true,
+        }),
       );
     },
   );

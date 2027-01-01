@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { CaptainReceiptsInput } from "@t3tools/contracts/captainRouting";
 import * as DateTime from "effect/DateTime";
+import type * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -280,36 +281,50 @@ it.effect(
         enabled: false,
         threadId: null,
       };
+      const resolveKey = (ref: typeof host) =>
+        Effect.succeed(
+          [local, host].some(
+            (m) => m.environmentId === ref.environmentId && m.projectId === ref.projectId,
+          )
+            ? reservation.key
+            : undefined,
+        );
       const save = (coordinator: typeof reservation | typeof enabled) =>
         routing.configure({ homeThreadId: home.threadId, coordinator });
       const enabled = { ...reservation, enabled: true, threadId: ThreadId.make("captain:shared") };
       yield* save(reservation);
       yield* save({ ...reservation, host: local }).pipe(Effect.flip);
-      yield* routing.select(home, project, true, null).pipe(Effect.flip);
+      yield* routing.select(home, project, true, null, resolveKey).pipe(Effect.flip);
       yield* save(enabled);
       const resumed = yield* CaptainRouting.make;
       expect((yield* resumed.read()).coordinators).toEqual([enabled]);
       for (const member of [local, host]) {
-        const routed = yield* resumed.select(home, { ...project, ...member }, true, null);
+        const routed = yield* resumed.select(
+          home,
+          { ...project, ...member },
+          true,
+          null,
+          resolveKey,
+        );
         expect(routed.environmentId).toBe(there);
         expect(routed.coordinator).toEqual({
           projectId: host.projectId,
           threadId: enabled.threadId,
         });
       }
-      yield* resumed.select(home, project, false, null).pipe(Effect.flip);
+      yield* resumed.select(home, project, false, null, resolveKey).pipe(Effect.flip);
       yield* resumed
-        .select(home, { ...project, environmentId: there }, true, null)
+        .select(home, { ...project, environmentId: there }, true, null, resolveKey)
         .pipe(Effect.flip);
       peer = { ...link, status: "unreachable" };
       yield* resumed
-        .select(home, { ...project, clientRequestId: "new" }, true, null)
+        .select(home, { ...project, clientRequestId: "new" }, true, null, resolveKey)
         .pipe(Effect.flip);
       const disabled = (yield* save({ ...enabled, enabled: false })).coordinators![0]!;
       peer = link;
       // The second client's in-flight activation was based on the old reservation.
       expect((yield* Effect.result(save(enabled)))._tag).toBe("Failure");
-      yield* resumed.select(home, project, true, null).pipe(Effect.flip);
+      yield* resumed.select(home, project, true, null, resolveKey).pipe(Effect.flip);
       const recover = {
         homeThreadId: home.threadId,
         coordinator: { ...disabled, enabled: true, threadId: ThreadId.make("captain:replacement") },
@@ -321,9 +336,16 @@ it.effect(
       yield* resumed.configure(recover);
       yield* resumed.configure(recover);
       yield* save(enabled).pipe(Effect.flip);
-      expect((yield* resumed.select(home, project, true, null)).coordinator?.threadId).toBe(
-        recover.coordinator.threadId,
+      expect(
+        (yield* resumed.select(home, project, true, null, resolveKey)).coordinator?.threadId,
+      ).toBe(recover.coordinator.threadId);
+      const moved = { ...reservation, host: local, key: "other", members: [local] };
+      const updated = yield* resumed.configure(
+        { homeThreadId: home.threadId, coordinator: moved },
+        { resolveKey: () => Effect.succeed(moved.key) },
       );
+      expect(updated.coordinators).toHaveLength(2);
+      expect(updated.coordinators).toContainEqual(recover.coordinator);
     }).pipe(Effect.provide(layer(() => [peer])));
   },
 );
@@ -348,6 +370,33 @@ it.effect("resolves the cold host identity before another clone can reserve the 
       },
     );
     expect(saved.coordinators).toMatchObject([{ key, host }]);
+    const activation = {
+      ...reservation,
+      key,
+      enabled: true,
+      threadId: ThreadId.make("captain:stale"),
+    };
+    yield* routing
+      .configure(
+        { homeThreadId: home.threadId, coordinator: activation },
+        { resolveKey: () => Effect.succeed("different") },
+      )
+      .pipe(Effect.flip);
+    const failed = { ...host, projectId: ProjectId.make("missing") };
+    yield* routing
+      .configure(
+        {
+          homeThreadId: home.threadId,
+          coordinator: {
+            ...reservation,
+            key: JSON.stringify(["project", here, failed.projectId]),
+            host: failed,
+            members: [failed],
+          },
+        },
+        { resolveKey: () => Effect.undefined },
+      )
+      .pipe(Effect.flip);
     const other = { environmentId: there, projectId: ProjectId.make("late") };
     const competing = { ...reservation, key, host: other, members: [other] };
     yield* routing
@@ -398,4 +447,107 @@ it.effect(
         .pipe(Effect.flip);
       expect((yield* routing.read()).coordinators).toEqual([enabled]);
     }).pipe(Effect.provide(layer(() => [link]))),
+);
+
+it.effect("ignores an archived scoped project when reserving an unrelated Git coordinator", () =>
+  Effect.gen(function* () {
+    const routing = yield* CaptainRouting.make;
+    yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+    const host = { environmentId: there, projectId: project.projectId };
+    const old = { environmentId: there, projectId: ProjectId.make("archived") };
+    const reservation = {
+      key: JSON.stringify(["project", there, old.projectId]),
+      host: old,
+      members: [old],
+      enabled: false,
+      threadId: null,
+    };
+    yield* routing.configure({ homeThreadId: home.threadId, coordinator: reservation });
+    const key = JSON.stringify(["repo", "github.com/example/app", ""]);
+    const peers: PeerMcpClient.PeerMcpClient["Service"] = {
+      call: (input) => {
+        const id = input.arguments.projectId;
+        return Effect.succeed({
+          id,
+          title: "App",
+          workspaceRoot: "/work",
+          scripts: [],
+          defaultModelSelection: null,
+          deletedAt: null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+          updatedAt: "2026-10-01T00:00:00.000Z",
+          archivedAt: id === "archived" ? "2026-10-02T00:00:00.000Z" : null,
+          repositoryIdentity:
+            id === "archived"
+              ? null
+              : {
+                  canonicalKey: "github.com/example/app",
+                  rootPath: "/work",
+                  locator: {
+                    source: "git-remote" as const,
+                    remoteName: "origin",
+                    remoteUrl: "https://github.com/example/app.git",
+                  },
+                },
+        });
+      },
+    };
+    const next = yield* routing.configure(
+      { homeThreadId: home.threadId, coordinator: { ...reservation, key, host, members: [host] } },
+      {
+        resolveKey: (ref) =>
+          CaptainRouting.resolveProjectKey(
+            undefined,
+            peers,
+            { ...home, title: "Home" },
+            { runtimeMode: "full-access", interactionMode: "default" },
+            ref,
+          ),
+      },
+    );
+    expect(next.coordinators).toHaveLength(2);
+  }).pipe(Effect.provide(layer(() => [link]))),
+);
+
+it.effect("isolates the same repository in two unlinked T3 databases", () =>
+  Effect.gen(function* () {
+    const first = yield* CaptainRouting.make.pipe(
+      Effect.provide(yield* Layer.build(layer(() => []))),
+    );
+    const second = yield* CaptainRouting.make.pipe(
+      Effect.provide(yield* Layer.build(layer(() => []))),
+    );
+    const host = { environmentId: here, projectId: project.projectId };
+    const choice = {
+      key: JSON.stringify(["repo", "github.com/example/app", ""]),
+      host,
+      members: [host],
+      enabled: false,
+      threadId: null,
+    };
+    const resolveKey = () => Effect.succeed(choice.key);
+    for (const [routing, id] of [
+      [first, "one"],
+      [second, "two"],
+    ] as const) {
+      expect((yield* routing.read()).coordinators).toEqual([]);
+      yield* routing.configure(
+        { homeThreadId: home.threadId, coordinator: choice },
+        { resolveKey },
+      );
+      yield* routing.configure(
+        {
+          homeThreadId: home.threadId,
+          coordinator: { ...choice, enabled: true, threadId: ThreadId.make(id) },
+        },
+        { resolveKey },
+      );
+    }
+    expect(
+      (yield* first.select(home, project, false, null, resolveKey)).coordinator?.threadId,
+    ).toBe("one");
+    expect(
+      (yield* second.select(home, project, false, null, resolveKey)).coordinator?.threadId,
+    ).toBe("two");
+  }).pipe(Effect.scoped),
 );

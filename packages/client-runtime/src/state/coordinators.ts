@@ -28,6 +28,7 @@ export interface CoordinatorProject {
   members: ScopedProjectRef[];
   hosts: ScopedProjectRef[];
   route: CoordinatorRoute | undefined;
+  hostPresent: boolean;
 }
 
 export function visibleCaptain(
@@ -85,41 +86,61 @@ export function coordinatorProjects(
     );
   });
   // Index both identities before grouping: a clone can appear before the original host.
-  const byMember = new Map<string, CoordinatorRoute>();
+  const byHost = new Map<string, CoordinatorRoute>();
   const byKey = new Map<string, CoordinatorRoute>();
   for (const route of routing.coordinators ?? []) {
     byKey.set(route.key, route);
-    for (const member of route.members) byMember.set(coordinatorProjectKey(member), route);
+    byHost.set(coordinatorProjectKey(route.host), route);
   }
   const rows = active.map((p) => {
     const scoped = coordinatorProjectKey({ environmentId: p.environmentId, projectId: p.id });
-    const member = byMember.get(scoped);
+    const hosted = byHost.get(scoped);
     const repo = coordinatorRepositoryKey(p);
-    if (member && repo && !byKey.has(repo) && member.key === scoped) byKey.set(repo, member);
-    return { p, member, key: repo ?? scoped };
+    if (repo && hosted?.key === scoped && !byKey.has(repo)) byKey.set(repo, hosted);
+    return { p, hosted, key: repo ?? scoped };
   });
-  for (const { p, member, key } of rows) {
+  for (const { p, hosted, key } of rows) {
     const worker = workers.get(p.environmentId)!;
     const ref = { environmentId: p.environmentId, projectId: p.id };
-    const route = member ?? byKey.get(key);
+    const route = byKey.get(key);
     const group: CoordinatorProject = groups.get(route?.key ?? key) ?? {
       key: route?.key ?? key,
       title: p.title,
       members: [],
       hosts: [],
+      hostPresent: false,
       route,
     };
     group.members.push(ref);
-    if (
-      worker.eligible &&
-      worker.online &&
-      writable.has(p.environmentId) &&
-      (!route || (route.host.environmentId === p.environmentId && route.host.projectId === p.id))
-    )
+    if (route && hosted === route) group.hostPresent = true;
+    if (worker.eligible && worker.online && writable.has(p.environmentId) && hosted === route)
       group.hosts.push(ref);
     groups.set(group.key, group);
   }
   return [...groups.values()].filter((g) => g.route || g.hosts.length);
+}
+
+// A .245 install may have pinned one coordinator per clone. Keep those conversations
+// reachable without presenting the old profiles as additional active coordinators.
+export function partitionCaptains(
+  captains: readonly Captain[],
+  groups: readonly CoordinatorProject[],
+) {
+  const profiles: Captain[] = [];
+  const history: Captain[] = [];
+  for (const c of captains) {
+    const route =
+      c.role === "coordinator" &&
+      groups.find(
+        (g) =>
+          g.route?.enabled &&
+          g.members.some((m) => m.environmentId === c.environmentId && m.projectId === c.projectId),
+      )?.route;
+    if (!route) profiles.push(c);
+    else if (route.host.environmentId !== c.environmentId || route.threadId !== c.threadId)
+      history.push(c);
+  }
+  return { profiles, history };
 }
 
 type Command<I, A, E> = AtomCommand<{ environmentId: EnvironmentId; input: I }, A, E>;

@@ -137,6 +137,7 @@ export const coordinatorRoutes = Effect.fn("CaptainRouting.routes")(function* (
   return yield* Effect.forEach(rows, (row) => decodeRoute(row.route_json));
 }, Effect.mapError(storage));
 
+// Only inactive projects return undefined. A verified plain folder has its own scoped key.
 type ResolveKey = (
   ref: ScopedProjectRef,
 ) => Effect.Effect<string | undefined, HomeUnavailableError>;
@@ -151,23 +152,29 @@ export const resolveProjectKey = Effect.fn("CaptainRouting.resolveProjectKey")(
   ) {
     let project: Project | undefined;
     if (environmentId === sender.environmentId) {
-      if (projects)
-        project = Option.getOrUndefined(
-          yield* projects.getById(projectId, { resolveRepository: true }),
-        );
+      if (!projects) return yield* storage();
+      project = Option.getOrUndefined(
+        yield* projects.getById(projectId, { resolveRepository: true }),
+      );
     } else {
       project = yield* peers.call({
         environmentId,
         tool: "t3_project_read",
+        coordinatorLookup: true,
         arguments: { projectId },
         limits,
         sender,
         success: Project,
       });
     }
-    if (!project || project.id !== projectId || project.deletedAt || project.archivedAt)
-      return yield* new HomeUnavailableError({ message: "Choose an active project." });
-    return coordinatorRepositoryKey(project);
+    if (!project) return undefined;
+    if (project.id !== projectId) return yield* storage();
+    if (project.deletedAt || project.archivedAt) return undefined;
+    if (project.repositoryIdentity === null)
+      return coordinatorProjectKey({ environmentId, projectId });
+    const key = coordinatorRepositoryKey(project);
+    if (!key) return yield* storage();
+    return key;
   },
   (effect) =>
     effect.pipe(
@@ -261,15 +268,15 @@ export const make = Effect.gen(function* () {
       }
       // The app may not have received repository enrichment yet. Resolve it before any launch.
       let key = route.key;
-      if (!threadId && home?.resolveKey) {
+      if ((enabled || !threadId) && home?.resolveKey) {
         const scoped = coordinatorProjectKey(host);
         const verified = yield* home.resolveKey(host);
-        if (key !== scoped && key !== verified)
+        if (!verified || (key !== scoped && key !== verified))
           return yield* new HomeUnavailableError({
             message: "The project's repository changed. Refresh Home.",
           });
-        key = verified ?? scoped;
-        if (verified) {
+        key = verified;
+        if (verified !== scoped) {
           const routes = yield* coordinatorRoutes(sql, here);
           if (!routes.some((route) => route.key === verified)) {
             const existing = yield* findScopedRoute(routes, verified, home.resolveKey);
@@ -293,10 +300,8 @@ export const make = Effect.gen(function* () {
                     (previous.enabled ||
                       !enabled ||
                       input.replacesThreadId !== previous.threadId)))) ||
-              saved.some(
-                (r) =>
-                  r.key !== key && r.members.some((a) => members.some((b) => sameProject(a, b))),
-              )
+              // A member can change repositories. Only the host owns a conversation.
+              saved.some((r) => r.key !== key && sameProject(r.host, host))
             )
               return yield* new HomeUnavailableError({
                 message: "This project already has a different coordinator. Refresh Home.",
@@ -389,29 +394,32 @@ export const make = Effect.gen(function* () {
       return yield* new HomeUnavailableError({ message: "Only local Home can route a task." });
     const routes = input.projectId ? yield* coordinatorRoutes(sql, here) : [];
     const origin = environmentId ?? here;
-    let route = routes.find((r) =>
-      r.members.some((m) => m.environmentId === origin && m.projectId === input.projectId),
-    );
-    // A clone may have joined after opt-in. Resolve it at dispatch without changing membership.
-    if (
-      !route &&
-      input.projectId &&
-      resolveKey &&
-      routes.length &&
-      (origin === here || allowLinks)
-    ) {
-      const key = yield* resolveKey({ environmentId: origin, projectId: input.projectId });
+    let route: CoordinatorRoute | undefined;
+    // Membership is a snapshot at opt-in. Either checkout can have changed remotes since then.
+    if (input.projectId && resolveKey && routes.length && (origin === here || allowLinks)) {
+      const ref = { environmentId: origin, projectId: input.projectId };
+      const key = yield* resolveKey(ref);
       if (key) {
-        const matching =
-          routes.find((r) => r.key === key) ??
-          (yield* findScopedRoute(
+        const direct = routes.find((r) => r.key === key);
+        let matching = direct;
+        if (direct) {
+          if (
+            (!allowLinks && direct.host.environmentId !== here) ||
+            (!sameProject(ref, direct.host) && (yield* resolveKey(direct.host)) !== key)
+          )
+            matching = undefined;
+        } else if (key !== coordinatorProjectKey(ref)) {
+          matching = yield* findScopedRoute(
             routes.filter((r) => allowLinks || r.host.environmentId === here),
             key,
             resolveKey,
-          ));
+          );
+        }
         // Recheck after any peer lookup in case another client just disabled the coordinator.
         if (matching)
-          route = (yield* coordinatorRoutes(sql, here)).find((r) => r.key === matching.key);
+          route = (yield* coordinatorRoutes(sql, here)).find(
+            (r) => r.key === matching.key && sameProject(r.host, matching.host),
+          );
       }
     }
     if (role === "coordinator" && (!route?.enabled || !route.threadId))

@@ -237,6 +237,7 @@ const serveOrchestrationHttp = (
               request: () => Effect.void,
               getAvailable: () => Effect.succeed(empty),
               readRepositoryIdentity: () => Effect.succeed(null),
+              verifyRepositoryIdentity: () => Effect.succeed(null),
               invalidate: () => Effect.void,
               refreshRepositoryIdentity: () => Effect.void,
               subscribeChanges: PubSub.subscribe(changes),

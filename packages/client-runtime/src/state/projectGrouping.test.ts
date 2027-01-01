@@ -633,6 +633,44 @@ it("excludes three No project roots and Home, and only shares a coordinator acro
       },
     ],
   };
+  const prior = {
+    ...routing,
+    coordinators: [{ ...saved.coordinators[0]!, members: first.members }],
+  };
+  const repointed = all.map((p) =>
+    p.id === "app" && p.environmentId === environmentId
+      ? {
+          ...p,
+          repositoryIdentity: {
+            ...repositoryIdentity,
+            rootPath: "/repo",
+            canonicalKey: "github.com/other/app",
+          },
+        }
+      : p,
+  );
+  const moved = coordinatorProjects(repointed, configs, prior, new Set(ids));
+  expect(moved.find((g) => g.route)?.members).toEqual([host]);
+  expect(moved.find((g) => !g.route)?.members).toHaveLength(2);
+  const movedHost = coordinatorProjects(
+    all.map((p) =>
+      p.id === "app" && p.environmentId === host.environmentId
+        ? {
+            ...p,
+            repositoryIdentity: {
+              ...repositoryIdentity,
+              rootPath: "/repo",
+              canonicalKey: "github.com/other/app",
+            },
+          }
+        : p,
+    ),
+    configs,
+    prior,
+    new Set(ids),
+  );
+  expect(movedHost.find((g) => g.route)).toMatchObject({ hosts: [], hostPresent: false });
+  expect(movedHost.find((g) => !g.route)?.hosts.map((h) => h.environmentId)).toEqual([ids[2]]);
   const cold = {
     ...saved,
     coordinators: [

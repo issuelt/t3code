@@ -478,6 +478,7 @@ it.effect(
       delivery: "started" as const,
       link: "thread",
     });
+    let repointed: ProjectId | null = null;
     const clone = (id: ProjectId) => ({
       id,
       title: "App",
@@ -489,7 +490,8 @@ it.effect(
       scripts: [],
       workspaceRoot: id === "nested" ? "/clone/nested" : "/clone",
       repositoryIdentity: {
-        canonicalKey: id === "other" ? "github.com/other/app" : "github.com/example/app",
+        canonicalKey:
+          id === "other" || id === repointed ? "github.com/other/app" : "github.com/example/app",
         rootPath: "/clone",
         locator: {
           source: "git-remote" as const,
@@ -654,6 +656,13 @@ it.effect(
         projectId: host.projectId,
         threadId: coordinator.threadId,
       });
+      for (const id of [local.projectId, host.projectId]) {
+        repointed = id;
+        const stale = { ...request, clientRequestId: "repointed:" + id };
+        expect((yield* send(stale)).isError).toBe(true);
+        expect(forwarded).toHaveLength(5);
+      }
+      repointed = null;
       expect((yield* service.read()).coordinators).toEqual([coordinator]);
       yield* service.configure({ homeThreadId, coordinator: { ...coordinator, enabled: false } });
       expect((yield* send({ ...request, clientRequestId: "disabled" })).isError).toBe(true);

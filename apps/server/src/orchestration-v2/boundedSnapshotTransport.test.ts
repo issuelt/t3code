@@ -116,6 +116,7 @@ const layerNoopProjectEnrichment = Layer.effect(
       request: () => Effect.void,
       getAvailable: () => Effect.succeed(noopEnrichment),
       readRepositoryIdentity: () => Effect.succeed(null),
+      verifyRepositoryIdentity: () => Effect.succeed(null),
       invalidate: () => Effect.void,
       refreshRepositoryIdentity: () => Effect.void,
       subscribeChanges: PubSub.subscribe(changes),

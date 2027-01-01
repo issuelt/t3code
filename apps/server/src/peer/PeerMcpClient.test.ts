@@ -512,6 +512,7 @@ it.effect.each([false, true])("keeps ambiguous captain IDs (private %s)", (isPri
 it.effect("refuses private payloads before transport on old or restricted links", () =>
   Effect.gen(function* () {
     const consultations = [
+      { tool: "t3_project_read", coordinatorLookup: true, arguments: { projectId: "clone" } },
       { tool: "t3_captain", arguments: { threadId: "captain", message: "secret" } },
       { tool: "t3_captain_answer", arguments: { homeThreadId: "home:one", history: "secret" } },
     ];

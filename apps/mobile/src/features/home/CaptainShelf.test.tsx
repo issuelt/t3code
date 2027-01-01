@@ -72,7 +72,7 @@ function Row({ title, onPress, disabled, activity, danger, selected }: CaptainRo
   );
 }
 
-function setup(selectedKey: string | null = null) {
+function setup(selectedKey: string | null = null, clones = false) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const registry = AtomRegistry.make();
   const container = document.createElement("div");
@@ -120,19 +120,29 @@ function setup(selectedKey: string | null = null) {
     },
     configs,
     connected,
-    Atom.make([
-      {
+    Atom.make(
+      (clones ? [environmentId, peer] : [environmentId]).map((environmentId) => ({
         environmentId,
         id: projectId,
         title: "Example",
         workspaceRoot: "/example",
-        repositoryIdentity: null,
+        repositoryIdentity: clones
+          ? {
+              canonicalKey: "github.com/example/app",
+              rootPath: "/example",
+              locator: {
+                source: "git-remote" as const,
+                remoteName: "origin",
+                remoteUrl: "https://github.com/example/app.git",
+              },
+            }
+          : null,
         defaultModelSelection: null,
         scripts: [],
         createdAt: "",
         updatedAt: "",
-      },
-    ]),
+      })),
+    ),
     () => shell,
     () => detail,
   );
@@ -141,6 +151,7 @@ function setup(selectedKey: string | null = null) {
   const copy = {
     technical: "Technical",
     activity: "Activity",
+    openThread: "Open thread",
     projects: "Projects",
     disableCoordinator: "Disable coordinator",
     replaceCoordinator: "Replace deleted coordinator",
@@ -335,12 +346,59 @@ it("hides .245 scratch coordinators but keeps pinned specialists", async () => {
   expect(view.container.textContent).not.toContain("Example");
 });
 
+it.each([true, false])(
+  "keeps both .245 histories and one active coordinator across two clones (pinned %s)",
+  async (pinned) => {
+    using view = setup(scopedThreadKey(coordinator), true);
+    const dispatch = calls.getMockImplementation()!;
+    const host = { environmentId: peer, projectId };
+    const saved = {
+      key: JSON.stringify(["repo", "github.com/example/app", ""]),
+      host,
+      members: [host, { environmentId, projectId }],
+      threadId: target.threadId,
+      enabled: true,
+    };
+    calls.mockImplementation((tag, arg) => {
+      const value = dispatch(tag, arg);
+      if (tag === "captain.routing") return { ...value, coordinators: [saved] };
+      if (tag !== "captain.list") return value;
+      const local = arg.environmentId === environmentId;
+      return {
+        ...value,
+        captains: [
+          {
+            ...(local ? coordinator : target),
+            role: "coordinator",
+            projectId,
+            name: local ? "Earlier" : "Chosen",
+            status: "attention",
+            pinned,
+          },
+        ],
+      };
+    });
+    await view.render(view.shelf);
+    await view.click("Projects");
+    const titles = Array.from(view.container.querySelectorAll("button")).map((b) => b.textContent);
+    expect(titles.filter((t) => t === "Projects")).toHaveLength(1);
+    expect(titles.filter((t) => t === "Example")).toHaveLength(1);
+    expect(titles).not.toContain("Chosen");
+    expect(titles).not.toContain("Earlier");
+    await view.click("Example");
+    expect(view.open).toHaveBeenLastCalledWith(target, "Example");
+    await view.click("Open thread");
+    expect(view.open).toHaveBeenLastCalledWith(coordinator, "Earlier");
+    expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
+  },
+);
+
 it("opens the saved host directly, then opts out and reuses its exact thread", async () => {
   using view = setup();
   const dispatch = calls.getMockImplementation()!;
   const host = { environmentId, projectId };
   let saved = {
-    key: "saved",
+    key: JSON.stringify(["project", environmentId, projectId]),
     host,
     members: [host],
     threadId: coordinator.threadId,
@@ -388,7 +446,7 @@ it("requires confirmation after deletion and only accepts the verified successor
   const dispatch = calls.getMockImplementation()!;
   const host = { environmentId, projectId };
   const saved = {
-    key: "saved",
+    key: JSON.stringify(["project", environmentId, projectId]),
     host,
     members: [host],
     threadId: coordinator.threadId,

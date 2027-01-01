@@ -2,6 +2,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import {
   coordinatorProjects,
+  partitionCaptains,
   visibleCaptain,
   coordinatorRecovery,
   type CoordinatorRecovery,
@@ -84,6 +85,7 @@ export interface CaptainUI {
     | "unavailable"
     | "attention"
     | "working"
+    | "openThread"
     | "activity"
     | "appearance"
     | "save"
@@ -129,6 +131,11 @@ function Roster(props: ShelfProps & { routing: boolean | null }) {
     props.routing ? { environmentId: home.environmentId, input: {} } : null,
     JSON.stringify([revision, ...workers]),
   );
+  const projects = useAtomValue(captains.projects);
+  const configs = useAtomValue(captains.configs);
+  const groups = routing.data?.coordinators
+    ? coordinatorProjects(projects, configs, routing.data, workers)
+    : [];
   const route =
     routing.data && !routing.failed
       ? eligibleWorkers(home.environmentId, routing.data, workers)
@@ -150,6 +157,7 @@ function Roster(props: ShelfProps & { routing: boolean | null }) {
     <>
       <Host
         {...props}
+        groups={groups}
         id={home.environmentId}
         projectRouting={routing.data}
         refreshProjects={workers.size ? routing.refresh : undefined}
@@ -161,6 +169,7 @@ function Roster(props: ShelfProps & { routing: boolean | null }) {
         {preferred ? (
           <Host
             {...props}
+            groups={groups}
             key={preferred.environmentId}
             id={preferred.environmentId}
             hostLabel={preferred.label}
@@ -176,6 +185,7 @@ function Roster(props: ShelfProps & { routing: boolean | null }) {
         .map((worker) => (
           <Host
             {...props}
+            groups={groups}
             key={worker.environmentId}
             id={worker.environmentId}
             hostLabel={worker.label}
@@ -185,6 +195,7 @@ function Roster(props: ShelfProps & { routing: boolean | null }) {
       {history.map((worker) => (
         <Host
           {...props}
+          groups={groups}
           key={worker.environmentId}
           id={worker.environmentId}
           hostLabel={routed.get(worker.environmentId) ?? worker.label}
@@ -201,6 +212,7 @@ function Host(
     id: EnvironmentId;
     technical: boolean;
     historyOnly?: boolean;
+    groups: readonly CoordinatorProject[];
     projectRouting?: CaptainRouting | null;
     refreshProjects?: (() => void) | undefined;
     hostLabel?: string;
@@ -229,10 +241,12 @@ function Host(
   const local = id === home.environmentId;
   const leader =
     local && roster.data?.home && sameThread(home, roster.data.home) ? roster.data.home : null;
-  const profiles =
+  const { profiles, history } = partitionCaptains(
     roster.data?.captains.filter(
       (c) => c.environmentId === id && visibleCaptain(c, projects, config),
-    ) ?? [];
+    ) ?? [],
+    props.groups,
+  );
   const technical = profiles.find((c) => c.role === "technical");
   const isSelected = (c: Captain) => props.selectedKey === id + ":" + c.threadId;
   const projectProfiles = profiles.filter((c) => c.role !== "technical");
@@ -383,6 +397,25 @@ function Host(
         />
       ) : null}
       {projectProfiles.filter((c) => c.pinned).map((c) => row(c))}
+      {history.map((c) => {
+        const target = { environmentId: id, threadId: c.threadId };
+        return (
+          <Row
+            key={c.threadId}
+            title={copy.openThread}
+            detail={[c.name, props.hostLabel].filter(Boolean).join("  ")}
+            selected={isSelected(c)}
+            danger={c.status === "attention"}
+            disabled={c.status === "unavailable"}
+            onPress={() => open(target, c.name)}
+            activity={
+              access.activity
+                ? () => panel({ home, target, name: c.name, mode: "activity" })
+                : undefined
+            }
+          />
+        );
+      })}
       {error ? <Row title={error} danger /> : null}
       {recovery && access.configure ? (
         <Row
@@ -404,7 +437,10 @@ function Host(
               setLimit(limit ? 0 : 8);
             }}
           />
-          {limit > 0 || attention || selected ? (
+          {limit > 0 ||
+          attention ||
+          selected ||
+          (local && props.groups.some((g) => g.route?.enabled)) ? (
             <Projects
               {...props}
               limit={limit}
@@ -414,7 +450,9 @@ function Host(
               selected={selected}
               row={row}
               busy={busy}
-              routing={access.configure ? props.projectRouting : null}
+              routing={props.projectRouting}
+              groups={local ? props.groups : []}
+              canConfigure={access.configure}
               change={change}
               open={open}
             />
@@ -471,6 +509,8 @@ function Projects({
   row,
   busy,
   routing,
+  groups,
+  canConfigure,
   change,
   open,
 }: CaptainUI &
@@ -484,6 +524,8 @@ function Projects({
     row: (captain: Captain, title?: string) => ReactNode;
     busy: boolean;
     routing?: CaptainRouting | null | undefined;
+    groups: readonly CoordinatorProject[];
+    canConfigure: boolean;
     change: (
       project: CoordinatorProject,
       host: ScopedProjectRef,
@@ -493,7 +535,6 @@ function Projects({
   }) {
   const all = useAtomValue(captains.projects);
   const configs = useAtomValue(captains.configs);
-  const writable = useAtomValue(captains.workers);
   const readable = useAtomValue(captains.historyHosts);
   const projects = withoutHomeProjects(all, configs).filter(
     (project) =>
@@ -501,34 +542,15 @@ function Projects({
       !isScratchProject(project, configs.get(id)?.scratchWorkspaceRoot) &&
       !project.archivedAt,
   );
-  if (limit === 0) {
-    return profiles
-      .filter((c) => c === attention || c === selected)
-      .map((c) =>
-        row(
-          c,
-          c.role === "coordinator" ? projects.find((p) => p.id === c.projectId)?.title : undefined,
-        ),
-      );
-  }
-  const groups = routing?.coordinators ? coordinatorProjects(all, configs, routing, writable) : [];
   const label = (ref: ScopedProjectRef) =>
     routing?.workers.find((w) => w.environmentId === ref.environmentId)?.label ?? ref.environmentId;
-  const page = groups.filter(
-    (g, i) =>
-      i < limit ||
-      (g.route &&
-        g.route.host.environmentId === id &&
-        (g.route.threadId === selected?.threadId || g.route.threadId === attention?.threadId)),
-  );
+  const page = groups.filter((g, i) => g.route?.enabled || (canConfigure && i < limit));
   const history = profiles.filter(
     (c) =>
       !c.pinned &&
-      (c.role !== "coordinator" || c === selected || c.status === "attention") &&
-      !groups.some(
-        (g) =>
-          g.route?.enabled && g.route.host.environmentId === id && g.route.threadId === c.threadId,
-      ),
+      (c === selected ||
+        c === attention ||
+        (limit > 0 && (c.role !== "coordinator" || c.status === "attention"))),
   );
   return (
     <>
@@ -536,7 +558,10 @@ function Projects({
         const route = project.route;
         const host = route?.host;
         const threadId = route?.threadId;
-        const canRead = host && readable.some((r) => r.environmentId === host.environmentId);
+        const canRead =
+          project.hostPresent &&
+          host &&
+          readable.some((r) => r.environmentId === host.environmentId);
         return (
           <Fragment key={project.key}>
             {route?.enabled && host && threadId ? (
@@ -560,11 +585,13 @@ function Projects({
                     open({ environmentId: host.environmentId, threadId }, project.title)
                   }
                 />
-                <Row
-                  title={copy.disableCoordinator}
-                  disabled={busy}
-                  onPress={() => void change(project, host, false)}
-                />
+                {limit > 0 && canConfigure && (
+                  <Row
+                    title={copy.disableCoordinator}
+                    disabled={busy}
+                    onPress={() => void change(project, host, false)}
+                  />
+                )}
               </>
             ) : (
               <>
@@ -591,8 +618,10 @@ function Projects({
           c.role === "coordinator" ? projects.find((p) => p.id === c.projectId)?.title : undefined,
         ),
       )}
-      {groups.length === 0 && !history.length ? <Row title={copy.empty} /> : null}
-      {groups.length > page.length ? <Row title={copy.more} onPress={() => more(limit)} /> : null}
+      {limit > 0 && groups.length === 0 && !history.length ? <Row title={copy.empty} /> : null}
+      {limit > 0 && canConfigure && groups.length > page.length ? (
+        <Row title={copy.more} onPress={() => more(limit)} />
+      ) : null}
     </>
   );
 }

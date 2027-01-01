@@ -170,6 +170,7 @@ const layerTest = Layer.mergeAll(
         }),
       request: () => Effect.void,
       readRepositoryIdentity: () => Effect.succeed(null),
+      verifyRepositoryIdentity: () => Effect.succeed(null),
       getAvailable: () =>
         Effect.succeed({
           repositoryIdentity: null,
