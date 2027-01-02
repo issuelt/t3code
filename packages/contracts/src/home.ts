@@ -152,7 +152,11 @@ export type HomeThreadResult = typeof HomeThreadResult.Type;
 
 export class HomeUnavailableError extends Schema.TaggedError<HomeUnavailableError>()(
   "HomeUnavailableError",
-  { message: Schema.String, deletedCoordinator: Schema.optionalKey(ThreadId) },
+  {
+    message: Schema.String,
+    deletedCoordinator: Schema.optionalKey(ThreadId),
+    offlineConfirmation: Schema.optionalKey(Schema.NonEmptyString),
+  },
 ) {}
 
 // Fleet operations: what Home can do in any environment.

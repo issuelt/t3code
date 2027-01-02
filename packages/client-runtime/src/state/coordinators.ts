@@ -53,7 +53,8 @@ export function visibleCaptain(
 export type CoordinatorRecovery = {
   project: CoordinatorProject;
   host: ScopedProjectRef;
-  deleted: ThreadId;
+  deleted?: ThreadId;
+  offlineConfirmation?: string;
 };
 
 const isHomeUnavailable = Schema.is(HomeUnavailableError);
@@ -63,8 +64,10 @@ export function coordinatorRecovery(
   host: ScopedProjectRef,
   cause: unknown,
 ): CoordinatorRecovery | null {
+  if (!isHomeUnavailable(cause)) return null;
+  if (cause.offlineConfirmation && !project.route?.threadId)
+    return { project, host, offlineConfirmation: cause.offlineConfirmation };
   if (
-    !isHomeUnavailable(cause) ||
     !cause.deletedCoordinator ||
     (project.route?.threadId && cause.deletedCoordinator !== project.route.threadId)
   )
@@ -106,7 +109,11 @@ export function coordinatorProjects(
   for (const { p, hosted, key } of rows) {
     const worker = workers.get(p.environmentId)!;
     const ref = { environmentId: p.environmentId, projectId: p.id };
-    const route = byKey.get(key);
+    const matched = byKey.get(key);
+    // A returning folder already owns a chat. A conflicting repository route
+    // must neither take over that host nor make it eligible for a third chat.
+    const conflict = hosted?.verifiedFolder && matched && matched !== hosted;
+    const route = conflict ? hosted : matched;
     const group: CoordinatorProject = groups.get(route?.key ?? key) ?? {
       key: route?.key ?? key,
       title: p.title,
@@ -116,6 +123,10 @@ export function coordinatorProjects(
       route,
     };
     group.members.push(ref);
+    if (conflict) {
+      groups.set(group.key, group);
+      continue;
+    }
     if (route && hosted === route) group.hostPresent = true;
     if (worker.eligible && worker.online && writable.has(p.environmentId) && hosted === route)
       group.hosts.push(ref);
@@ -129,20 +140,24 @@ export function coordinatorProjects(
 export function partitionCaptains(
   captains: readonly Captain[],
   groups: readonly CoordinatorProject[],
+  showUnpinned: (captain: Captain) => boolean = () => false,
 ) {
   const profiles: Captain[] = [];
   const history: Captain[] = [];
   const elected: Captain[] = [];
   for (const c of captains) {
-    const route =
+    const group =
       c.role === "coordinator" &&
       groups.find(
         (g) =>
           g.route?.enabled &&
           g.members.some((m) => m.environmentId === c.environmentId && m.projectId === c.projectId),
-      )?.route;
-    if (!route) profiles.push(c);
+      );
+    const route = group && group.route;
+    if (!route && c.role === "coordinator" && !c.pinned && !showUnpinned(c)) history.push(c);
+    else if (!route) profiles.push(c);
     else if (
+      group.hostPresent &&
       route.host.environmentId === c.environmentId &&
       route.host.projectId === c.projectId &&
       route.threadId === c.threadId
@@ -165,6 +180,7 @@ export function coordinatorCommand<E, F>(
     host: ScopedProjectRef;
     enabled: boolean;
     deleted?: ThreadId;
+    offlineConfirmation?: string;
   },
   ScopedThreadRef | null,
   E | F | HomeUnavailableError
@@ -173,7 +189,7 @@ export function coordinatorCommand<E, F>(
     label: "captain.coordinator",
     run: Effect.fn("Coordinator.change")(function* (
       registry,
-      { home, project, host, enabled, deleted },
+      { home, project, host, enabled, deleted, offlineConfirmation },
     ) {
       const save = (coordinator: CoordinatorRoute, replacesThreadId?: ThreadId) =>
         configure.run(registry, {
@@ -182,6 +198,7 @@ export function coordinatorCommand<E, F>(
             homeThreadId: home.threadId,
             coordinator,
             ...(replacesThreadId ? { replacesThreadId } : {}),
+            ...(offlineConfirmation && !coordinator.threadId ? { offlineConfirmation } : {}),
           },
         });
       const previous = project.route;

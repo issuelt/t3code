@@ -45,6 +45,7 @@ export const CaptainConfigureInput = Schema.Union([
     coordinator: CoordinatorRoute,
     homeThreadId: ThreadId,
     replacesThreadId: Schema.optionalKey(ThreadId),
+    offlineConfirmation: Schema.optionalKey(Schema.NonEmptyString),
   }),
   Schema.Struct({
     coordinationOnly: Schema.Boolean,

@@ -27,7 +27,12 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-import { createCaptainClient, rosterHostAtom, useRosterEnvironment } from "./captainClient";
+import {
+  createCaptainClient,
+  forgetRosterHost,
+  rosterHostAtom,
+  useRosterEnvironment,
+} from "./captainClient";
 import { useDeliveryJump } from "./deliveryJump";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { CaptainMachines, PhoneHomeSettings } from "./CaptainMachines";
@@ -184,6 +189,7 @@ function setup(selectedKey: string | null = null, clones = false) {
     projects: "Projects",
     disableCoordinator: "Disable coordinator",
     replaceCoordinator: "Replace deleted coordinator",
+    confirmSeparate: "Keep separate",
     enableCoordinator: "Enable coordinator",
     handed: (name: string) => "Sent to " + name,
     unavailable: "Unavailable",
@@ -553,6 +559,67 @@ it("opens the saved host directly, then opts out and reuses its exact thread", a
   });
   expect(saved).toMatchObject({ enabled: true, threadId: coordinator.threadId, revision: 1 });
   expect(view.open).toHaveBeenCalledTimes(2);
+});
+
+it("waits for explicit confirmation before reserving a project with an offline folder", async () => {
+  using view = setup();
+  const dispatch = calls.getMockImplementation()!;
+  calls.mockImplementation((tag, arg) => {
+    if (
+      tag === "captain.configure" &&
+      !arg.input.coordinator.threadId &&
+      arg.input.offlineConfirmation !== "specific"
+    )
+      throw new HomeUnavailableError({
+        message: "Offline folder",
+        offlineConfirmation: "specific",
+      });
+    return dispatch(tag, arg);
+  });
+  await view.render(view.shelf);
+  await view.click("Projects");
+  await view.click("Example");
+  expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
+  expect(view.container.textContent).toContain("Offline folder");
+  expect(view.container.textContent).toContain("Keep separate");
+  await view.click("Keep separate");
+  expect(view.open).toHaveBeenCalledWith(coordinator, "Example");
+});
+
+it("exposes an idle unpinned .245 coordinator's Activity exactly once without enabling it", async () => {
+  using view = setup();
+  const dispatch = calls.getMockImplementation()!;
+  calls.mockImplementation((tag, arg) => {
+    const value = dispatch(tag, arg);
+    if (tag !== "captain.list" || arg.environmentId !== environmentId) return value;
+    return {
+      ...value,
+      captains: [
+        {
+          ...coordinator,
+          projectId,
+          role: "coordinator",
+          status: "idle",
+          name: "Earlier",
+          pinned: false,
+        },
+      ],
+    };
+  });
+  await view.render(view.shelf);
+  await view.click("Projects");
+  const old = Array.from(view.container.querySelectorAll("button")).filter(
+    (b) => b.textContent === "Open thread",
+  );
+  expect(old).toHaveLength(1);
+  await act(async () => (old[0]!.nextElementSibling as HTMLButtonElement).click());
+  expect(view.panel).toHaveBeenCalledWith({
+    home,
+    target: coordinator,
+    name: "Earlier",
+    mode: "activity",
+  });
+  expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
 });
 
 it("requires confirmation after deletion and only accepts the verified successor", async () => {
@@ -1139,6 +1206,21 @@ it("waits for both phone connections and only enables or disables Home on explic
     ),
   );
   expect(view.container.textContent).not.toContain("Enable Home");
+  await act(async () => {
+    view.registry.set(rosterHostAtom, peer);
+    view.registry.set(
+      environments,
+      connected.filter((e) => e.environmentId !== peer),
+    );
+  });
+  expect(view.container.textContent).not.toContain("Enable Home");
+  const clear = vi.fn();
+  await act(async () => forgetRosterHost(view.registry, environmentId, peer, clear));
+  expect(clear).not.toHaveBeenCalled();
+  expect(view.container.textContent).not.toContain("Enable Home");
+  await act(async () => forgetRosterHost(view.registry, peer, peer, clear));
+  expect(clear).toHaveBeenCalledWith(null);
+  expect(view.container.textContent).toContain("Enable Home");
   await act(async () => view.registry.set(environments, connected));
   expect(view.container.textContent).not.toContain("Enable Home");
   await act(async () =>

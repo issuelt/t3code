@@ -1,3 +1,5 @@
+import { forgetRosterHost } from "../../../../mobile/src/features/home/captainClient.ts";
+import { readPreferences, savePreferences } from "../../state/preferences.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { environmentDraftAtom } from "@t3tools/client-runtime/environment-editing";
 import {
@@ -108,6 +110,13 @@ export async function removeEnvironment(environmentId: EnvironmentId): Promise<b
   }
   if (choice !== removeIndex) return false;
   const result = await runAtomCommand(appAtomRegistry, environmentCatalog.remove, environmentId);
+  if (result._tag === "Success")
+    forgetRosterHost(
+      appAtomRegistry,
+      environmentId,
+      readPreferences().homeHost,
+      (homeHost) => void savePreferences({ homeHost }),
+    );
   return result._tag === "Success";
 }
 

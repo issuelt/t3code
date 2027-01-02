@@ -20,6 +20,11 @@ const storageKey = "captains.homeHost";
 const HostPreference = Schema.NullOr(EnvironmentId);
 export const chooseHome = (id: EnvironmentId | null) =>
   writeLocalStorageValue(storageKey, id, null, HostPreference, { keepRejected: true });
+// Only a successful explicit removal releases this preference. Connection and
+// permission snapshots can omit a registered host even after startup.
+export function forgetRemovedHome(id: EnvironmentId) {
+  if (readLocalStorageValue(storageKey, null, HostPreference) === id) chooseHome(null);
+}
 const preferenceAtom = Atom.make((get) => {
   const read = () => readLocalStorageValue(storageKey, null, HostPreference);
   if (typeof window !== "undefined")

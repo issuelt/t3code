@@ -1,3 +1,4 @@
+import { forgetRemovedHome } from "../../state/homeSelection";
 import { routeHttpBaseUrl } from "@t3tools/client-runtime/connection";
 import {
   connectedPairingEndpoints,
@@ -717,6 +718,7 @@ function ConnectionsSettingsContent({
     setRemovingSavedEnvironmentId(environmentId);
     setSavedBackendError(null);
     const result = await removeEnvironment(environmentId);
+    if (result._tag === "Success") forgetRemovedHome(environmentId);
     setRemovingSavedEnvironmentId(null);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);

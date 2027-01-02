@@ -1,3 +1,4 @@
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { createHomeEnvironmentAtoms } from "@t3tools/client-runtime/state/home";
 import { coordinatorCommand } from "@t3tools/client-runtime/state/coordinators";
@@ -82,6 +83,16 @@ type Shortcut = {
 };
 
 export const rosterHostAtom = Atom.make<EnvironmentId | null>(null).pipe(Atom.keepAlive);
+
+export function forgetRosterHost(
+  registry: AtomRegistry.AtomRegistry,
+  removed: EnvironmentId,
+  saved: EnvironmentId | null | undefined,
+  saveHost: (id: null) => void,
+) {
+  if (registry.get(rosterHostAtom) === removed) registry.set(rosterHostAtom, null);
+  if (saved === removed) saveHost(null);
+}
 
 function selectedHome(selectedKey: string | null) {
   const ref = selectedKey ? parseScopedThreadKey(selectedKey) : null;

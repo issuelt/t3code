@@ -750,6 +750,33 @@ it("excludes three No project roots and Home, and only shares a coordinator acro
     history: [old],
     elected: [chosen],
   });
+  expect(
+    partitionCaptains([{ ...old, pinned: false, status: "idle", privateDecision: false }], []),
+  ).toMatchObject({ profiles: [], history: [{ threadId: old.threadId }], elected: [] });
+  const separate = {
+    ...saved.coordinators[0]!,
+    host: first.hosts[0]!,
+    members: [first.hosts[0]!],
+    threadId: ThreadId.make("captain:separate"),
+  };
+  const conflict = coordinatorProjects(
+    all,
+    configs,
+    { ...saved, coordinators: [{ ...cold.coordinators[0]!, verifiedFolder: true }, separate] },
+    new Set(ids),
+  );
+  expect(conflict.find((g) => g.route?.threadId === separate.threadId)?.members).toEqual([
+    separate.host,
+  ]);
+  expect(conflict.find((g) => g.route?.threadId === chosen.threadId)).toMatchObject({
+    hostPresent: false,
+    hosts: [],
+  });
+  expect(partitionCaptains([chosen], conflict)).toEqual({
+    profiles: [],
+    history: [chosen],
+    elected: [],
+  });
   const disconnected = coordinatorProjects(
     all.filter((p) => p.environmentId === environmentId),
     configs,

@@ -501,47 +501,95 @@ it.effect("binds a verified folder to its first remote without forking on a clon
   }).pipe(Effect.provide(layer(() => [link]))),
 );
 
-it.effect("keeps an offline verified folder separate from an unrelated Git reservation", () => {
-  let peer = link;
-  return Effect.gen(function* () {
-    const routing = yield* CaptainRouting.make;
-    yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
-    const folder = { environmentId: there, projectId: ProjectId.make("folder") };
-    const scoped = JSON.stringify(["project", there, folder.projectId]);
-    const key = JSON.stringify(["repo", "github.com/example/app", ""]);
-    const host = { environmentId: here, projectId: project.projectId };
-    const resolveKey = (ref: typeof host) =>
-      ref.environmentId === here
-        ? Effect.succeed(key)
-        : peer.status === "reachable"
-          ? Effect.succeed(scoped)
-          : Effect.fail(new HomeUnavailableError({ message: "offline" }));
-    const reserve = (host: typeof folder, key: string) => ({
-      homeThreadId: home.threadId,
-      coordinator: { key, host, members: [host], enabled: false, threadId: null },
-    });
-    const initial = reserve(folder, scoped);
-    yield* routing.configure(initial, { resolveKey });
-    const active = {
-      ...initial.coordinator,
-      enabled: true,
-      threadId: ThreadId.make("captain:folder"),
-    };
-    yield* routing.configure({ ...initial, coordinator: active }, { resolveKey });
-    peer = { ...link, status: "unreachable" };
-    yield* routing
-      .select(home, { ...project, ...folder }, true, null, resolveKey)
-      .pipe(Effect.flip);
-    const next = yield* routing.configure(reserve(host, key), { resolveKey });
-    expect(next.coordinators).toHaveLength(2);
-    expect(next.coordinators).toContainEqual(expect.objectContaining(active));
-    yield* routing.configure(
-      { ...initial, coordinator: { ...active, enabled: false } },
-      { resolveKey },
-    );
-    yield* routing.configure({ ...initial, coordinator: active }, { resolveKey }).pipe(Effect.flip);
-  }).pipe(Effect.provide(layer(() => [peer])));
-});
+it.effect(
+  "requires a scoped confirmation for an offline folder and never redirects it on a conflicting rejoin",
+  () => {
+    let peer = link;
+    return Effect.gen(function* () {
+      const routing = yield* CaptainRouting.make;
+      yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+      const folder = { environmentId: there, projectId: ProjectId.make("folder") };
+      const scoped = JSON.stringify(["project", there, folder.projectId]);
+      const key = JSON.stringify(["repo", "github.com/example/app", ""]);
+      const host = { environmentId: here, projectId: project.projectId };
+      const resolveKey = (ref: typeof host) =>
+        ref.environmentId === here
+          ? Effect.succeed(key)
+          : peer.status === "reachable"
+            ? Effect.succeed(scoped)
+            : Effect.fail(new HomeUnavailableError({ message: "offline" }));
+      const reserve = (host: typeof folder, key: string) => ({
+        homeThreadId: home.threadId,
+        coordinator: { key, host, members: [host], enabled: false, threadId: null },
+      });
+      const initial = reserve(folder, scoped);
+      yield* routing.configure(initial, { resolveKey });
+      const active = {
+        ...initial.coordinator,
+        enabled: true,
+        threadId: ThreadId.make("captain:folder"),
+      };
+      yield* routing.configure({ ...initial, coordinator: active }, { resolveKey });
+      peer = { ...link, status: "unreachable" };
+      yield* routing
+        .select(home, { ...project, ...folder }, true, null, resolveKey)
+        .pipe(Effect.flip);
+      const input = reserve(host, key);
+      const refusal = yield* routing.configure(input, { resolveKey }).pipe(Effect.flip);
+      expect(refusal.offlineConfirmation).toBeTruthy();
+      expect(refusal.message).toContain(link.label);
+      expect((yield* routing.read()).coordinators).toHaveLength(1);
+      const other = { ...host, projectId: ProjectId.make("other") };
+      yield* routing
+        .configure(
+          { ...reserve(other, key), offlineConfirmation: refusal.offlineConfirmation! },
+          { resolveKey },
+        )
+        .pipe(Effect.flip);
+      const next = yield* routing.configure(
+        { ...input, offlineConfirmation: refusal.offlineConfirmation! },
+        { resolveKey },
+      );
+      expect(next.coordinators).toHaveLength(2);
+      expect(next.coordinators).toContainEqual(expect.objectContaining(active));
+      const separate = {
+        ...input.coordinator,
+        enabled: true,
+        threadId: ThreadId.make("captain:separate"),
+      };
+      yield* routing.configure({ ...input, coordinator: separate }, { resolveKey });
+      expect(
+        (yield* routing.select(
+          home,
+          { ...project, ...host, clientRequestId: "separate" },
+          true,
+          null,
+          resolveKey,
+        )).coordinator?.threadId,
+      ).toBe(separate.threadId);
+      peer = link;
+      const conflict = () => Effect.succeed(key);
+      yield* routing
+        .select(home, { ...project, ...folder }, true, null, conflict)
+        .pipe(Effect.flip);
+      yield* routing
+        .configure({ ...initial, coordinator: active }, { resolveKey: conflict })
+        .pipe(Effect.flip);
+      expect(
+        (yield* routing.select(home, { ...project, ...folder }, true, null, resolveKey)).coordinator
+          ?.threadId,
+      ).toBe(active.threadId);
+      peer = { ...link, status: "unreachable" };
+      yield* routing.configure(
+        { ...initial, coordinator: { ...active, enabled: false } },
+        { resolveKey },
+      );
+      yield* routing
+        .configure({ ...initial, coordinator: active }, { resolveKey })
+        .pipe(Effect.flip);
+    }).pipe(Effect.provide(layer(() => [peer])));
+  },
+);
 
 it.effect("ignores an archived scoped project when reserving an unrelated Git coordinator", () =>
   Effect.gen(function* () {

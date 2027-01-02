@@ -5,7 +5,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { environmentCatalog } from "../connection/catalog";
 import { environmentPresentations } from "../state/presentation";
 import { environmentSession } from "../state/session";
-import { chooseHome, homeSelectionAtom } from "../state/homeSelection";
+import { chooseHome, forgetRemovedHome, homeSelectionAtom } from "../state/homeSelection";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
@@ -269,6 +269,11 @@ describe("sidebar home rows and empty state", () => {
     remaining.delete(beaId);
     await act(async () => registry.set(presentations, remaining));
     expect(rows()).toHaveLength(0);
+    await act(async () => forgetRemovedHome(rosalineId));
+    expect(registry.get(homeSelectionAtom).preference).toBe(beaId);
+    await act(async () => forgetRemovedHome(beaId));
+    expect(registry.get(homeSelectionAtom).preference).toBeNull();
+    await act(async () => chooseHome(beaId));
     await act(async () => registry.set(presentations, connected));
     await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
     await userEvent.click(screen.getByTestId("sidebar-home-row"));

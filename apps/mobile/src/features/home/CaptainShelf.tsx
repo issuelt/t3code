@@ -15,7 +15,7 @@ import {
 import type { CaptainRouting } from "@t3tools/contracts/captainRouting";
 import { isScratchProject, withoutHomeProjects } from "@t3tools/client-runtime/state/projects";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef, ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { Captain, CaptainEnsureInput } from "@t3tools/contracts/home";
 import {
@@ -88,6 +88,7 @@ export interface CaptainUI {
     | "provider"
     | "projects"
     | "replaceCoordinator"
+    | "confirmSeparate"
     | "enableCoordinator"
     | "disableCoordinator"
     | "more"
@@ -306,14 +307,15 @@ function Host(
   const local = id === home.environmentId;
   const leader =
     local && roster.data?.home && sameThread(home, roster.data.home) ? roster.data.home : null;
+  const isSelected = (c: Captain) => props.selectedKey === id + ":" + c.threadId;
   const { profiles, history } = partitionCaptains(
     roster.data?.captains.filter(
       (c) => c.environmentId === id && visibleCaptain(c, projects, config),
     ) ?? [],
     props.groups,
+    (captain) => isSelected(captain) || captain.status === "attention" || !!captain.privateDecision,
   );
   const technical = profiles.find((c) => c.role === "technical");
-  const isSelected = (c: Captain) => props.selectedKey === id + ":" + c.threadId;
   const projectProfiles = profiles.filter((c) => c.role !== "technical");
   const unpinned = projectProfiles.filter((c) => !c.pinned);
   const attention = unpinned.find(
@@ -359,7 +361,7 @@ function Host(
     project: CoordinatorProject,
     host: ScopedProjectRef,
     enabled: boolean,
-    deleted?: ThreadId,
+    confirmation?: CoordinatorRecovery,
   ) => {
     setRecovery(null);
     if (pending.current || !registry.get(captains.access(home.environmentId))?.configure) return;
@@ -370,7 +372,13 @@ function Host(
     const result = await runAtomCommand(
       registry,
       captains.coordinator,
-      { home, project, host, enabled, ...(deleted ? { deleted } : {}) },
+      {
+        ...confirmation,
+        home,
+        project,
+        host,
+        enabled,
+      },
       { signal: controller.signal, reportFailure: false },
     );
     pending.current = null;
@@ -491,10 +499,17 @@ function Host(
       {error ? <Row title={error} danger /> : null}
       {recovery && access.configure ? (
         <Row
-          title={copy.replaceCoordinator}
-          detail={recovery.project.title}
+          title={recovery.offlineConfirmation ? copy.confirmSeparate : copy.replaceCoordinator}
+          detail={[
+            recovery.project.title,
+            props.projectRouting?.workers.find(
+              (w) => w.environmentId === recovery.host.environmentId,
+            )?.label,
+          ]
+            .filter(Boolean)
+            .join("  ")}
           disabled={busy}
-          onPress={() => void change(recovery.project, recovery.host, true, recovery.deleted)}
+          onPress={() => void change(recovery.project, recovery.host, true, recovery)}
         />
       ) : null}
       {local && access.projects && (

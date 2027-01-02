@@ -55,6 +55,7 @@ export const dispatchStarted = Effect.gen(function* () {
 });
 
 export const encodeRoute = Schema.encodeEffect(Schema.fromJsonString(CoordinatorRoute));
+const encodeConfirmation = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeRoute = Schema.decodeUnknownEffect(Schema.fromJsonString(CoordinatorRoute));
 const sameProject = (a: ScopedProjectRef, b: ScopedProjectRef) =>
   a.environmentId === b.environmentId && a.projectId === b.projectId;
@@ -239,9 +240,12 @@ export const make = Effect.gen(function* () {
       peers: readonly PeerLinks.ListedPeer[];
       guard: HomeFailover["Service"]["guard"] | undefined;
       homeThreadId: ThreadId;
+      offlineConfirmation: string | undefined;
     },
   ) {
     let peers = setup?.peers;
+    const offline: string[] = [];
+    const unavailableHosts = new Set<string>();
     for (const route of routes) {
       if (route.key !== coordinatorProjectKey(route.host)) continue;
       if (!sameProject(route.host, ref)) {
@@ -250,7 +254,13 @@ export const make = Effect.gen(function* () {
         if (route.verifiedFolder && route.host.environmentId !== here) {
           peers ??= yield* listed;
           const peer = peers.find((p) => p.environmentId === route.host.environmentId);
-          if (peer?.status !== "reachable") continue;
+          if (peer?.status !== "reachable") {
+            unavailableHosts.add(peer?.label ?? route.host.environmentId);
+            offline.push(
+              encodeConfirmation([route.key, route.threadId ?? "", String(route.revision ?? 0)]),
+            );
+            continue;
+          }
         }
         if ((yield* resolveKey(route.host)) !== key) continue;
       }
@@ -273,6 +283,22 @@ export const make = Effect.gen(function* () {
         )
         .pipe(Effect.catchTags({ SqlError: () => Effect.fail(storage()) }));
       return yield* setup?.guard ? setup.guard(setup.homeThreadId, undefined, bind) : bind;
+    }
+    // Home cannot tell whether an offline folder gained its first remote.
+    // Acknowledgement belongs only to this repository, host and set of unknown routes.
+    if (setup && offline.length) {
+      const offlineConfirmation = encodeConfirmation([
+        here,
+        setup.homeThreadId,
+        key,
+        coordinatorProjectKey(ref),
+        ...offline.sort(),
+      ]);
+      if (setup.offlineConfirmation !== offlineConfirmation)
+        return yield* new HomeUnavailableError({
+          message: `A folder on an offline machine (${[...unavailableHosts].join(", ")}) may already coordinate this repository. Reconnect first, or choose Keep separate only if the projects are unrelated. This can create a second chat.`,
+          offlineConfirmation,
+        });
     }
   });
 
@@ -322,6 +348,7 @@ export const make = Effect.gen(function* () {
               peers,
               guard: home.guard,
               homeThreadId: current,
+              offlineConfirmation: input.offlineConfirmation,
             });
           }
         }
@@ -452,6 +479,9 @@ export const make = Effect.gen(function* () {
         let matching = direct;
         if (direct) {
           if (
+            // An offline folder can return with a remote another host claimed explicitly.
+            // Its own chat stays separate until the conflict is resolved.
+            routes.some((r) => r.key !== key && sameProject(r.host, ref)) ||
             (!allowLinks && direct.host.environmentId !== here) ||
             (!sameProject(ref, direct.host) && (yield* resolveKey(direct.host)) !== key)
           )

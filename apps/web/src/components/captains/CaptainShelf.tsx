@@ -5,7 +5,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { useAtomValue, RegistryContext } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRightIcon, EllipsisIcon, PencilIcon, PlusIcon } from "lucide-react";
-import { T, useGT, useMessages } from "gt-react";
+import { T, msg, useGT, useMessages } from "gt-react";
 import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { type Captain } from "@t3tools/contracts/home";
 import { type EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -318,12 +318,12 @@ function Roster({
   const builtin = role && captains.find((c) => c.role === role);
   const previousTechnical =
     home && hostLabel && !role && captains.find((c) => c.role === "technical");
-  const { profiles, history, elected } = partitionCaptains(captains, groups);
+  const { profiles, history, elected } = partitionCaptains(captains, groups, () => !modern);
   // Expanded projects already show their own Activity button.
   const activity = expanded ? history : [...history, ...elected.filter((c) => c.privateDecision)];
   const activityProfiles = (
     projectId
-      ? captains.filter((c) => c.role === "coordinator" && c.projectId === projectId)
+      ? elected.filter((c) => c.projectId === projectId)
       : previousTechnical
         ? [previousTechnical, ...activity]
         : activity
@@ -767,13 +767,19 @@ function ProjectCaptains({
     project: CoordinatorProject,
     host: ScopedProjectRef,
     enabled: boolean,
-    deleted?: ThreadId,
+    confirmation?: CoordinatorRecovery,
   ) => {
     setRecovery(null);
     if (busy) return;
     setBusy(true);
     setError("");
-    const result = await run({ home, project, host, enabled, ...(deleted ? { deleted } : {}) });
+    const result = await run({
+      ...confirmation,
+      home,
+      project,
+      host,
+      enabled,
+    });
     setBusy(false);
     target.refresh();
     if (result._tag === "Failure") {
@@ -797,10 +803,16 @@ function ProjectCaptains({
           size="sm-touch"
           variant="ghost-muted"
           disabled={busy}
-          onClick={() => void change(recovery.project, recovery.host, true, recovery.deleted)}
+          onClick={() => void change(recovery.project, recovery.host, true, recovery)}
         >
-          <T>Replace deleted coordinator</T>
-          <span className="truncate">{recovery.project.title}</span>
+          {recovery.offlineConfirmation ? (
+            resolve(msg({ context: "sidebar project grouping mode" })`Keep separate`)
+          ) : (
+            <T>Replace deleted coordinator</T>
+          )}
+          <span className="truncate">
+            {recovery.project.title} {label(recovery.host)}
+          </span>
         </Button>
       )}
       {groups.map((project) => {
