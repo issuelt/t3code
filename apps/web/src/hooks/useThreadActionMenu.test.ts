@@ -86,6 +86,7 @@ vi.mock("../state/threadHandoff", () => ({
   readCanMoveThreads: () => false,
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
+vi.mock("../state/homeSelection", () => ({ isPersonalHome: () => false }));
 vi.mock("../state/home", () => ({ homeEnvironment: { startFresh: "start-fresh" } }));
 vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
 vi.mock("../state/use-atom-command", () => ({

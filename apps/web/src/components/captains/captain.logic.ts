@@ -1,7 +1,5 @@
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import { type CaptainActivityItem } from "@t3tools/contracts/home";
-import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { type CaptainRouting } from "@t3tools/contracts/captainRouting";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -32,21 +30,4 @@ export function privateMessages(
       item.homeEnvironmentId === home.environmentId &&
       item.homeThreadId === home.threadId,
   );
-}
-
-export function technicalHost(
-  config: CaptainRouting | null,
-  host: EnvironmentId | null,
-  connected: readonly EnvironmentId[],
-) {
-  if (!config) return host;
-  const eligible = config.workers.filter(
-    (w) =>
-      w.eligible &&
-      w.online &&
-      w.mode !== "paused" &&
-      (!config.coordinationOnly || w.environmentId !== host),
-  );
-  const selected = eligible.find((w) => w.mode === "preferred") ?? eligible[0];
-  return selected && connected.includes(selected.environmentId) ? selected.environmentId : null;
 }

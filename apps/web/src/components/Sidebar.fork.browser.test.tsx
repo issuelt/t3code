@@ -5,7 +5,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { environmentCatalog } from "../connection/catalog";
 import { environmentPresentations } from "../state/presentation";
 import { environmentSession } from "../state/session";
-import { chooseHome, forgetRemovedHome, homeSelectionAtom } from "../state/homeSelection";
+import { rememberHome, forgetRemovedHome, homeSelectionAtom } from "../state/homeSelection";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
@@ -125,11 +125,11 @@ function legacyHomes(stack: DisposableStack, configs: ReturnType<typeof useHomeS
   ] as const;
   const registry = AtomRegistry.make({ initialValues });
   for (const [atom] of initialValues) registry.mount<unknown>(atom);
-  chooseHome(null);
+  rememberHome(null);
   registry.mount(homeSelectionAtom);
   stack.defer(() => {
     registry.dispose();
-    chooseHome(null);
+    rememberHome(null);
   });
   expect(registry.get(homeSelectionAtom).ids.size).toBe(configs.size);
   vi.mocked(useHomeServerConfigs).mockReturnValue(configs);
@@ -138,7 +138,7 @@ function legacyHomes(stack: DisposableStack, configs: ReturnType<typeof useHomeS
 
 // Fork: Home rows in the sidebar.
 describe("sidebar home rows and empty state", () => {
-  it("requires a choice between legacy Homes and restores only the chosen chat after clearing a project filter", async () => {
+  it("keeps unresolved histories separate and follows only the verified Home across project filters", async () => {
     using stack = new DisposableStack();
     const previousScopeKeys = useUiStateStore.getState().sidebarProjectScopeKeys;
     useUiStateStore.getState().setSidebarProjectScopeKeys([]);
@@ -240,11 +240,39 @@ describe("sidebar home rows and empty state", () => {
     expect(screen.container.querySelector('[data-testid="sidebar-home-row"]')).toBeNull();
     await act(async () => registry.set(presentations, connected));
     await expect
-      .element(screen.getByRole("link", { name: "Home host" }))
+      .element(screen.getByRole("link", { name: "Review Home conversations" }))
       .toHaveAttribute("href", "/settings/home");
     const rows = () => screen.container.querySelectorAll('[data-testid="sidebar-home-row"]');
     expect(rows()).toHaveLength(0);
-    await act(async () => chooseHome(rosalineId));
+    const verified = (id: EnvironmentId) =>
+      new Map(
+        [...connected].map(([key, p]) => {
+          if (key !== id || !p.serverConfig) return [key, p] as const;
+          const { settings } = p.serverConfig;
+          return [
+            key,
+            {
+              ...p,
+              serverConfig: {
+                ...p.serverConfig,
+                settings: {
+                  ...settings,
+                  home: {
+                    ...settings.home,
+                    ownership: {
+                      threadId: settings.home.threadId,
+                      established: true,
+                      explicit: true,
+                      technicalThreadId: null,
+                    },
+                  },
+                },
+              },
+            },
+          ] as const;
+        }),
+      );
+    await act(async () => registry.set(presentations, verified(rosalineId)));
     await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
     expect(rows()).toHaveLength(1);
     expect(screen.container.textContent).not.toContain("Home ·");
@@ -261,8 +289,19 @@ describe("sidebar home rows and empty state", () => {
 
     await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
     expect(rows()).toHaveLength(1);
-    await act(async () => chooseHome(beaId));
+    await act(async () => registry.set(presentations, verified(beaId)));
     await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
+    expect(rows()).toHaveLength(1);
+    await act(async () =>
+      screen.router!.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: rosalineId, threadId: rosalineHomeId },
+      }),
+    );
+    expect(registry.get(homeSelectionAtom).home).toEqual({
+      environmentId: beaId,
+      threadId: beaHomeId,
+    });
     expect(rows()).toHaveLength(1);
     // A saved preference and a stale thread list cannot grant access to a missing host.
     const remaining = new Map(connected);
@@ -270,11 +309,10 @@ describe("sidebar home rows and empty state", () => {
     await act(async () => registry.set(presentations, remaining));
     expect(rows()).toHaveLength(0);
     await act(async () => forgetRemovedHome(rosalineId));
-    expect(registry.get(homeSelectionAtom).preference).toBe(beaId);
+    expect(registry.get(homeSelectionAtom).owner?.environmentId).toBe(beaId);
     await act(async () => forgetRemovedHome(beaId));
-    expect(registry.get(homeSelectionAtom).preference).toBeNull();
-    await act(async () => chooseHome(beaId));
-    await act(async () => registry.set(presentations, connected));
+    expect(registry.get(homeSelectionAtom).home?.environmentId).toBe(rosalineId);
+    await act(async () => registry.set(presentations, verified(beaId)));
     await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
     await userEvent.click(screen.getByTestId("sidebar-home-row"));
     await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/bea/home-bea"));

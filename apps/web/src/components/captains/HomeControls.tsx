@@ -1,22 +1,21 @@
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { useEffect, useState } from "react";
-import { useAtomValue } from "@effect/atom-react";
-import * as Schema from "effect/Schema";
+import { useContext, useEffect, useState } from "react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+
 import { T, useGT, useMessages } from "gt-react";
 import { Settings2Icon, RefreshCwIcon } from "lucide-react";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
-import { ThreadId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   type HomeFailoverConfigureInput,
   type HomeFailoverStatus,
 } from "@t3tools/contracts/homeFailover";
 import { type CaptainRouting, type CaptainWorkerMode } from "@t3tools/contracts/captainRouting";
 import { type ModelSelection } from "@t3tools/contracts/modelSelection";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { createModelSelection } from "@t3tools/shared/model";
 import { useEnvironmentScope } from "~/state/session";
 import { homeEnvironment } from "~/state/home";
-import { chooseHome, homeSelectionAtom } from "~/state/homeSelection";
+import { rememberHome, homeSelectionAtom, BackupPreference } from "~/state/homeSelection";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useEnvironments } from "~/state/environments";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
@@ -37,64 +36,25 @@ import { useManagedPolicy } from "~/state/managedPolicy";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { Dialog, DialogHeader, DialogTitle, DialogPopup, DialogPanel } from "../ui/dialog";
 import { Button } from "../ui/button";
-import { technicalHost } from "./captain.logic";
 
-const BackupPreference = Schema.NullOr(
-  Schema.Struct({ primary: EnvironmentId, backup: EnvironmentId, thread: ThreadId }),
-);
 export function useHomeTarget() {
   const owner = useOwnerWindow();
+  const registry = useContext(RegistryContext);
   const selection = useAtomValue(homeSelectionAtom);
-  const { preference, primary, successors } = selection;
-  const choose = chooseHome;
+  const { host } = selection;
   const { environments } = useEnvironments();
   const choices = environments.filter(
     (e) =>
       selection.ids.has(e.environmentId) && e.serverConfig?.environment.capabilities.captainHome,
   );
   const [trusted, remember] = useLocalStorage("captains.backup", null, BackupPreference);
-  const backup =
-    trusted && trusted.primary === primary
-      ? choices.find(
-          (e) =>
-            e.environmentId === trusted.backup &&
-            e.serverConfig?.environment.capabilities.homeFailover,
-        )
-      : undefined;
-  const mayCheck = useAtomValue(configureFailover.permissionAtom(backup?.environmentId ?? null));
-  const standby = useEnvironmentQuery(
-    backup && mayCheck ? homeFailover({ environmentId: backup.environmentId, input: {} }) : null,
-  );
-  const check = standby.refresh;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Only watch a previously authorized backup. Never follow an unrelated Home.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Persist the exact proof for startup and offline use.
   useEffect(() => {
-    if (!backup || !mayCheck) return;
-    const update = () => {
-      if (!owner.document.hidden) check();
-    };
-    const timer = owner.setInterval(update, 10000);
-    owner.document.addEventListener("visibilitychange", update);
-    return () => {
-      owner.clearInterval(timer);
-      owner.document.removeEventListener("visibilitychange", update);
-    };
-  }, [owner, backup, mayCheck, check]);
-  const promoted =
-    trusted &&
-    backup &&
-    standby.isSuccess &&
-    standby.data?.state === "promoted" &&
-    standby.data.peerEnvironmentId === primary &&
-    standby.data.homeThreadId === trusted.thread &&
-    backup.serverConfig?.settings.home?.threadId === trusted.thread;
-  const host = promoted ? backup.environmentId : selection.host;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Remember a confirmed owner through disconnects. Never persist a setup default.
-  useEffect(() => {
-    if ((promoted || selection.home) && preference !== host) choose(host);
-  }, [host, promoted, preference, selection.home]);
+    if (selection.remember !== undefined && registry.get(homeSelectionAtom) === selection)
+      rememberHome(selection.remember);
+  }, [selection, registry]);
   const current = choices.find((e) => e.environmentId === host);
-  const id = current?.serverConfig?.settings.home?.threadId;
-  const home = host && id?.startsWith("home:") ? scopeThreadRef(host, id) : null;
+  const home = current ? selection.home : null;
   const caps = current?.serverConfig?.environment.capabilities;
   const modern = !!home && caps?.captainProjects === true;
   const canRoute = useEnvironmentScope(host, AuthSettingsWriteScope);
@@ -119,24 +79,19 @@ export function useHomeTarget() {
       owner.document.removeEventListener("visibilitychange", update);
     };
   }, [owner, fingerprint, refresh, routed]);
-  const technical =
-    caps?.captainRouting && (!canRoute || !routing.isSuccess)
-      ? null
-      : technicalHost(routing.data, host, connected);
   return {
     home,
     host,
     readableThreadId: selection.readableThreadId,
     current,
-    technical,
+    technical: selection.technical,
+    technicalReady: selection.technicalReady,
     routing: routed && routing.isSuccess ? routing.data : null,
     modern,
     choices,
-    choose,
     refresh,
     remember,
     trusted,
-    successors,
     canSetup: selection.canSetup,
     conflict: selection.conflict,
   };
@@ -328,7 +283,6 @@ function HomeSettings({
     }
     setError("");
     setConfirm(false);
-    target.choose(target.home ? null : environmentId);
   };
   return (
     <>
@@ -397,18 +351,9 @@ export function HomeControls({ target }: { target: HomeTarget }) {
   const [open, setOpen] = useState(false);
   const { host, choices, home } = target;
   const current = target.current;
-  const alternatives = choices.filter(
-    (e) =>
-      e.serverConfig?.settings.home.threadId &&
-      !Array.from(target.successors.values()).includes(e.environmentId),
-  );
   const canOperate = useEnvironmentScope(host, "orchestration:operate");
   const canManage = useEnvironmentScope(host, AuthSettingsWriteScope);
-  if (
-    choices.length === 0 ||
-    (!home && !target.canSetup && !target.conflict) ||
-    (!target.conflict && !canManage && !canOperate)
-  )
+  if (choices.length === 0 || (!home && !target.canSetup) || (!canManage && !canOperate))
     return null;
   return (
     <>
@@ -424,7 +369,7 @@ export function HomeControls({ target }: { target: HomeTarget }) {
       ) : (
         <Button size="sm-touch" variant="ghost" onClick={() => setOpen(true)}>
           <Settings2Icon />
-          {target.conflict ? <T>Home host</T> : <T>Set up Home</T>}
+          <T>Set up Home</T>
         </Button>
       )}
       <Dialog open={open} onOpenChange={setOpen}>
@@ -435,28 +380,6 @@ export function HomeControls({ target }: { target: HomeTarget }) {
             </DialogTitle>
           </DialogHeader>
           <DialogPanel>
-            {target.conflict && alternatives.length === 1 && !current && (
-              <Button onClick={() => target.choose(alternatives[0]!.environmentId)}>
-                <T>Home host</T> {alternatives[0]!.label}
-              </Button>
-            )}
-            {target.conflict && alternatives.length > 1 && (
-              <label className="flex items-center justify-between gap-3">
-                <T>Home host</T>
-                <select
-                  value={current?.environmentId ?? ""}
-                  className="min-w-0 rounded-lg bg-background px-2 py-1"
-                  onChange={(e) => target.choose(EnvironmentId.make(e.target.value))}
-                >
-                  {!current && <option disabled value="">{gt`Select a machine`}</option>}
-                  {alternatives.map((e) => (
-                    <option key={e.environmentId} value={e.environmentId}>
-                      {e.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
             {current && (
               <HomeSettings
                 key={current.environmentId}
@@ -533,7 +456,6 @@ function BackupSettings({
     setError("");
     if (input.role === "offer") setOfferSent(input.backupEnvironmentId);
     if (input.role === "primary") {
-      target.choose(environmentId);
       target.remember({
         primary: environmentId,
         backup: input.backupEnvironmentId,
@@ -541,7 +463,6 @@ function BackupSettings({
       });
     }
     if (input.role === "off") {
-      if (status.state === "promoted") target.choose(environmentId);
       if (target.trusted?.primary === environmentId || target.trusted?.backup === environmentId)
         target.remember(null);
     }

@@ -1,7 +1,11 @@
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ServerConfig } from "@t3tools/contracts/server";
-import { scheduledTaskDefaultModel } from "../scheduledTaskModel.ts";
+import { isHomeThreadId, type CaptainListResult } from "@t3tools/contracts/home";
+import type { HomeOwnership } from "@t3tools/contracts/homeSettings";
+import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { createGuardedEnvironmentRpcQuery } from "./runtime.ts";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -11,12 +15,6 @@ export type HomeShortcutEnvironment = Pick<
   EnvironmentConnectionSummary,
   "environmentId" | "environmentLabel" | "isEnabled" | "connectionState"
 >;
-
-interface HomeShortcutThread {
-  readonly environmentId: EnvironmentId;
-  readonly id: string;
-  readonly archivedAt: string | null;
-}
 
 /** Map each promoted host to the server that authorized it for this exact thread. */
 function promotedHomes(settings: ReadonlyMap<EnvironmentId, ServerSettings["home"] | undefined>) {
@@ -32,228 +30,223 @@ function promotedHomes(settings: ReadonlyMap<EnvironmentId, ServerSettings["home
   return successors;
 }
 
-interface HomeHost {
-  id: EnvironmentId;
-  enabled: boolean;
-  canEnable?: boolean;
-  connected?: boolean;
-}
-
-/** A remembered machine may be offline. Only a connected server can confirm it turned Home off. */
-export function selectHomeHost(
-  preference: EnvironmentId | null,
-  local: EnvironmentId | null,
-  hosts: readonly HomeHost[],
-  ready = true,
-) {
-  if (preference) {
-    const saved = hosts.find((h) => h.id === preference);
-    if (!saved || saved.connected === false || saved.enabled) return preference;
-  }
-  if (!ready) return null;
-  const enabled = hosts.filter((h) => h.enabled);
-  if (enabled.length) return enabled.length === 1 ? enabled[0]!.id : null;
-  const eligible = hosts.filter((h) => h.connected !== false && h.canEnable !== false);
-  return eligible.find((h) => h.id === local)?.id ?? eligible.map((h) => h.id).sort()[0] ?? null;
-}
-
-export function resolveHomeSelection<H extends HomeHost>(
-  preference: EnvironmentId | null,
-  local: EnvironmentId | null,
-  hosts: readonly H[],
-  settings: ReadonlyMap<EnvironmentId, ServerSettings["home"]>,
-  ready: boolean,
-) {
-  const successors = promotedHomes(settings);
-  const retired = new Set(successors.values());
-  const available = hosts.filter((h) => !retired.has(h.id));
-  const primary = selectHomeHost(preference, local, available, ready);
-  const host = available.find((h) => successors.get(h.id) === primary)?.id ?? primary;
-  const current = available.find((h) => h.id === host && h.connected);
-  const enabled = available.filter((h) => h.enabled);
-  return {
-    primary,
-    host,
-    current,
-    successors,
-    canSetup: ready && !!current?.canEnable && !enabled.length,
-    conflict: enabled.length > 1 || (!current && !!preference && enabled.some((h) => h.connected)),
-  };
-}
-
 export interface HomeConnections {
   environmentsAtom: Atom.Atom<readonly HomeShortcutEnvironment[]>;
   isReadyAtom: Atom.Atom<boolean>;
 }
 
-export function createHomeSetupAtom(
-  connections: HomeConnections,
-  configs: Atom.Atom<ReadonlyMap<EnvironmentId, ServerConfig>>,
-  preference: Atom.Atom<EnvironmentId | null>,
-  canRead: (id: EnvironmentId) => Atom.Atom<boolean>,
-  canOperate: (id: EnvironmentId) => Atom.Atom<boolean>,
-  saved: EnvironmentId | null = null,
+export function createLegacyHomeLookup<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+) {
+  const list = createGuardedEnvironmentRpcQuery(runtime, {
+    label: "personal-home:legacy",
+    tag: "captain.list",
+    idleTtlMs: 0,
+  });
+  return (environmentId: EnvironmentId) => list({ environmentId, input: {} });
+}
+
+function legacyOwnership(
+  ref: ScopedThreadRef,
+  roster: CaptainListResult,
+): HomeOwnership | undefined {
+  const { home, captains } = roster;
+  if (
+    !home ||
+    home.environmentId !== ref.environmentId ||
+    home.threadId !== ref.threadId ||
+    home.status === "unavailable"
+  )
+    return;
+  const technical = captains.filter(
+    (c) =>
+      c.environmentId === ref.environmentId &&
+      c.role === "technical" &&
+      c.pinned &&
+      c.status !== "unavailable",
+  );
+  if (technical.length > 1) return;
+  // .245 and .246 return the default portrait even for a never-used Home.
+  const customized = home.shape !== "spark" || home.color !== "#ffd46a" || home.face !== "smile";
+  return {
+    threadId: ref.threadId,
+    established: customized && technical.length === 1,
+    technicalThreadId: technical[0]?.threadId ?? null,
+  };
+}
+
+interface Candidate {
+  ref: ScopedThreadRef;
+  evidence: HomeOwnership | undefined;
+  claimable: boolean;
+}
+
+function uniqueOwner(candidates: Candidate[]) {
+  if (candidates.length === 1) return candidates[0];
+  const explicit = candidates.filter((c) => c.evidence?.explicit);
+  if (explicit.length) return explicit.length === 1 ? explicit[0] : undefined;
+  if (candidates.some((c) => !c.evidence)) return;
+  const routed = candidates.filter(
+    (c) => c.evidence?.technicalDelivery && c.evidence.technicalThreadId,
+  );
+  if (routed.length) return routed.length === 1 ? routed[0] : undefined;
+  const established = candidates.filter((c) => c.evidence?.established);
+  return established.length === 1 ? established[0] : undefined;
+}
+
+const sameRef = (a: ScopedThreadRef | null, b: ScopedThreadRef | null) =>
+  a?.environmentId === b?.environmentId && a?.threadId === b?.threadId;
+
+type HomeConfig = Pick<ServerConfig, "homeWorkspaceRoot"> & {
+  environment: {
+    capabilities: Pick<
+      ServerConfig["environment"]["capabilities"],
+      "homeOwnership" | "captainHome"
+    >;
+  };
+  settings: Pick<ServerSettings, "home">;
+};
+
+export function createPersonalHomeAtom(
+  input: HomeConnections & {
+    configs: Atom.Atom<ReadonlyMap<EnvironmentId, HomeConfig>>;
+    canRead: (id: EnvironmentId) => Atom.Atom<boolean>;
+    canOperate: (id: EnvironmentId) => Atom.Atom<boolean>;
+    denied?: (id: EnvironmentId) => Atom.Atom<boolean>;
+    saved: Atom.Atom<ScopedThreadRef | null | undefined>;
+    backup?: Atom.Atom<{ primary: EnvironmentId; backup: EnvironmentId; thread: ThreadId } | null>;
+    local?: Atom.Atom<EnvironmentId | null>;
+    legacy?: (id: EnvironmentId) => Atom.Atom<AsyncResult.AsyncResult<CaptainListResult, unknown>>;
+  },
 ) {
   return Atom.make((get) => {
-    if (!get(connections.isReadyAtom)) return null;
-    const servers = get(configs);
-    let complete = true;
-    const hosts = [];
+    const saved = get(input.saved);
+    const configs = get(input.configs);
     const settings = new Map<EnvironmentId, ServerSettings["home"]>();
-    for (const env of get(connections.environmentsAtom)) {
-      if (!env.isEnabled) continue;
+    const ids = new Set<EnvironmentId>();
+    const eligible: EnvironmentId[] = [];
+    const initialized = get(input.isReadyAtom) && saved !== undefined;
+    let ready = initialized;
+    const hidden: ScopedThreadRef[] = [];
+    for (const env of get(input.environmentsAtom)) {
       const id = env.environmentId;
-      const config = servers.get(id);
-      const connected = env.connectionState === "connected";
-      if (!config) complete = false;
-      if (
-        env.connectionState === "connecting" ||
-        env.connectionState === "reconnecting" ||
-        (connected && !config)
-      )
-        return null;
-      if (
-        !config ||
-        (!config.environment.capabilities.captainHome && !config.settings.home.threadId)
-      )
-        continue;
-      if (connected && !get(canRead(id))) {
-        if (config.settings.home.threadId) return null;
+      if (!env.isEnabled || (input.denied && get(input.denied(id)))) continue;
+      const config = configs.get(id);
+      const hiddenId = config?.settings.home.threadId ?? config?.settings.home.backup?.threadId;
+      if (hiddenId) hidden.push({ environmentId: id, threadId: hiddenId });
+      if (!config || !get(input.canRead(id))) {
+        ready = false;
         continue;
       }
       const home = config.settings.home;
       settings.set(id, home);
-      const writable =
-        !!config.environment.capabilities.captainHome && connected && get(canOperate(id));
-      const model =
-        writable && !home.threadId && config.providers?.length
-          ? scheduledTaskDefaultModel(config, null)
-          : null;
-      hosts.push({
-        id,
-        enabled: !!home.threadId,
-        canEnable: !!model,
-        connected,
-        model,
-        writable,
-        label: env.environmentLabel,
-        threadId: home.threadId,
+      if (env.connectionState !== "connected") {
+        ready = false;
+        continue;
+      }
+      const supported = config.environment.capabilities.captainHome || config.homeWorkspaceRoot;
+      if (supported || home.threadId) ids.add(id);
+      if (supported && !home.threadId && get(input.canOperate(id))) eligible.push(id);
+    }
+    // A missing registration is not proof of removal. Only the explicit removal action forgets it.
+    if (saved && !ids.has(saved.environmentId)) ready = false;
+    const successors = promotedHomes(settings);
+    const trusted = input.backup && get(input.backup);
+    if (
+      trusted &&
+      saved?.environmentId === trusted.primary &&
+      saved.threadId === trusted.thread &&
+      !settings.has(trusted.primary) &&
+      settings.get(trusted.backup)?.promotedFrom === trusted.primary &&
+      settings.get(trusted.backup)?.threadId === trusted.thread &&
+      !(input.denied && get(input.denied(trusted.primary)))
+    ) {
+      successors.set(trusted.backup, trusted.primary);
+    }
+    const retired = new Set(successors.values());
+    const candidates: Candidate[] = [];
+    for (const [environmentId, home] of settings) {
+      const threadId = home.threadId;
+      if (!threadId || retired.has(environmentId) || !ids.has(environmentId)) continue;
+      const ref = { environmentId, threadId };
+      const caps = configs.get(environmentId)!.environment.capabilities;
+      let evidence = home.ownership?.threadId === threadId ? home.ownership : undefined;
+      if (!caps.homeOwnership && caps.captainHome && input.legacy && isHomeThreadId(threadId)) {
+        const roster = get(input.legacy(environmentId));
+        if (roster.waiting || AsyncResult.isInitial(roster)) ready = false;
+        else if (AsyncResult.isSuccess(roster)) evidence = legacyOwnership(ref, roster.value);
+      }
+      candidates.push({
+        ref,
+        evidence,
+        claimable:
+          !!caps.homeOwnership &&
+          !!evidence &&
+          isHomeThreadId(threadId) &&
+          get(input.canOperate(environmentId)),
       });
     }
-    const { current, canSetup, conflict, successors, host } = resolveHomeSelection(
-      saved ?? get(preference),
-      null,
-      hosts,
-      settings,
-      true,
+    const previous = saved ?? null;
+    const retained = candidates.find(
+      (c) =>
+        sameRef(c.ref, previous) ||
+        (previous &&
+          successors.get(c.ref.environmentId) === previous.environmentId &&
+          c.ref.threadId === previous.threadId),
     );
-    const retired = new Set(successors.values());
+    const chosen = ready ? uniqueOwner(candidates) : initialized ? retained : undefined;
+    const home = chosen?.ref ?? null;
+    const denied = previous && input.denied && get(input.denied(previous.environmentId));
+    const owner = home ?? (ready || denied ? null : previous);
+    const technicalId = chosen?.evidence?.technicalThreadId;
+    const technical =
+      home && technicalId ? { environmentId: home.environmentId, threadId: technicalId } : null;
+    const conflict = initialized && !owner && candidates.length > 0;
+    const local = input.local && get(input.local);
+    const setup =
+      ready && !candidates.length
+        ? local && eligible.includes(local)
+          ? local
+          : (eligible.sort()[0] ?? null)
+        : null;
     return {
-      current: current?.writable && (current.enabled || (complete && canSetup)) ? current : null,
-      host,
-      alternatives: conflict ? hosts.filter((h) => h.enabled && !retired.has(h.id)) : [],
+      home,
+      owner,
+      technical,
+      ready,
+      conflict,
+      setup,
+      ids,
+      hidden,
+      technicalReady: !!chosen?.evidence,
+      remember: denied || sameRef(owner, previous) ? undefined : owner,
+      claims:
+        ready && conflict && !candidates.some((c) => c.evidence?.explicit)
+          ? candidates.filter((c) => c.claimable).map((c) => c.ref)
+          : [],
+      histories: candidates.filter((c) => !sameRef(c.ref, owner)).map((c) => c.ref),
     };
-  });
+  }).pipe(Atom.withLabel("client-runtime:personal-home"));
 }
 
-/** A temporarily missing host does not transfer ownership to the first server to connect. */
-export function personalHome<T extends { thread: { environmentId: EnvironmentId } }>(
-  shortcuts: readonly T[],
-  host: EnvironmentId | undefined,
-) {
-  return shortcuts.find((s) => s.thread.environmentId === host);
-}
-
-/** One row per enabled machine whose Home is on, labelled with the machine when there are several. */
-export function createHomeShortcutsAtom<Thread extends HomeShortcutThread>(input: {
-  readonly environmentsAtom: Atom.Atom<readonly HomeShortcutEnvironment[]>;
-  readonly isReadyAtom?: Atom.Atom<boolean>;
-  readonly settingsValueAtom: (
-    environmentId: EnvironmentId,
-  ) => Atom.Atom<Pick<ServerSettings, "home"> | null>;
-  readonly threadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<Thread | null>;
-}) {
-  return Atom.make((get) => {
-    const environments = get(input.environmentsAtom).filter((env) => env.isEnabled);
-    const settings = new Map(
-      environments.map(({ environmentId }) => [
-        environmentId,
-        get(input.settingsValueAtom(environmentId))?.home,
-      ]),
-    );
-    const successors = promotedHomes(settings);
-    const retired = new Set(successors.values());
-    const enabled = environments.filter(
-      (e) => !retired.has(e.environmentId) && settings.get(e.environmentId)?.threadId,
-    );
-    const soleHome =
-      enabled.length === 1 &&
-      (!input.isReadyAtom || get(input.isReadyAtom)) &&
-      environments.every(
-        (e) =>
-          settings.get(e.environmentId) ||
-          (e.connectionState !== "connected" &&
-            e.connectionState !== "connecting" &&
-            e.connectionState !== "reconnecting"),
-      );
-    const disabledHomes = environments
-      .filter(
-        (e) =>
-          e.connectionState === "connected" &&
-          settings.get(e.environmentId)?.threadId === null &&
-          !retired.has(e.environmentId),
-      )
-      .map((e) => e.environmentId);
-    const homes = environments.flatMap((environment) => {
-      // Cached Home stays reachable while its machine is offline; the list leaves it out either way.
-      if (retired.has(environment.environmentId)) return [];
-      const threadId = settings.get(environment.environmentId)?.threadId;
-      if (!threadId) return [];
-      const thread = get(
-        input.threadShellAtom({ environmentId: environment.environmentId, threadId }),
-      );
-      if (!thread || thread.archivedAt !== null) return [];
-      return [{ environment, thread }];
-    });
-    return homes.map(({ environment, thread }) => ({
-      // oxlint-disable-next-line t3code/no-untranslated-copy -- Home is the feature's name, like a product name.
-      label: homes.length > 1 ? `Home · ${environment.environmentLabel}` : "Home",
-      soleHome,
-      disabledHomes,
-      previousHost: successors.get(environment.environmentId),
-      connectionState: environment.connectionState,
-      thread,
-    }));
-  }).pipe(Atom.withLabel("client-runtime:home-shortcuts"));
-}
-
-/**
- * The thread list leaves each environment's current Home thread to the Home
- * shortcuts. Older Home threads stay in history, as on web.
- */
 export function createListThreadShellsAtom<
   Thread extends { readonly environmentId: EnvironmentId; readonly id: string },
 >(input: {
   readonly threadsAtom: Atom.Atom<ReadonlyArray<Thread>>;
-  readonly settingsValueAtom: (
-    environmentId: EnvironmentId,
-  ) => Atom.Atom<Pick<ServerSettings, "home"> | null>;
+  readonly ownerAtom: Atom.Atom<ScopedThreadRef | null>;
+  readonly historiesAtom?: Atom.Atom<readonly ScopedThreadRef[]>;
 }) {
   return Atom.make((get) => {
     const threads = get(input.threadsAtom);
-    const homeThreadIdByEnvironment = new Map<EnvironmentId, string | null>();
-    const homeThreadIdOf = (environmentId: EnvironmentId) => {
-      if (!homeThreadIdByEnvironment.has(environmentId)) {
-        const home = get(input.settingsValueAtom(environmentId))?.home;
-        homeThreadIdByEnvironment.set(
-          environmentId,
-          home?.threadId ?? home?.backup?.threadId ?? null,
-        );
-      }
-      return homeThreadIdByEnvironment.get(environmentId);
-    };
-    const listed = threads.filter((thread) => homeThreadIdOf(thread.environmentId) !== thread.id);
-    // Keep the source array when nothing is hidden, so its identity checks still hold.
+    const owner = get(input.ownerAtom);
+    const hidden = input.historiesAtom ? get(input.historiesAtom) : [];
+    if (!owner && !hidden.length) return threads;
+    const homes = new Map(hidden.map((ref) => [ref.environmentId, ref.threadId]));
+    const listed = threads.filter(
+      (thread) =>
+        !(owner?.environmentId === thread.environmentId && owner.threadId === thread.id) &&
+        homes.get(thread.environmentId) !== thread.id,
+    );
     return listed.length === threads.length ? threads : listed;
   }).pipe(Atom.withLabel("client-runtime:list-thread-shells"));
 }

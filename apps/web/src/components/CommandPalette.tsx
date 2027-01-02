@@ -143,7 +143,7 @@ import { desktopLocalBackendId } from "../connection/desktopLocal";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
-import { homeSelectionAtom } from "../state/homeSelection";
+import { homeSelectionAtom, isPersonalHome } from "../state/homeSelection";
 import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
@@ -1920,6 +1920,8 @@ function OpenCommandPaletteDialog(props: {
   if (
     activeThread !== null &&
     activeThreadIsHome &&
+    currentHome?.environmentId === activeThread.environmentId &&
+    currentHome.threadId === activeThread.id &&
     readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
   ) {
     const { environmentId } = activeThread;
@@ -1931,6 +1933,7 @@ function OpenCommandPaletteDialog(props: {
       description: gt`New Home thread; the current one stays in history`,
       icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
+        if (!isPersonalHome(currentHome)) return;
         const result = await startFreshHome({
           environmentId,
           input: { expectedThreadId: activeThread.id },

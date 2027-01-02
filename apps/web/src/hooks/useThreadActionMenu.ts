@@ -42,6 +42,7 @@ import { popOutThread } from "../threadPopoutActions";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
+import { isPersonalHome } from "../state/homeSelection";
 import { homeEnvironment } from "../state/home";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
@@ -204,11 +205,13 @@ export function useThreadActionMenu(input: {
       (thread.lastVisitedAt === undefined || canOperate);
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
+    const isHome = readEnvironmentHomeThreadId(threadRef.environmentId) === threadRef.threadId;
     const items = buildThreadActionMenuItems(
       {
         canOperate,
         canTriage: threadTriagePermitted(threadRef.environmentId),
-        isHome: readEnvironmentHomeThreadId(threadRef.environmentId) === threadRef.threadId,
+        isHome,
+        canStartFresh: isHome && isPersonalHome(threadRef),
         canFind: onFind !== undefined,
         // With Labs off, an open window still offers its way back.
         canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
@@ -458,6 +461,7 @@ export function useThreadActionMenu(input: {
           copyThreadIdToClipboard(thread.id, { threadId: thread.id });
           return;
         case "start-fresh": {
+          if (!isPersonalHome(threadRef)) return;
           const result = await startFreshHome({
             environmentId: threadRef.environmentId,
             input: { expectedThreadId: thread.id },

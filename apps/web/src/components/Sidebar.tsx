@@ -1157,7 +1157,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   const sidebarHomeOrder = useUiStateStore((store) => store.sidebarHomeOrder);
   const homeServerConfigs = useHomeServerConfigs();
-  const homeThreadRefs = resolveHomeThreadRefs({
+  const knownHomes = resolveHomeThreadRefs({
     serverConfigs:
       excludedEnvironmentIds.size === 0
         ? homeServerConfigs
@@ -1273,12 +1273,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const homeTarget = useHomeTarget();
   const { home } = homeTarget;
   // A legacy server can own Home, but the sidebar never guesses a substitute.
-  const legacyHome = home
-    ? []
-    : homeThreadRefs.filter(
-        (ref) =>
-          ref.environmentId === homeTarget.host && ref.threadId === homeTarget.readableThreadId,
-      );
+  const shortcut = knownHomes.filter(
+    (ref) => ref.environmentId === homeTarget.host && ref.threadId === homeTarget.readableThreadId,
+  );
+  const legacyHome = home ? [] : shortcut;
+  const homeThreadRefs = isSearchingThreads ? shortcut : knownHomes;
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const [captainRows] = useState(createCaptainRows);
   const mounted = useAtomValue(captainRows);
