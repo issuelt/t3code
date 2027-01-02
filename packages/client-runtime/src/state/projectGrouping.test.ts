@@ -726,7 +726,12 @@ it("excludes three No project roots and Home, and only shares a coordinator acro
     },
     new Set(ids),
   );
-  expect(verified.some((g) => g.route)).toBe(false);
+  expect(verified).toHaveLength(2);
+  expect(verified[0]).toMatchObject({
+    route: { host, threadId: "captain:shared" },
+    members: first.members,
+    hosts: [host],
+  });
   const chosen = {
     ...host,
     threadId: saved.coordinators[0]!.threadId,

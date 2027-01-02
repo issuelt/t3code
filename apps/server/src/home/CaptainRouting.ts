@@ -9,7 +9,7 @@ import type { PeerCallLimits, PeerMcpClient } from "../peer/PeerMcpClient.ts";
 import type { ProjectService } from "../project/ProjectService.ts";
 import type { HomeFailover } from "./HomeFailover.ts";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
-import type { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   CoordinatorRoute,
   type CaptainConfigureInput,
@@ -185,20 +185,6 @@ export const resolveProjectKey = Effect.fn("CaptainRouting.resolveProjectKey")(
     ),
 );
 
-// Older reservations may predate repository enrichment. Match their actual host, never a title.
-const findScopedRoute = Effect.fn("CaptainRouting.findScopedRoute")(function* (
-  routes: readonly CoordinatorRoute[],
-  key: string,
-  resolveKey: ResolveKey,
-) {
-  for (const route of routes) {
-    // A server-verified folder belongs only to its scoped project. An older scoped
-    // reservation may still be an unrecognised Git checkout and must be checked.
-    if (route.verifiedFolder || route.key !== coordinatorProjectKey(route.host)) continue;
-    if ((yield* resolveKey(route.host)) === key) return route;
-  }
-});
-
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
@@ -239,6 +225,55 @@ export const make = Effect.gen(function* () {
 
   const read = Effect.fn("CaptainRouting.read")(function* () {
     return yield* snapshot(yield* listed);
+  });
+
+  // A plain folder can acquire its first remote after setup. Bind it once, before another
+  // clone can reserve the repository, and never follow a later change of remote.
+  const findScopedRoute = Effect.fn("CaptainRouting.findScopedRoute")(function* (
+    here: EnvironmentId,
+    routes: readonly CoordinatorRoute[],
+    key: string,
+    ref: ScopedProjectRef,
+    resolveKey: ResolveKey,
+    setup?: {
+      peers: readonly PeerLinks.ListedPeer[];
+      guard: HomeFailover["Service"]["guard"] | undefined;
+      homeThreadId: ThreadId;
+    },
+  ) {
+    let peers = setup?.peers;
+    for (const route of routes) {
+      if (route.key !== coordinatorProjectKey(route.host)) continue;
+      if (!sameProject(route.host, ref)) {
+        // Only a server-verified plain folder can be skipped while offline. An old
+        // unenriched Git reservation may own this key and must still fail closed.
+        if (route.verifiedFolder && route.host.environmentId !== here) {
+          peers ??= yield* listed;
+          const peer = peers.find((p) => p.environmentId === route.host.environmentId);
+          if (peer?.status !== "reachable") continue;
+        }
+        if ((yield* resolveKey(route.host)) !== key) continue;
+      }
+      const bind = sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const saved = yield* coordinatorRoutes(sql, here);
+            const latest = saved.find(
+              (r) => r.key === route.key && sameProject(r.host, route.host),
+            );
+            if (!latest || saved.some((r) => r.key === key))
+              return yield* waiting("The project changed. Refresh Home.");
+            const { verifiedFolder: _, ...rest } = latest;
+            const bound = { ...rest, key };
+            const json = yield* encodeRoute(bound).pipe(Effect.mapError(storage));
+            yield* sql`UPDATE project_coordinators SET project_key=${key},route_json=${json}
+                     WHERE home_id=${here} AND project_key=${route.key}`;
+            return bound;
+          }),
+        )
+        .pipe(Effect.catchTags({ SqlError: () => Effect.fail(storage()) }));
+      return yield* setup?.guard ? setup.guard(setup.homeThreadId, undefined, bind) : bind;
+    }
   });
 
   const configure = Effect.fn("CaptainRouting.configure")(function* (
@@ -283,8 +318,11 @@ export const make = Effect.gen(function* () {
         if (verified !== scoped) {
           const routes = yield* coordinatorRoutes(sql, here);
           if (!routes.some((route) => route.key === verified)) {
-            const existing = yield* findScopedRoute(routes, verified, home.resolveKey);
-            if (existing) key = existing.key;
+            yield* findScopedRoute(here, routes, verified, host, home.resolveKey, {
+              peers,
+              guard: home.guard,
+              homeThreadId: current,
+            });
           }
         }
       }
@@ -293,6 +331,11 @@ export const make = Effect.gen(function* () {
         .withTransaction(
           Effect.gen(function* () {
             const saved = yield* coordinatorRoutes(sql, here);
+            // A client may be disabling the original chat with its pre-conversion key.
+            if (!enabled && threadId && key === coordinatorProjectKey(host)) {
+              key =
+                saved.find((r) => sameProject(r.host, host) && r.threadId === threadId)?.key ?? key;
+            }
             const previous = saved.find((r) => r.key === key);
             if (
               (!previous && threadId) ||
@@ -415,8 +458,10 @@ export const make = Effect.gen(function* () {
             matching = undefined;
         } else if (key !== coordinatorProjectKey(ref)) {
           matching = yield* findScopedRoute(
+            here,
             routes.filter((r) => allowLinks || r.host.environmentId === here),
             key,
+            ref,
             resolveKey,
           );
         }

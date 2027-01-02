@@ -433,60 +433,78 @@ it.each([true, false])(
   },
 );
 
-it("shows only the elected coordinator's private decision and clears it on refresh", async () => {
-  using view = setup(null, true);
-  const dispatch = calls.getMockImplementation()!;
-  const host = { environmentId: peer, projectId };
-  let pending = true;
-  calls.mockImplementation((tag, arg) => {
-    const value = dispatch(tag, arg);
-    if (tag === "captain.routing")
+it("shows only the elected coordinator's private decision and clears it while visible", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    using view = setup(null, true);
+    const dispatch = calls.getMockImplementation()!;
+    const host = { environmentId: peer, projectId };
+    let pending = false;
+    calls.mockImplementation((tag, arg) => {
+      const value = dispatch(tag, arg);
+      if (tag === "captain.routing")
+        return {
+          ...value,
+          coordinators: [
+            {
+              key: JSON.stringify(["repo", "github.com/example/app", ""]),
+              host,
+              members: [host, { environmentId, projectId }],
+              enabled: true,
+              threadId: target.threadId,
+            },
+          ],
+        };
+      if (tag !== "captain.list") return value;
       return {
         ...value,
-        coordinators: [
+        captains: [
           {
-            key: JSON.stringify(["repo", "github.com/example/app", ""]),
-            host,
-            members: [host, { environmentId, projectId }],
-            enabled: true,
-            threadId: target.threadId,
+            ...target,
+            environmentId: arg.environmentId,
+            projectId,
+            role: "coordinator",
+            name: "Chosen",
+            status: "attention",
+            privateAttention: true,
+            privateDecision: arg.environmentId !== peer || pending,
           },
         ],
       };
-    if (tag !== "captain.list") return value;
-    return {
-      ...value,
-      captains: [
-        {
-          ...target,
-          environmentId: arg.environmentId,
-          projectId,
-          role: "coordinator",
-          name: "Chosen",
-          status: "attention",
-          privateAttention: true,
-          privateDecision: arg.environmentId !== peer || pending,
-        },
-      ],
-    };
-  });
-  await view.render(view.shelf);
-  const elected = () =>
-    Array.from(view.container.querySelectorAll("button")).filter(
-      (b) => b.textContent === "Example",
-    );
-  expect(elected()).toHaveLength(1);
-  expect(elected()[0]?.getAttribute("data-detail")).toContain("Activity  Decision");
-  expect(elected()[0]?.getAttribute("data-danger")).toBe("true");
-  await act(async () => (elected()[0]!.nextElementSibling as HTMLButtonElement).click());
-  expect(view.panel).toHaveBeenCalledWith({ home, target, name: "Example", mode: "activity" });
-  pending = false;
-  await act(async () => view.registry.set(view.ui.captains.revision(peer), 1));
-  expect(elected()[0]?.getAttribute("data-detail")).not.toContain("Decision");
-  expect(elected()[0]?.getAttribute("data-danger")).toBe("false");
-  expect(
-    calls.mock.calls.filter(([tag, arg]) => tag === "captain.list" && arg.environmentId === peer),
-  ).toHaveLength(2);
+    });
+    await view.render(view.shelf);
+    const elected = () =>
+      Array.from(view.container.querySelectorAll("button")).filter(
+        (b) => b.textContent === "Example",
+      );
+    expect(elected()).toHaveLength(1);
+    expect(elected()[0]?.getAttribute("data-danger")).toBe("false");
+    pending = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(elected()[0]?.getAttribute("data-detail")).toContain("Activity  Decision");
+    expect(elected()[0]?.getAttribute("data-danger")).toBe("true");
+    await act(async () => (elected()[0]!.nextElementSibling as HTMLButtonElement).click());
+    expect(view.panel).toHaveBeenCalledWith({ home, target, name: "Example", mode: "activity" });
+    pending = false;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(elected()[0]?.getAttribute("data-detail")).not.toContain("Decision");
+    expect(elected()[0]?.getAttribute("data-danger")).toBe("false");
+    expect(
+      calls.mock.calls.filter(([tag, arg]) => tag === "captain.list" && arg.environmentId === peer),
+    ).toHaveLength(3);
+    await view.render(null);
+    calls.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(calls).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("opens the saved host directly, then opts out and reuses its exact thread", async () => {

@@ -100,8 +100,7 @@ export function coordinatorProjects(
     const scoped = coordinatorProjectKey({ environmentId: p.environmentId, projectId: p.id });
     const hosted = byHost.get(scoped);
     const repo = coordinatorRepositoryKey(p);
-    if (repo && hosted?.key === scoped && !hosted.verifiedFolder && !byKey.has(repo))
-      byKey.set(repo, hosted);
+    if (repo && hosted?.key === scoped && !byKey.has(repo)) byKey.set(repo, hosted);
     return { p, hosted, key: repo ?? scoped };
   });
   for (const { p, hosted, key } of rows) {

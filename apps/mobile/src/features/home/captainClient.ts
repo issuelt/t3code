@@ -383,6 +383,7 @@ export function useCaptainRead<I, A, E>(
   target: I | null,
   revision: string | number = 0,
   retainGeneration?: number,
+  refreshMs?: number,
 ) {
   const registry = useContext(RegistryContext);
   const [retry, setRetry] = useState(0);
@@ -402,14 +403,22 @@ export function useCaptainRead<I, A, E>(
     const input = request();
     if (key === null || input === null) return;
     const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     void runAtomCommand(registry, command, input, {
       signal: controller.signal,
       reportFailure: false,
     }).then((result) => {
-      if (!controller.signal.aborted) setAnswer({ key, scope, result });
+      if (controller.signal.aborted) return;
+      setAnswer({ key, scope, result });
+      if (refreshMs !== undefined && result._tag === "Success") {
+        timer = setTimeout(() => setRetry((n) => n + 1), refreshMs);
+      }
     });
-    return () => controller.abort();
-  }, [command, key, scope, registry]);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [command, key, scope, registry, refreshMs]);
   // Refreshes of the same authorized roster keep their rows. Never retain a
   // private transcript, a different pair, or a previous connection generation.
   const result = answer?.key === key || (scope && answer?.scope === scope) ? answer.result : null;

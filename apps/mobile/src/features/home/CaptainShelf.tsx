@@ -271,6 +271,8 @@ function Host(
     access ? { environmentId: id, input: pairScope(home) } : null,
     revision,
     access?.generation,
+    // Private decisions emit no shell events. Both phone clients unmount the shelf on blur.
+    access?.activity ? 30_000 : undefined,
   );
   const registry = useContext(RegistryContext);
   const [busy, setBusy] = useState(false);

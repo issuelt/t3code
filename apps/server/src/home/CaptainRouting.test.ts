@@ -7,7 +7,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { HomeUnavailableError } from "@t3tools/contracts/home";
-import { CaptainReceiptsInput } from "@t3tools/contracts/captainRouting";
+import { CaptainReceiptsInput, type CoordinatorRoute } from "@t3tools/contracts/captainRouting";
 import * as DateTime from "effect/DateTime";
 import type * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as Effect from "effect/Effect";
@@ -446,8 +446,59 @@ it.effect(
       yield* routing
         .configure({ homeThreadId: home.threadId, coordinator: competing }, { resolveKey })
         .pipe(Effect.flip);
-      expect((yield* routing.read()).coordinators).toEqual([enabled]);
+      expect((yield* routing.read()).coordinators).toEqual([{ ...enabled, key }]);
     }).pipe(Effect.provide(layer(() => [link]))),
+);
+
+it.effect("binds a verified folder to its first remote without forking on a clone", () =>
+  Effect.gen(function* () {
+    const routing = yield* CaptainRouting.make;
+    yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+    const host = { environmentId: there, projectId: project.projectId };
+    const clone = { environmentId: here, projectId: ProjectId.make("clone") };
+    const scoped = JSON.stringify(["project", there, host.projectId]);
+    const key = JSON.stringify(["repo", "github.com/example/app", ""]);
+    let remote = scoped;
+    const resolveKey = (ref: typeof host) =>
+      Effect.succeed(ref.environmentId === there ? remote : key);
+    const reservation = { key: scoped, host, members: [host], enabled: false, threadId: null };
+    const active = { ...reservation, enabled: true, threadId: ThreadId.make("captain:original") };
+    const configure = (coordinator: CoordinatorRoute) =>
+      routing.configure({ homeThreadId: home.threadId, coordinator }, { resolveKey });
+    yield* configure(reservation);
+    yield* configure(active);
+    expect((yield* routing.read()).coordinators?.[0]?.verifiedFolder).toBe(true);
+    remote = key;
+    const other = { ...reservation, key, host: clone, members: [clone] };
+    // A reachable host with an unconfirmed remote may already own this clone.
+    yield* routing
+      .configure(
+        { homeThreadId: home.threadId, coordinator: other },
+        {
+          resolveKey: (ref) =>
+            ref.environmentId === there
+              ? Effect.fail(new HomeUnavailableError({ message: "Git unavailable" }))
+              : resolveKey(ref),
+        },
+      )
+      .pipe(Effect.flip);
+    yield* configure(other).pipe(Effect.flip);
+    for (const ref of [clone, host]) {
+      const result = yield* routing.select(home, { ...project, ...ref }, true, null, resolveKey);
+      expect(result.coordinator).toEqual({ projectId: host.projectId, threadId: active.threadId });
+    }
+    yield* configure(other).pipe(Effect.flip);
+    const [bound] = (yield* routing.read()).coordinators!;
+    expect(bound).toMatchObject({ ...active, key });
+    // A phone with the original scoped key can still turn the coordinator off.
+    const disabled = yield* configure({ ...active, enabled: false });
+    expect(disabled.coordinators).toEqual([{ ...active, key, enabled: false, revision: 1 }]);
+    yield* configure({ ...active, revision: 1 });
+    remote = JSON.stringify(["repo", "github.com/other/app", ""]);
+    yield* routing.select(home, { ...project, ...host }, true, null, resolveKey).pipe(Effect.flip);
+    yield* routing.select(home, { ...project, ...clone }, true, null, resolveKey).pipe(Effect.flip);
+    expect((yield* routing.read()).coordinators).toEqual([{ ...active, key, revision: 1 }]);
+  }).pipe(Effect.provide(layer(() => [link]))),
 );
 
 it.effect("keeps an offline verified folder separate from an unrelated Git reservation", () => {

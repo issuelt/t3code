@@ -362,6 +362,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       if (
         !current.repositoryIdentityResolved ||
         current.repositoryIdentity?.canonicalKey !== identity?.canonicalKey ||
+        current.repositoryIdentity?.origin?.canonicalKey !== identity?.origin?.canonicalKey ||
         current.repositoryIdentity?.rootPath !== identity?.rootPath
       ) {
         lookupsInFlight.delete(workspaceRoot);
