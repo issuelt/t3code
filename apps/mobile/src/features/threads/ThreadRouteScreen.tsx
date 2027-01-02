@@ -1583,7 +1583,7 @@ function ThreadRouteContent(
       onConfirm: async () => {
         if (homeAction(appAtomRegistry.get(phoneHome.selection), environmentId, id) !== "disable")
           return;
-        const result = await disableHome({ environmentId, input: {} });
+        const result = await disableHome({ environmentId, input: { expectedThreadId: id } });
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
           Dialog.alert(
             gt`Could not recover Home`,

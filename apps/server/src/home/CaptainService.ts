@@ -755,6 +755,8 @@ const make = Effect.gen(function* () {
           (captain.projectId && captain.projectId !== shell.projectId)
         )
           return yield* fail("This thread is not an active captain.");
+        if (captain.role === "technical" && homeEnvironmentId !== environmentId)
+          return yield* fail("Technical CoS belongs to the current Home.");
         if (homeEnvironmentId === environmentId) yield* currentHome(homeThreadId);
         const previous = yield* sql<
           CaptainActivityItem & { part: string }

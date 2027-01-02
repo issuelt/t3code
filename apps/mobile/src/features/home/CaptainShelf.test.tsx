@@ -1255,7 +1255,10 @@ it("waits for both phone connections and only enables or disables Home on explic
   await view.click("Disable Home");
   expect(calls).not.toHaveBeenCalled();
   await view.click("Confirm disable");
-  expect(calls).toHaveBeenLastCalledWith("home.disable", { environmentId: peer, input: {} });
+  expect(calls).toHaveBeenLastCalledWith("home.disable", {
+    environmentId: peer,
+    input: { expectedThreadId: home.threadId },
+  });
   await act(async () =>
     view.registry.set(
       view.configs,
@@ -1614,7 +1617,25 @@ it("reviews ambiguous conversations without changing Home and allows claims only
       ],
     ]),
   );
-  const { phoneHome, save } = personal(view, [peer, environmentId]);
+  const legacyFailed = Atom.make(false);
+  const bareLegacy = {
+    home: {
+      ...home,
+      environmentId: peer,
+      name: "Home",
+      job: "Home",
+      shape: "spark",
+      color: "#ffd46a",
+      face: "smile",
+      status: "idle" as const,
+    },
+    captains: [],
+  } satisfies CaptainListResult;
+  const { phoneHome, save } = personal(view, [peer, environmentId], () =>
+    Atom.make((get) =>
+      get(legacyFailed) ? AsyncResult.fail(new Error("failed")) : AsyncResult.success(bareLegacy),
+    ),
+  );
   await view.render(<PhoneHomeSettings {...view.ui} phoneHome={phoneHome} open={view.open} />);
   expect(view.container.textContent).toBe("Review Home conversations");
   await view.click("Review Home conversations");
@@ -1624,6 +1645,12 @@ it("reviews ambiguous conversations without changing Home and allows claims only
   expect(homeAction(state, environmentId, home.threadId)).toBe("claim");
   expect(homeAction(state, environmentId, "home:old")).toBeNull();
   expect(homeAction(state, peer, home.threadId)).toBeNull();
+  await act(async () => view.registry.set(legacyFailed, true));
+  expect(view.registry.get(phoneHome.selection)).toMatchObject({ complete: false, claims: [] });
+  expect(
+    homeAction(view.registry.get(phoneHome.selection), environmentId, home.threadId),
+  ).toBeNull();
+  await act(async () => view.registry.set(legacyFailed, false));
   await act(async () => view.registry.set(operateAllowed, false));
   expect(
     homeAction(view.registry.get(phoneHome.selection), environmentId, home.threadId),
@@ -1941,5 +1968,8 @@ it("blocks claims while a peer is offline and offers disabling an extra explicit
   await view.click("Disable Home");
   expect(calls).not.toHaveBeenCalled();
   await view.click("Confirm disable");
-  expect(calls).toHaveBeenCalledWith("home.disable", { environmentId, input: {} });
+  expect(calls).toHaveBeenCalledWith("home.disable", {
+    environmentId,
+    input: { expectedThreadId: home.threadId },
+  });
 });

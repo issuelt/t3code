@@ -274,7 +274,7 @@ function HomeSettings({
     if (!target.home && (!selection || !latest.canSetup)) return;
     setBusy(true);
     const result = target.home
-      ? await disable({ environmentId, input: {} })
+      ? await disable({ environmentId, input: { expectedThreadId: target.home.threadId } })
       : await enable({ environmentId, input: { modelSelection: selection! } });
     setBusy(false);
     if (result._tag === "Failure") {

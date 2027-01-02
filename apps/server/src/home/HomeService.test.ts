@@ -209,7 +209,7 @@ it.effect(
       });
       expect(launched).toHaveLength(0);
       expect(dispatched).toHaveLength(0);
-      yield* home.disable;
+      yield* home.disable();
       yield* home.enable({ claimThreadId: threadId }).pipe(Effect.flip);
       expect(launched).toHaveLength(0);
     }).pipe(Effect.provide(layer));
@@ -228,7 +228,7 @@ it.effect("turning Home off revokes its reach at once", () => {
         reason: "requested",
       }),
     );
-    yield* home.disable;
+    yield* home.disable();
     expect(yield* home.isHome(threadId)).toBe(false);
     const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
     expect(settings.home).toEqual({ threadId: null, watchAll: false, watches: [] });
@@ -305,13 +305,13 @@ it.effect("turning Home off holds the old Home's queue, then stops its run", () 
   return Effect.gen(function* () {
     const home = yield* HomeService.HomeService;
     const { threadId: idle } = yield* home.enable({ modelSelection });
-    yield* home.disable;
+    yield* home.disable();
     expect(dispatched).toMatchObject([{ type: "queue.hold", threadId: idle }]);
 
     dispatched.length = 0;
     const { threadId: busy } = yield* home.enable({ modelSelection });
     running.add(busy);
-    yield* home.disable;
+    yield* home.disable();
     expect(dispatched).toMatchObject([
       { type: "queue.hold", threadId: busy },
       { type: "run.interrupt", threadId: busy, holdQueue: true },
@@ -913,8 +913,22 @@ it.effect("expires old activity on disable", () => {
     const { threadId } = yield* home.enable({ modelSelection });
     const sql = yield* SqlClient.SqlClient;
     yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json,recorded_at) VALUES('expired',${threadId},'send','{}',datetime('now','-31 days'))`;
-    yield* home.disable;
+    yield* home.disable();
     expect(yield* sql`SELECT id FROM home_activity`).toHaveLength(0);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("refuses disabling a replacement Home when expectedThreadId is stale", () => {
+  const { layer } = makeHome();
+  return Effect.gen(function* () {
+    const home = yield* HomeService.HomeService;
+    const first = yield* home.enable({ modelSelection });
+    const fresh = yield* home.startFresh({ expectedThreadId: first.threadId });
+    const rejected = yield* home.disable({ expectedThreadId: first.threadId }).pipe(Effect.flip);
+    expect(rejected.message).toContain("no longer Home");
+    expect(yield* home.isHome(fresh.threadId)).toBe(true);
+    yield* home.disable({ expectedThreadId: fresh.threadId });
+    expect(yield* home.isHome(fresh.threadId)).toBe(false);
   }).pipe(Effect.provide(layer));
 });
 

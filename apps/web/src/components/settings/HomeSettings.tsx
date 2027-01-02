@@ -69,7 +69,10 @@ function HomeHistory({
       );
     if (!allowed || pending) return;
     setPending(true);
-    const result = await disable({ environmentId: threadRef.environmentId, input: {} });
+    const result = await disable({
+      environmentId: threadRef.environmentId,
+      input: { expectedThreadId: threadRef.threadId },
+    });
     setPending(false);
     setConfirm(false);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -362,7 +365,7 @@ function HomeOnRows(props: {
   const turnOff = async () => {
     if (!isPersonalHome({ environmentId, threadId })) return;
     setPending(true);
-    const result = await disable({ environmentId, input: {} });
+    const result = await disable({ environmentId, input: { expectedThreadId: threadId } });
     setPending(false);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       reportHomeFailure(gt`Could not turn off Home`, squashAtomCommandFailure(result));

@@ -151,6 +151,12 @@ export const HomeStartFreshInput = Schema.Struct({
 });
 export type HomeStartFreshInput = typeof HomeStartFreshInput.Type;
 
+export const HomeDisableInput = Schema.Struct({
+  /** When set, refuse disabling if another client already replaced this Home thread. */
+  expectedThreadId: Schema.optional(ThreadId),
+});
+export type HomeDisableInput = typeof HomeDisableInput.Type;
+
 export const HomeThreadResult = Schema.Struct({ threadId: ThreadId });
 export type HomeThreadResult = typeof HomeThreadResult.Type;
 

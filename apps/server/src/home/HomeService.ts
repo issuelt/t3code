@@ -27,6 +27,7 @@ import {
   isHomeThreadId,
   type HomeActivityInput,
   type HomeActivityResult,
+  type HomeDisableInput,
   type HomeEnableInput,
   type HomeStartFreshInput,
   type HomeThreadResult,
@@ -66,7 +67,7 @@ export class HomeService extends Context.Service<
       input: HomeEnableInput,
     ) => Effect.Effect<HomeThreadResult, HomeUnavailableError>;
     /** Turns Home off. Its thread stays in history; its watches are dropped. */
-    readonly disable: Effect.Effect<void, HomeUnavailableError>;
+    readonly disable: (input?: HomeDisableInput) => Effect.Effect<void, HomeUnavailableError>;
     /** Points Home at a new thread with the same model and settles the old one. */
     readonly startFresh: (
       input?: HomeStartFreshInput,
@@ -396,15 +397,20 @@ const make = Effect.gen(function* () {
       ),
     ),
 
-    disable: changeHome(
-      Effect.gen(function* () {
-        const { threadId } = yield* readHome;
-        yield* writeHome(DEFAULT_HOME_SETTINGS);
-        yield* expireActivity(sql).pipe(Effect.mapError(storageError));
-        yield* sql`DELETE FROM home_watch_cursors`.pipe(Effect.mapError(storageError));
-        yield* sql`DELETE FROM home_pending`.pipe(Effect.mapError(storageError));
-        if (threadId !== null) yield* stopFormerHome(threadId);
-      }),
+    disable: Effect.fn("HomeService.disable")((input?: HomeDisableInput) =>
+      changeHome(
+        Effect.gen(function* () {
+          const { threadId } = yield* readHome;
+          if (input?.expectedThreadId !== undefined && threadId !== input.expectedThreadId) {
+            return yield* fail("This thread is no longer Home.");
+          }
+          yield* writeHome(DEFAULT_HOME_SETTINGS);
+          yield* expireActivity(sql).pipe(Effect.mapError(storageError));
+          yield* sql`DELETE FROM home_watch_cursors`.pipe(Effect.mapError(storageError));
+          yield* sql`DELETE FROM home_pending`.pipe(Effect.mapError(storageError));
+          if (threadId !== null) yield* stopFormerHome(threadId);
+        }),
+      ),
     ),
 
     startFresh: Effect.fn("HomeService.startFresh")((input?: HomeStartFreshInput) =>

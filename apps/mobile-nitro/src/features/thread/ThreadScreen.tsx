@@ -842,7 +842,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     const result = await runAtomCommand(
       appAtomRegistry,
       homeEnvironment.disable,
-      { environmentId, input: {} },
+      { environmentId, input: { expectedThreadId: threadId } },
       { reportFailure: false },
     );
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {

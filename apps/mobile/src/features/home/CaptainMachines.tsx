@@ -51,7 +51,7 @@ function HomeLifecycle({ captains, Row, copy, phoneHome }: CaptainUI & { phoneHo
       ? await runAtomCommand(
           registry,
           captains.disableHome,
-          { environmentId, input: {} },
+          { environmentId, input: { expectedThreadId: threadId } },
           { reportFailure: false },
         )
       : await runAtomCommand(
@@ -168,7 +168,7 @@ function HistoryRow({
     const result = await runAtomCommand(
       registry,
       captains.disableHome,
-      { environmentId: target.environmentId, input: {} },
+      { environmentId: target.environmentId, input: { expectedThreadId: target.threadId } },
       { reportFailure: false },
     );
     setBusy(false);

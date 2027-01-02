@@ -36,6 +36,7 @@ it("offers the matching pin action in the title menu only for eligible threads",
   expect(threadTitleActions(thread, NOW)?.pin).toBe("pinThread");
   expect(threadTitleActions({ ...thread, pinnedAt: NOW }, NOW)?.pin).toBe("unpinThread");
   expect(threadTitleActions({ ...thread, archivedAt: NOW }, NOW)).toBeNull();
+  expect(threadTitleActions({ ...thread, id: ThreadId.make("home:shared") }, NOW)).toBeNull();
 });
 
 it("keeps flat project-folder rows in send order when threads share a hidden group", () => {

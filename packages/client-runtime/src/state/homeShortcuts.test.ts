@@ -64,7 +64,7 @@ function discovery() {
   const denied = Atom.family((_id: EnvironmentId) => Atom.make(false));
   const canOperate = Atom.family((_id: EnvironmentId) => Atom.make(true));
   const legacy = Atom.family((_id: EnvironmentId) =>
-    Atom.make<AsyncResult.AsyncResult<CaptainListResult>>(AsyncResult.initial()),
+    Atom.make<AsyncResult.AsyncResult<CaptainListResult, unknown>>(AsyncResult.initial()),
   );
   const configs = Atom.make(new Map(ids.map((id) => [id, machine(id)])));
   const selection = createPersonalHomeAtom({
@@ -126,10 +126,12 @@ it("requires unique, exact evidence and honors explicit over delivered over cosm
   expect(h.read()).toMatchObject({ home: null, claims: [], conflict: true });
   h.set(remote, machine(remote, { explicit: true, threadId: homeId }));
   h.set(bare, machine(bare));
-  expect(h.read().home).toBeNull();
-  expect(h.read().claims).not.toContainEqual(ref(remote));
+  expect(h.read()).toMatchObject({ home: null, complete: false, claims: [], disableable: [] });
+  h.set(mac, machine(mac, { established: false }));
+  h.set(remote, machine(remote, { established: false }));
+  h.set(worker, machine(worker, { established: false }));
   h.registry.set(h.canOperate(worker), false);
-  expect(h.read().claims).toEqual([ref(mac), ref(bare)]);
+  expect(h.read().claims).toEqual([ref(mac), ref(remote), ref(bare)]);
 });
 
 it("waits for all four legacy rosters and ignores worker activity and a cosmetic change alone", () => {
@@ -162,9 +164,12 @@ it("waits for all four legacy rosters and ignores worker activity and a cosmetic
     technical: { environmentId: remote, threadId: technicalId },
   });
   h.registry.set(h.legacy(worker), AsyncResult.success({ captains: [] }));
-  expect(h.read()).toMatchObject({ conflict: true, home: null, claims: [] });
+  expect(h.read()).toMatchObject({ conflict: true, home: null, complete: false, claims: [] });
   h.set(mac, machine(mac, { explicit: true }));
   expect(h.read().home).toEqual(ref(mac));
+  h.set(mac, machine(mac, { established: false }));
+  h.registry.set(h.legacy(worker), AsyncResult.fail(new Error("failed")));
+  expect(h.read()).toMatchObject({ home: null, complete: false, claims: [] });
 });
 
 it("holds the exact proven owner through startup and a missing connection until explicit removal", () => {
