@@ -300,33 +300,74 @@ it("resolves a uniquely established connected Home while secondary peers are off
     conflict: false,
     remember: ref(remote),
   });
-  // Bare Homes never auto-elect while a peer is offline, and ties still expose claims.
+  // Bare Homes never auto-elect while a peer is offline, and incomplete discovery blocks claims.
   h.set(remote, machine(remote, { established: false }));
   expect(h.read()).toMatchObject({
     ready: true,
+    complete: false,
     home: null,
     owner: null,
     conflict: true,
     setup: null,
-    claims: [ref(remote), ref(worker)],
+    claims: [],
+    disableable: [],
     remember: undefined,
   });
-  // A stale saved bare Home must not win when two other online Homes tie at a higher tier.
-  h.set(remote, machine(remote, delivery));
-  h.set(bare, machine(bare, delivery));
-  h.registry.set(h.saved, ref(worker));
+  expect(h.read().histories).toEqual([ref(remote), ref(worker)]);
+  // Two explicit Homes block claims; disabling one is offered only after complete discovery.
+  h.set(remote, machine(remote, { explicit: true }));
+  h.set(worker, machine(worker, { explicit: true }));
+  expect(h.read()).toMatchObject({
+    ready: true,
+    complete: false,
+    home: null,
+    owner: null,
+    conflict: true,
+    claims: [],
+    disableable: [],
+  });
+  h.registry.set(h.environmentsAtom, [environment(remote), environment(worker)]);
+  h.registry.set(h.canOperate(worker), false);
+  expect(h.read()).toMatchObject({
+    ready: true,
+    complete: true,
+    home: null,
+    owner: null,
+    conflict: true,
+    claims: [],
+    disableable: [ref(remote)],
+  });
+  h.set(remote, machine(remote, {}, { threadId: null }));
+  expect(h.read()).toMatchObject({
+    ready: true,
+    complete: true,
+    home: ref(worker),
+    owner: ref(worker),
+    conflict: false,
+    disableable: [],
+  });
+  h.registry.set(h.canOperate(worker), true);
+  h.set(worker, machine(worker, { established: false }));
+  h.set(remote, machine(remote, { established: false }));
   h.registry.set(h.environmentsAtom, [
     environment(remote),
     environment(worker),
     environment(bare),
     { ...environment(mac), connectionState: "offline" },
   ]);
+  // A stale saved bare Home must not win when two other online Homes tie at a higher tier.
+  h.set(remote, machine(remote, delivery));
+  h.set(bare, machine(bare, delivery));
+  h.registry.set(h.saved, ref(worker));
   expect(h.read()).toMatchObject({
     ready: true,
+    complete: false,
     home: null,
     owner: null,
     conflict: true,
     setup: null,
+    claims: [],
+    disableable: [],
     remember: undefined,
   });
   h.set(remote, machine(remote, { established: false }));

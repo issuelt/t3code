@@ -50,6 +50,8 @@ export function ProjectCoordinatorSettings({ group }: { group: SidebarProjectSna
     group.memberProjects.map((member) => configs.get(member.environmentId)).find(Boolean);
   if (
     !config ||
+    group.archived ||
+    group.memberProjects.every((member) => member.archivedAt != null) ||
     group.memberProjects.some((member) => {
       const memberConfig = configs.get(member.environmentId);
       return (

@@ -579,9 +579,32 @@ it.effect(
           );
       const task = { role: "technical", task: "Review", clientRequestId: "stable" };
       const receipts = { homeThreadId, runIds: [runId] };
+      const local = { environmentId: here, projectId: ProjectId.make("different-local-id") };
+      const host = { environmentId: box, projectId: delivered(box).projectId };
+      const request = {
+        ...task,
+        role: "coordinator",
+        projectId: local.projectId,
+        clientRequestId: "coordinator",
+      };
+      const choice = {
+        key: JSON.stringify(["repo", "github.com/example/app", ""]),
+        members: [local, host],
+        host,
+        enabled: false,
+        threadId: null,
+      };
       expect((yield* send(task, fullAccess)).isError).toBe(true);
       expect((yield* send(task, threadCaller(ThreadId.make("home:old")))).isError).toBe(true);
       expect((yield* send({ ...task, environmentId: box })).isError).toBe(true);
+      expect(
+        (yield* send({
+          role: "technical",
+          message: "private",
+          clientRequestId: "advice",
+          environmentId: box,
+        })).isError,
+      ).toBe(true);
       expect(seen).toEqual([]);
       expect((yield* send({ ...task, clientRequestId: "local" })).structuredContent).toEqual(
         delivered(here),
@@ -592,20 +615,30 @@ it.effect(
       });
       expect((yield* send({})).structuredContent).toEqual({ captains: [] });
       expect((yield* send(task)).isError).toBe(true);
+      expect((yield* send(request)).isError).toBe(true);
+      yield* service.configure({ homeThreadId, coordinator: choice });
+      const coordinator = { ...choice, enabled: true, threadId: delivered(box).threadId };
+      yield* service.configure({ homeThreadId, coordinator });
       online = false;
-      expect((yield* send(task)).isError).toBe(true);
+      expect((yield* send(request)).isError).toBe(true);
       expect((yield* service.receipts(receipts)).items).toHaveLength(1);
       online = true;
       yield* service.configure({
         coordinationOnly: false,
         workers: [{ environmentId: box, mode: "enabled" }],
       });
-      expect((yield* send(task)).structuredContent).toEqual(delivered(box));
+      expect((yield* send(request)).isError).toBe(true);
+      expect((yield* send(request)).structuredContent).toEqual(delivered(box));
       expect(seen).toEqual([
         [here, "local"],
-        [box, "stable"],
-        [box, "stable"],
+        [box, "coordinator"],
+        [box, "coordinator"],
       ]);
+      expect(forwarded.at(-1)).toMatchObject({
+        role: "coordinator",
+        projectId: host.projectId,
+        threadId: coordinator.threadId,
+      });
       expect((yield* service.receipts(receipts)).items.map((row) => row.environmentId)).toEqual([
         here,
         box,
@@ -632,41 +665,10 @@ it.effect(
       expect(
         (yield* send({ ...task, clientRequestId: "remote", environmentId: box })).isError,
       ).toBe(true);
-      expect(
-        (yield* send({
-          role: "technical",
-          message: "private",
-          clientRequestId: "advice",
-          environmentId: box,
-        })).isError,
-      ).toBe(true);
       expect(forwarded).toHaveLength(2);
-      const local = { environmentId: here, projectId: ProjectId.make("different-local-id") };
-      const host = { environmentId: box, projectId: delivered(box).projectId };
-      const request = {
-        ...task,
-        role: "coordinator",
-        projectId: local.projectId,
-        clientRequestId: "coordinator",
-      };
-      const choice = {
-        key: JSON.stringify(["repo", "github.com/example/app", ""]),
-        members: [local, host],
-        host,
-        enabled: false,
-        threadId: null,
-      };
-      expect((yield* send(request)).isError).toBe(true);
-      yield* service.configure({ homeThreadId, coordinator: choice });
-      const coordinator = { ...choice, enabled: true, threadId: delivered(box).threadId };
-      yield* service.configure({ homeThreadId, coordinator });
-      expect((yield* send(request)).structuredContent).toEqual(delivered(box));
-      expect(forwarded.at(-1)).toMatchObject({
-        role: "coordinator",
-        projectId: host.projectId,
-        threadId: coordinator.threadId,
-      });
-      expect((yield* service.receipts(receipts)).items.at(-1)).toMatchObject({
+      expect(
+        (yield* service.receipts(receipts)).items.find((row) => row.environmentId === box),
+      ).toMatchObject({
         environmentId: box,
         threadId: coordinator.threadId,
       });
@@ -691,13 +693,13 @@ it.effect(
         repointed = id;
         const stale = { ...request, clientRequestId: "repointed:" + id };
         expect((yield* send(stale)).isError).toBe(true);
-        expect(forwarded).toHaveLength(5);
+        expect(forwarded).toHaveLength(4);
       }
       repointed = null;
       expect((yield* service.read()).coordinators).toEqual([coordinator]);
       yield* service.configure({ homeThreadId, coordinator: { ...coordinator, enabled: false } });
       expect((yield* send({ ...request, clientRequestId: "disabled" })).isError).toBe(true);
-      expect(forwarded).toHaveLength(5);
+      expect(forwarded).toHaveLength(4);
     }).pipe(Effect.provide(services));
   },
 );

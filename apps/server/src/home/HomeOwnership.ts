@@ -9,19 +9,6 @@ const explicitlyClaimed = (home: HomeSettings) =>
   home.ownership?.threadId === home.threadId &&
   home.ownership.explicit === true;
 
-export const hasLocalTechnical = Effect.fn("HomeOwnership.hasLocalTechnical")(function* (
-  sql: SqlClient.SqlClient,
-  here: EnvironmentId,
-  home: HomeSettings,
-) {
-  if (explicitlyClaimed(home)) return true;
-  // Retain the destination even during a lost activation or while the original is unavailable.
-  const rows = yield* sql`SELECT 1 FROM captains WHERE role='technical'
-    UNION ALL SELECT 1 FROM home_appearance WHERE environment_id=${here} AND thread_id=${home.threadId}
-    LIMIT 1`;
-  return rows.length > 0;
-});
-
 export const forClient = Effect.fn("HomeOwnership.forClient")(function* (
   sql: SqlClient.SqlClient,
   here: EnvironmentId,

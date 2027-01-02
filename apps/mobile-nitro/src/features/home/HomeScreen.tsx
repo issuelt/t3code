@@ -1,4 +1,5 @@
 import { createCaptainRows, withoutCaptainRows } from "@t3tools/client-runtime/state/coordinators";
+import { isHomeThreadId } from "@t3tools/contracts/home";
 import { phoneHome } from "../../state/home.ts";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { foldSearchText } from "@t3tools/shared/path";
@@ -1157,7 +1158,12 @@ function ChatsContent() {
   );
 
   const visibleThreads = useMemo(
-    () => items.flatMap((item) => (item.type === "list-thread" ? [item.item.thread] : [])),
+    () =>
+      items.flatMap((item) =>
+        item.type === "list-thread" && !isHomeThreadId(item.item.thread.id)
+          ? [item.item.thread]
+          : [],
+      ),
     [items],
   );
   const visibleKeys = useMemo(() => visibleThreads.map(threadSelectionKey), [visibleThreads]);
@@ -1223,7 +1229,7 @@ function ChatsContent() {
 
   const startMultiSelect = useCallback(
     (thread?: EnvironmentThreadShell) => {
-      if (deletingSelection) return;
+      if (deletingSelection || (thread !== undefined && isHomeThreadId(thread.id))) return;
       impactHaptic();
       setSelection((current) =>
         current.active && current.phase === "deleting"

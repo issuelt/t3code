@@ -283,11 +283,13 @@ export function createPersonalHomeAtom(
       ((allConnected && !previousOffline) ||
         chosen !== undefined ||
         (previousDisabled && owner === null));
+    const explicitCandidates = allCandidates.filter((c) => c.evidence?.explicit);
     return {
       home,
       owner,
       technical,
       ready: settled,
+      complete: allConnected,
       conflict,
       setup,
       ids,
@@ -295,8 +297,14 @@ export function createPersonalHomeAtom(
       technicalReady: !!chosen?.evidence,
       remember: shouldRemember ? owner : undefined,
       claims:
-        settled && conflict && !allCandidates.some((c) => c.evidence?.explicit)
+        allConnected && conflict && explicitCandidates.length === 0
           ? candidates.filter((c) => c.claimable).map((c) => c.ref)
+          : [],
+      disableable:
+        allConnected && conflict && explicitCandidates.length > 1
+          ? candidates
+              .filter((c) => c.evidence?.explicit && get(input.canOperate(c.ref.environmentId)))
+              .map((c) => c.ref)
           : [],
       histories: candidates.filter((c) => !sameRef(c.ref, owner)).map((c) => c.ref),
     };

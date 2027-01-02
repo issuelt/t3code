@@ -71,6 +71,7 @@ export interface CaptainUI {
     | "homeHistory"
     | "reconnectHome"
     | "recoverHome"
+    | "disableExtraHome"
     | "updateHome"
     | "coordinator"
     | "localOnly"
@@ -718,7 +719,7 @@ function Host(
           />
         ) : null
       ) : null}
-      {projectProfiles.filter((c) => c.pinned).map((c) => row(c))}
+      {projectProfiles.filter((c) => c.role === "specialist" && c.pinned).map((c) => row(c))}
       {feedback}
       {showProjectsSection && (
         <Row

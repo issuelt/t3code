@@ -626,6 +626,14 @@ describe("project coordinator", () => {
     expect(screen.container.textContent).not.toContain("Project coordinator");
     expect(state.configure).not.toHaveBeenCalled();
   });
+
+  it("does not offer a coordinator for an archived project", async () => {
+    setupCoordinator();
+    state.projects = state.projects.map((p) => ({ ...p, archivedAt: "2026-10-02T00:00:00.000Z" }));
+    await using screen = await mountPanel();
+    expect(screen.container.textContent).not.toContain("Project coordinator");
+    expect(state.configure).not.toHaveBeenCalled();
+  });
 });
 
 describe("project organization", () => {

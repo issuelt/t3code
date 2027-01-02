@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { isHomeThreadId } from "@t3tools/contracts/home";
 
 import { threadRuntimeCanArchive } from "./models.ts";
 import type { EnvironmentThreadShell } from "./shell.ts";
@@ -177,6 +178,10 @@ export function resolveBulkThreadActions(input: {
     const envId = thread.environmentId;
     const key = threadSelectionKey(thread);
     const canOperate = input.canOperateEnvironment(envId);
+    if (isHomeThreadId(thread.id)) {
+      if (canOperate && canMarkThreadUnread(thread)) markUnread.push(thread);
+      continue;
+    }
     const canTriage = canOperate || input.isTriageAllowed(envId);
     const settlementSupported = input.settlementEnvironmentIds.has(envId);
     const snoozeSupported = input.snoozeEnvironmentIds.has(envId);

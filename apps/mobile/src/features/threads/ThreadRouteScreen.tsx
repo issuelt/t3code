@@ -970,6 +970,7 @@ function ThreadRouteContent(
     homeAction(state, environmentId, selectedThread?.id),
   );
   const claimHome = useAtomCommand(homeEnvironment.enable, { reportFailure: false });
+  const disableHome = useAtomCommand(homeEnvironment.disable, { reportFailure: false });
   const startFreshHome = useAtomCommand(homeEnvironment.startFresh, { reportFailure: false });
   const gitStatus = useEnvironmentQuery(
     selectedThread !== null && selectedThreadCwd !== null && !isActiveHomeThread
@@ -1572,6 +1573,26 @@ function ThreadRouteContent(
       },
     });
   };
+  const confirmDisableHome = () => {
+    if (!selectedThread) return;
+    const { environmentId, id } = selectedThread;
+    void Dialog.confirm({
+      title: gt`Disable Home`,
+      message: gt`Your other conversations will stay in history.`,
+      confirmText: gt`Confirm disable`,
+      onConfirm: async () => {
+        if (homeAction(appAtomRegistry.get(phoneHome.selection), environmentId, id) !== "disable")
+          return;
+        const result = await disableHome({ environmentId, input: {} });
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          Dialog.alert(
+            gt`Could not recover Home`,
+            errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+          );
+        }
+      },
+    });
+  };
   const homeHeaderMenu =
     isActiveHomeThread && action
       ? {
@@ -1580,15 +1601,32 @@ function ThreadRouteContent(
           separateBackground: false,
           items: [
             {
-              id: action === "claim" ? "home-claim" : "home-start-fresh",
-              title: action === "claim" ? gt`Use as Home` : gt`Start fresh`,
-              icon: "arrow.clockwise" as const,
+              id:
+                action === "claim"
+                  ? "home-claim"
+                  : action === "disable"
+                    ? "home-disable"
+                    : "home-start-fresh",
+              title:
+                action === "claim"
+                  ? gt`Use as Home`
+                  : action === "disable"
+                    ? gt`Disable Home`
+                    : gt`Start fresh`,
+              icon: action === "disable" ? ("minus.circle" as const) : ("arrow.clockwise" as const),
               subtitle:
                 action === "claim"
                   ? gt`Keep this conversation`
-                  : gt`New Home thread; current stays in history`,
+                  : action === "disable"
+                    ? gt`Your other conversations will stay in history.`
+                    : gt`New Home thread; current stays in history`,
               disabled: !canOperateThread,
-              onPress: action === "claim" ? confirmHome : () => void handleStartFreshHome(),
+              onPress:
+                action === "claim"
+                  ? confirmHome
+                  : action === "disable"
+                    ? confirmDisableHome
+                    : () => void handleStartFreshHome(),
             },
           ],
         }

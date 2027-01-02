@@ -39,7 +39,6 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as CaptainRouting from "../home/CaptainRouting.ts";
-import * as HomeOwnership from "../home/HomeOwnership.ts";
 import { encodeActivity } from "../home/homeDelivery.ts";
 import { type CaptainConsultInput, isHomeThreadId } from "@t3tools/contracts/home";
 import * as ServerSettings from "../serverSettings.ts";
@@ -241,15 +240,7 @@ const make = Effect.gen(function* () {
           message: "This thread is no longer Home, so it cannot act in another environment.",
         });
       }
-      if (
-        toolName === "t3_captain" &&
-        args.role === "technical" &&
-        args.message &&
-        (Option.isNone(sql) ||
-          (yield* HomeOwnership.hasLocalTechnical(sql.value, scope.environmentId, home).pipe(
-            Effect.mapError(unavailable),
-          )))
-      )
+      if (toolName === "t3_captain" && args.role === "technical" && args.message)
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message: "Technical CoS belongs to the current Home.",

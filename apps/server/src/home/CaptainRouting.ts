@@ -8,7 +8,6 @@ import * as Option from "effect/Option";
 import type { PeerCallLimits, PeerMcpClient } from "../peer/PeerMcpClient.ts";
 import type { ProjectService } from "../project/ProjectService.ts";
 import type { HomeFailover } from "./HomeFailover.ts";
-import * as HomeOwnership from "./HomeOwnership.ts";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -550,11 +549,8 @@ export const make = Effect.gen(function* () {
               message:
                 "The previous Home reserved this clientRequestId. Check the original worker before sending more work.",
             });
-          // An old request stays on its original worker even after Home acquired a local advisor.
-          const personal =
-            !pin &&
-            role === "technical" &&
-            (yield* HomeOwnership.hasLocalTechnical(sql, here, current));
+          // An old request stays on its original worker even when new technical work stays local.
+          const personal = !pin && role === "technical";
           if (personal && target !== undefined && target !== here)
             return yield* new HomeUnavailableError({
               message: "Technical CoS belongs to the current Home.",

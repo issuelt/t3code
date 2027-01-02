@@ -46,22 +46,81 @@ const HOME_DESCRIPTION = msg(
   "An agent that can act across all your projects and linked machines. It can answer questions and approve requests for you.",
 );
 
-function HomeHistory({ threadRef }: { threadRef: ScopedThreadRef }) {
+function HomeHistory({
+  threadRef,
+  canDisable,
+}: {
+  threadRef: ScopedThreadRef;
+  canDisable: boolean;
+}) {
+  const gt = useGT();
   const thread = useThreadShell(threadRef);
   const environment = useEnvironment(threadRef.environmentId);
   const navigate = useNavigateToThread();
+  const disable = useAtomCommand(homeEnvironment.disable, { reportFailure: false });
+  const [confirm, setConfirm] = useState(false);
+  const [pending, setPending] = useState(false);
+  const turnOff = async () => {
+    const allowed = appAtomRegistry
+      .get(homeSelectionAtom)
+      .disableable.some(
+        (ref) =>
+          ref.environmentId === threadRef.environmentId && ref.threadId === threadRef.threadId,
+      );
+    if (!allowed || pending) return;
+    setPending(true);
+    const result = await disable({ environmentId: threadRef.environmentId, input: {} });
+    setPending(false);
+    setConfirm(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      reportHomeFailure(gt`Could not turn off Home`, squashAtomCommandFailure(result));
+    }
+  };
   return (
     <SettingsRow
       title={thread?.title ?? "Home"}
       description={environment?.label}
       control={
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => void navigate(threadRef.environmentId, threadRef.threadId)}
-        >
-          <T>Open thread</T>
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void navigate(threadRef.environmentId, threadRef.threadId)}
+          >
+            <T>Open thread</T>
+          </Button>
+          {canDisable ? (
+            confirm ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={pending}
+                  onClick={() => setConfirm(false)}
+                >
+                  <T>Cancel</T>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive-outline"
+                  disabled={pending}
+                  onClick={() => void turnOff()}
+                >
+                  <T>Confirm</T>
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                variant="destructive-outline"
+                disabled={pending}
+                onClick={() => setConfirm(true)}
+              >
+                <T>Turn off</T>
+              </Button>
+            )
+          ) : null}
+        </div>
       }
     />
   );
@@ -78,6 +137,8 @@ export function HomeSettings() {
     ids,
     histories,
     claims,
+    disableable,
+    complete,
     ready,
   } = useAtomValue(homeSelectionAtom);
   const homeWorkspaceRoot = useEnvironment(environmentId)?.serverConfig?.homeWorkspaceRoot ?? null;
@@ -88,10 +149,21 @@ export function HomeSettings() {
         {ready && conflict && (
           <SettingsRow
             {...searchableSetting("home")}
+            control={
+              !complete && (
+                <Button size="xs" variant="outline" render={<Link to="/settings/connections" />}>
+                  <T>Open Environments</T>
+                </Button>
+              )
+            }
             description={
-              claims.length
-                ? gt`Open the conversation you want and confirm Use this Home. Other conversations stay separate.`
-                : gt`Open a conversation to review it. To claim a legacy Home, update its server and check your permissions.`
+              !complete
+                ? gt`Reconnect your machines to check Home ownership.`
+                : claims.length
+                  ? gt`Open the conversation you want and confirm Use this Home. Other conversations stay separate.`
+                  : disableable.length
+                    ? gt`Multiple Homes are active. Turn off an extra Home below to keep one Home across devices. Its threads stay.`
+                    : gt`Open a conversation to review it. To claim a legacy Home, update its server and check your permissions.`
             }
           />
         )}
@@ -128,7 +200,14 @@ export function HomeSettings() {
       {histories.length > 0 && (
         <SettingsSection title={gt`Home conversations`}>
           {histories.map((ref) => (
-            <HomeHistory key={ref.environmentId} threadRef={ref} />
+            <HomeHistory
+              key={ref.environmentId}
+              threadRef={ref}
+              canDisable={disableable.some(
+                (item) =>
+                  item.environmentId === ref.environmentId && item.threadId === ref.threadId,
+              )}
+            />
           ))}
         </SettingsSection>
       )}

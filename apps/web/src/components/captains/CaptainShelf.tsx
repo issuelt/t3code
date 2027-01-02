@@ -327,7 +327,7 @@ function Roster({
       ((!modern && c.role !== "technical") ||
         (projectId
           ? c.projectId === projectId && c.role !== "technical" && !c.pinned
-          : c.pinned && c.role !== "technical")),
+          : c.pinned && c.role === "specialist")),
   );
   const pending =
     !projectId && !specialistsOnly && home && modern

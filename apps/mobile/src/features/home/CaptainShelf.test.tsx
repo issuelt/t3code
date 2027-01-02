@@ -198,6 +198,15 @@ function setup(selectedKey: string | null = null, clones: boolean | "distinct" =
     projects: "Projects",
     reviewHomes: "Review Home conversations",
     homeHistory: "Home history",
+    disableExtraHome:
+      "Multiple Homes are active. Turn off an extra Home to keep one Home across devices.",
+    disableHome: "Disable Home",
+    confirmDisable: "Confirm disable",
+    cancel: "Cancel",
+    reconnectHome:
+      "Reconnect your environments to find your Home. You can still open a conversation.",
+    recoverHome: "Open your original conversation and choose Use as Home in Home actions.",
+    updateHome: "Update the servers to recover Home. Your conversations are still available.",
     coordinator: "Project coordinator",
     on: "On",
     off: "Off",
@@ -1831,4 +1840,106 @@ it("offers the existing coordinator on a different clone before creating another
     input: { role: "coordinator", projectId, optIn: true },
   });
   expect(view.open).toHaveBeenLastCalledWith(target, "Example");
+});
+
+it("hides unopted-in pinned legacy coordinators on the Home shelf while keeping pinned specialists", async () => {
+  using view = setup(null, true);
+  const dispatch = calls.getMockImplementation()!;
+  calls.mockImplementation((tag, arg) => {
+    const value = dispatch(tag, arg);
+    if (tag !== "captain.list") return value;
+    return {
+      ...value,
+      captains: [
+        {
+          ...coordinator,
+          projectId,
+          role: "coordinator",
+          name: "Unopted",
+          pinned: true,
+          status: "idle",
+        },
+        {
+          ...coordinator,
+          projectId,
+          threadId: "specialist",
+          role: "specialist",
+          pinned: true,
+          name: "Specialist",
+          status: "idle",
+        },
+      ],
+    };
+  });
+  await view.render(view.shelf);
+  expect(view.container.textContent).toContain("Specialist");
+  expect(view.container.textContent).not.toContain("Unopted");
+});
+
+it("blocks claims while a peer is offline and offers disabling an extra explicit Home after full discovery", async () => {
+  using view = setup();
+  const base = view.config(true);
+  const explicit = () => ({
+    ...base,
+    environment: {
+      ...base.environment,
+      capabilities: { ...base.environment.capabilities, homeOwnership: true },
+    },
+    settings: {
+      ...base.settings,
+      home: {
+        ...base.settings.home,
+        ownership: {
+          threadId: home.threadId,
+          established: true,
+          explicit: true,
+          technicalThreadId: null,
+        },
+      },
+    },
+  });
+  view.registry.set(
+    view.configs,
+    new Map([
+      [environmentId, explicit()],
+      [peer, explicit()],
+    ]),
+  );
+  const { phoneHome, environmentsAtom } = personal(view, [environmentId, peer]);
+  const offline = EnvironmentId.make("offline");
+  await view.render(<PhoneHomeSettings {...view.ui} phoneHome={phoneHome} open={view.open} />);
+  await act(async () =>
+    view.registry.set(environmentsAtom, [
+      ...view.registry.get(environmentsAtom),
+      {
+        environmentId: offline,
+        environmentLabel: "Offline",
+        isEnabled: true,
+        connectionState: "offline" as const,
+      },
+    ]),
+  );
+  expect(view.registry.get(phoneHome.selection)).toMatchObject({
+    complete: false,
+    conflict: true,
+    claims: [],
+    disableable: [],
+  });
+  await act(async () =>
+    view.registry.set(
+      environmentsAtom,
+      view.registry.get(environmentsAtom).filter((e) => e.environmentId !== offline),
+    ),
+  );
+  expect(homeAction(view.registry.get(phoneHome.selection), environmentId, home.threadId)).toBe(
+    "disable",
+  );
+  await view.click("Review Home conversations");
+  expect(view.container.querySelector("[data-detail]")?.getAttribute("data-detail")).toContain(
+    "Multiple Homes are active",
+  );
+  await view.click("Disable Home");
+  expect(calls).not.toHaveBeenCalled();
+  await view.click("Confirm disable");
+  expect(calls).toHaveBeenCalledWith("home.disable", { environmentId, input: {} });
 });

@@ -1713,6 +1713,46 @@ def shared_home_checks():
                online == 2 and all(n == 1 for n in counts.values()) and not private_activity and opened,
                f"Green offline; reconnected={online}/2; rows={counts}; privateActivity={len(private_activity)}; opened={opened}")
 
+        # Bring Green back and stop Blue (the owner) without clearing homeOwner.
+        server_command("up", os.path.join(folder, "Green"), "13803")
+        server_command("stop", os.path.join(folder, "Blue"), "13802")
+        with open(os.path.join(folder, "Blue", "userdata", "environment-id")) as handle:
+            blue_id = handle.read().strip()
+        adb("shell", "am", "force-stop", NITRO)
+        since = utc_now()
+        launch()
+        peers_online = sum(
+            connects(since, sessions[os.path.join(folder, m)], base=os.path.join(folder, m))
+            for m in ("Amber", "Green")
+        )
+        deadline = time.time() + 45
+        while time.time() < deadline:
+            offline_root = dump()
+            if find("Home", offline_root, exact=True, package=NITRO) is not None:
+                break
+            time.sleep(1)
+        else:
+            offline_root = dump()
+        saved_owner = (nitro_file("preferences.json").get("homeOwner") or {}).get("environmentId")
+        kept_home = find("Home", offline_root, exact=True, package=NITRO) is not None
+        no_review = find("Review Home conversations", offline_root, package=NITRO) is None
+        no_activity = not [n for n in offline_root.iter("node") if n.get("package") == NITRO
+                           and "Private activity" in (n.get("text") or "")]
+        since = utc_now()
+        server_command("up", os.path.join(folder, "Blue"), "13802")
+        owner_back = connects(since, sessions[os.path.join(folder, "Blue")],
+                              base=os.path.join(folder, "Blue"))
+        rows = shared_rows()
+        counts = {title: len(nodes) for title, nodes in rows.items()}
+        opened = False
+        if len(rows["Home"]) == 1:
+            tap(rows["Home"][0])
+            opened = opened_message(SHORTCUTS["Home"])
+        record("shared-6", "s6-offline-owner",
+               peers_online == 2 and saved_owner == blue_id and kept_home and no_review and no_activity
+               and owner_back and all(n == 1 for n in counts.values()) and opened,
+               f"Blue offline; peers={peers_online}/2; savedOwnerMatches={saved_owner == blue_id}; keptHome={kept_home}; noReview={no_review}; noActivity={no_activity}; ownerBack={owner_back}; rows={counts}; opened={opened}")
+
 
 for step, checks in (("pairing", pairing_checks), ("upgrade", upgrade_checks), ("damaged database", damaged_database_check),
                      ("shared home", shared_home_checks)):

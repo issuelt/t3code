@@ -89,7 +89,7 @@ function HomeLifecycle({ captains, Row, copy, phoneHome }: CaptainUI & { phoneHo
 export function HomeHistory({ phoneHome, captains, Row, copy, open }: HomeHistoryProps) {
   const [expanded, toggle] = useState(false);
   const registry = useContext(RegistryContext);
-  const { histories, claims, ready, conflict } = useAtomValue(phoneHome.selection);
+  const { histories, claims, disableable, complete, conflict } = useAtomValue(phoneHome.selection);
   if (!histories.length) return null;
   return (
     <>
@@ -99,11 +99,13 @@ export function HomeHistory({ phoneHome, captains, Row, copy, open }: HomeHistor
         detail={
           !conflict
             ? undefined
-            : !ready
+            : !complete
               ? copy.reconnectHome
               : claims.length
                 ? copy.recoverHome
-                : copy.updateHome
+                : disableable.length
+                  ? copy.disableExtraHome
+                  : copy.updateHome
         }
         onPress={() => toggle(!expanded)}
       />
@@ -115,6 +117,8 @@ export function HomeHistory({ phoneHome, captains, Row, copy, open }: HomeHistor
             Row={Row}
             copy={copy}
             target={ref}
+            phoneHome={phoneHome}
+            canDisable={disableable.some((item) => sameThread(item, ref))}
             open={(title) => {
               if (registry.get(phoneHome.selection).histories.some((h) => sameThread(h, ref)))
                 open(ref, title);
@@ -130,8 +134,19 @@ function HistoryRow({
   Row,
   copy,
   target,
+  phoneHome,
+  canDisable,
   open,
-}: CaptainUI & { target: ScopedThreadRef; open: (title: string) => void }) {
+}: CaptainUI & {
+  target: ScopedThreadRef;
+  phoneHome: PhoneHome;
+  canDisable: boolean;
+  open: (title: string) => void;
+}) {
+  const registry = useContext(RegistryContext);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const thread = useAtomValue(captains.shell(target));
   const hostLabel = useAtomValue(
     captains.configs,
@@ -141,12 +156,51 @@ function HistoryRow({
   const timestamp = thread?.updatedAt
     ? new Date(thread.updatedAt).toLocaleString()
     : target.threadId;
+  async function disableExtra() {
+    if (busy) return;
+    if (!confirm) {
+      setConfirm(true);
+      return;
+    }
+    if (!registry.get(phoneHome.selection).disableable.some((item) => sameThread(item, target)))
+      return;
+    setBusy(true);
+    const result = await runAtomCommand(
+      registry,
+      captains.disableHome,
+      { environmentId: target.environmentId, input: {} },
+      { reportFailure: false },
+    );
+    setBusy(false);
+    setConfirm(false);
+    if (result._tag === "Failure") {
+      const cause = squashAtomCommandFailure(result);
+      setError(cause instanceof Error ? cause.message : copy.failure);
+      return;
+    }
+    setError("");
+  }
   return (
-    <Row
-      title={title}
-      detail={[hostLabel, timestamp].filter(Boolean).join("  ")}
-      onPress={() => open(title)}
-    />
+    <>
+      <Row
+        title={title}
+        detail={[hostLabel, timestamp].filter(Boolean).join("  ")}
+        onPress={() => open(title)}
+      />
+      {canDisable ? (
+        <Row
+          title={confirm ? copy.confirmDisable : copy.disableHome}
+          detail={hostLabel}
+          danger={confirm}
+          disabled={busy}
+          onPress={() => void disableExtra()}
+        />
+      ) : null}
+      {canDisable && confirm ? (
+        <Row title={copy.cancel} disabled={busy} onPress={() => setConfirm(false)} />
+      ) : null}
+      {error ? <Row title={error} danger /> : null}
+    </>
   );
 }
 

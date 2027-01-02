@@ -173,6 +173,9 @@ export function useCaptainUI() {
     ),
     reviewHomes: m(msg("Review Home conversations")),
     recoverHome: m(msg("Open your original conversation and choose Use as Home in Home actions.")),
+    disableExtraHome: m(
+      msg("Multiple Homes are active. Turn off an extra Home to keep one Home across devices."),
+    ),
     updateHome: m(
       msg("Update the servers to recover Home. Your conversations are still available."),
     ),

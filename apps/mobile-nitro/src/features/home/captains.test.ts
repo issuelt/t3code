@@ -96,6 +96,8 @@ it("resolves the exact .246 Home and Technical pair and refuses competing custom
   registry.set(competing, true);
   expect(registry.get(phone.shortcut)).toMatchObject({ kind: "history" });
   expect(registry.get(phone.selection).claims).toEqual([]);
+  expect(registry.get(phone.selection).disableable).toEqual([]);
+  expect(registry.get(phone.selection).complete).toBe(true);
   registry.dispose();
 });
 

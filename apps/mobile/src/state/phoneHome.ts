@@ -78,7 +78,8 @@ export function homeAction(
 ) {
   if (!id || !threadId) return null;
   if (state.home?.environmentId === id && state.home.threadId === threadId) return "fresh";
-  return state.claims.some((c) => c.environmentId === id && c.threadId === threadId)
-    ? "claim"
+  if (state.claims.some((c) => c.environmentId === id && c.threadId === threadId)) return "claim";
+  return state.disableable.some((c) => c.environmentId === id && c.threadId === threadId)
+    ? "disable"
     : null;
 }

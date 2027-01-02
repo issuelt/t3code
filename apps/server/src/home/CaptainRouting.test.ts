@@ -108,6 +108,16 @@ it.effect(
     return Effect.gen(function* () {
       const routing = yield* CaptainRouting.make;
       const explicit = { ...task, environmentId: there };
+      const coordHost = { environmentId: there, projectId: project.projectId };
+      const remoteCoord = {
+        key: "repo-link-check",
+        host: coordHost,
+        members: [coordHost],
+        enabled: false,
+        threadId: null,
+      };
+      const coordTask = { ...project, environmentId: there };
+      const resolveKey = () => Effect.succeed(remoteCoord.key);
       expect((yield* routing.read()).workers[1]).toMatchObject({
         mode: "paused",
         eligible: false,
@@ -115,6 +125,23 @@ it.effect(
       });
       expect(
         (yield* routing.select(home, explicit, true, null).pipe(Effect.flip)).message,
+      ).toContain("Technical CoS belongs to the current Home");
+      yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+      yield* routing.configure({ homeThreadId: home.threadId, coordinator: remoteCoord });
+      yield* routing.configure({
+        homeThreadId: home.threadId,
+        coordinator: {
+          ...remoteCoord,
+          enabled: true,
+          threadId: ThreadId.make("captain:link-check"),
+        },
+      });
+      yield* routing.configure({
+        coordinationOnly: false,
+        workers: [{ ...preferred, mode: "paused" }],
+      });
+      expect(
+        (yield* routing.select(home, coordTask, true, null, resolveKey).pipe(Effect.flip)).message,
       ).toContain("paused");
       yield* CaptainRouting.requireLink(here, link).pipe(Effect.flip);
       for (const workers of [
@@ -134,7 +161,7 @@ it.effect(
       yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
       yield* CaptainRouting.requireLink(here, link);
       yield* routing.select(home, project, true, null).pipe(Effect.flip);
-      yield* routing.select(home, explicit, false, null).pipe(Effect.flip);
+      yield* routing.select(home, coordTask, false, null, resolveKey).pipe(Effect.flip);
       for (const unavailable of [
         { ...link, status: "expired" as const },
         { ...link, access: "read-only" as const },
@@ -142,7 +169,7 @@ it.effect(
         { ...link, linkedAt: DateTime.makeUnsafe(1) },
       ]) {
         peer = unavailable;
-        yield* routing.select(home, explicit, true, null).pipe(Effect.flip);
+        yield* routing.select(home, coordTask, true, null, resolveKey).pipe(Effect.flip);
       }
       yield* CaptainRouting.requireLink(here, peer).pipe(Effect.flip);
       expect((yield* routing.read()).workers[1]).toMatchObject({ mode: "paused", eligible: false });
@@ -162,9 +189,29 @@ it.effect(
       (${runId},${home.threadId},1,'test','running','now','{"startedByUser":true}'),
       (${report},${home.threadId},2,'test','running','now','{"startedByUser":false}')`;
       const routing = yield* CaptainRouting.make;
+      const coordHost = { environmentId: there, projectId: project.projectId };
+      const reservation = {
+        key: "repo-retry-check",
+        host: coordHost,
+        members: [coordHost],
+        enabled: false,
+        threadId: null,
+      };
+      const coordinator = {
+        ...reservation,
+        enabled: true,
+        threadId: ThreadId.make("captain:retry"),
+      };
+      const coordTask = { ...project, clientRequestId: "one", environmentId: there };
+      const resolveKey = () => Effect.succeed(reservation.key);
       yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+      yield* routing.configure({ homeThreadId: home.threadId, coordinator: reservation });
+      yield* routing.configure({ homeThreadId: home.threadId, coordinator });
       const [first, concurrent] = yield* Effect.all(
-        [routing.select(home, task, true, runId), routing.select(home, task, true, runId)],
+        [
+          routing.select(home, coordTask, true, runId, resolveKey),
+          routing.select(home, coordTask, true, runId, resolveKey),
+        ],
         { concurrency: 2 },
       );
       expect(first.environmentId).toBe(there);
@@ -172,9 +219,10 @@ it.effect(
       yield* first.accept({ captains: [] }).pipe(Effect.flip);
       peer = { ...link, status: "unreachable" };
       expect((yield* routing.read()).workers[1]).toMatchObject({ online: false, eligible: false });
-      expect((yield* routing.select(home, task, true, report).pipe(Effect.flip)).message).toContain(
-        "offline",
-      );
+      expect(
+        (yield* routing.select(home, coordTask, true, report, resolveKey).pipe(Effect.flip))
+          .message,
+      ).toContain("offline");
       expect(
         (yield* routing.select(home, { ...task, clientRequestId: "other" }, true, report))
           .environmentId,
@@ -186,18 +234,20 @@ it.effect(
         coordinationOnly: false,
         workers: [{ ...preferred, mode: "paused" }],
       });
-      yield* resumed.select(home, task, true, report).pipe(Effect.flip);
+      yield* resumed.select(home, coordTask, true, report, resolveKey).pipe(Effect.flip);
       yield* resumed.configure({
         coordinationOnly: false,
         workers: [{ ...preferred, mode: "enabled" }],
       });
       expect((yield* resumed.read()).workers[1]).toMatchObject({ online: true, eligible: true });
-      const retry = yield* resumed.select(home, task, true, report);
+      const retry = yield* resumed.select(home, coordTask, true, report, resolveKey);
       expect(retry.environmentId).toBe(there);
-      yield* resumed.select(home, { ...task, environmentId: here }, true, runId).pipe(Effect.flip);
+      yield* resumed
+        .select(home, { ...task, clientRequestId: "one" }, true, runId)
+        .pipe(Effect.flip);
       const result = {
-        threadId: ThreadId.make("technical"),
-        name: "Technical",
+        threadId: coordinator.threadId,
+        name: "Coordinator",
         runId: RunId.make("delivery"),
         environmentId: there,
         delivery: "queued",
@@ -242,9 +292,10 @@ it.effect(
         ],
       });
       for (const delivery of [result.runId, null]) {
-        yield* sql`UPDATE captain_routes SET delivery_run_id=${delivery} WHERE request_id=${task.clientRequestId}`;
+        yield* sql`UPDATE captain_routes SET delivery_run_id=${delivery} WHERE request_id=${coordTask.clientRequestId}`;
         expect(
-          (yield* resumed.select(home, task, true, runId).pipe(Effect.flip)).message,
+          (yield* resumed.select(home, coordTask, true, runId, resolveKey).pipe(Effect.flip))
+            .message,
         ).toContain("previous Home");
       }
       expect(validBatch({ ...receipts, runIds: Array.from({ length: 101 }, () => runId) })).toBe(
@@ -329,21 +380,22 @@ it.effect("reports only local evidence tied to the current Home and its active T
 );
 
 it.effect(
-  "keeps the personal Technical CoS on Home, including when execution there is paused",
+  "keeps the personal Technical CoS on Home, including for legacy Homes without profiles or appearance",
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const routing = yield* CaptainRouting.make;
       yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
-      expect((yield* routing.select(home, task, true, null)).environmentId).toBe(there);
-      yield* sql`INSERT INTO captains(thread_id,name,job,shape,color,face,active,revision,role,pinned)
-      VALUES ('captain:original','Custom','Custom','disk','blue','pixel',1,1,'technical',1)`;
-      const next = { ...task, clientRequestId: "new" };
-      expect((yield* routing.select(home, next, true, null)).environmentId).toBe(here);
-      expect((yield* routing.select(home, task, true, null)).environmentId).toBe(there);
+      expect((yield* routing.select(home, task, true, null)).environmentId).toBe(here);
       yield* routing
         .select(home, { ...task, environmentId: there, clientRequestId: "redirect" }, true, null)
         .pipe(Effect.flip);
+      yield* sql`INSERT INTO captain_routes(home_id,thread_id,request_id,role,project_id,worker_id,home_run_id)
+        VALUES (${here},${home.threadId},'legacy-pin','technical',NULL,${there},NULL)`;
+      expect(
+        (yield* routing.select(home, { ...task, clientRequestId: "legacy-pin" }, true, null))
+          .environmentId,
+      ).toBe(there);
       yield* routing.configure({ coordinationOnly: true, workers: [preferred] });
       expect(
         (yield* routing
@@ -351,7 +403,7 @@ it.effect(
           .pipe(Effect.flip)).message,
       ).toContain("coordination only");
       expect(yield* sql`SELECT request_id FROM captain_routes ORDER BY request_id`).toEqual([
-        { request_id: "new" },
+        { request_id: "legacy-pin" },
         { request_id: "one" },
       ]);
     }).pipe(Effect.provide(layer(() => [link]))),
