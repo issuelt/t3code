@@ -50,7 +50,9 @@ export const homeSelectionAtom = Atom.make((get) => {
     if (
       !config ||
       !readable ||
-      (!config.homeWorkspaceRoot && !config.environment.capabilities.captainHome)
+      (!config.settings.home.threadId &&
+        !config.homeWorkspaceRoot &&
+        !config.environment.capabilities.captainHome)
     )
       continue;
     settings.set(id, config.settings.home);

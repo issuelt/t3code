@@ -1,3 +1,12 @@
+import { RegistryContext } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { environmentCatalog } from "../connection/catalog";
+import { environmentPresentations } from "../state/presentation";
+import { environmentSession } from "../state/session";
+import { chooseHome, homeSelectionAtom } from "../state/homeSelection";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   createMemoryHistory,
@@ -32,6 +41,17 @@ import { SidebarProvider } from "./ui/sidebar";
 vi.mock(import("../state/olderSettledShelf"), async (original) => {
   const actual = await original();
   return { ...actual, useOlderSettledShelf: vi.fn(actual.useOlderSettledShelf) };
+});
+vi.mock(import("../state/presentation"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    environmentPresentations: {
+      ...actual.environmentPresentations,
+      presentationsAtom: Atom.make(new Map()),
+    },
+  };
 });
 vi.mock("../state/assets", { spy: true });
 vi.mock("@t3tools/client-runtime/state/thread-sort", { spy: true });
@@ -79,9 +99,46 @@ function project(id: string): Project {
   };
 }
 
+function legacyHomes(stack: DisposableStack, configs: ReturnType<typeof useHomeServerConfigs>) {
+  const initialValues = [
+    [environmentCatalog.catalogValueAtom, { isReady: true, entries: new Map() }],
+    [
+      environmentPresentations.presentationsAtom,
+      new Map(
+        [...configs].map(([id, serverConfig]) => [
+          id,
+          {
+            entry: { enabled: true, target: { _tag: "PrimaryConnectionTarget", label: id } },
+            connection: { phase: "connected" },
+            serverConfig,
+          },
+        ]),
+      ),
+    ],
+    ...[...configs.keys()].map(
+      (id) =>
+        [
+          environmentSession.sessionStateAtom(id),
+          AsyncResult.success({ authenticated: true, permissions: [AuthOrchestrationReadScope] }),
+        ] as const,
+    ),
+  ] as const;
+  const registry = AtomRegistry.make({ initialValues });
+  for (const [atom] of initialValues) registry.mount<unknown>(atom);
+  chooseHome(null);
+  registry.mount(homeSelectionAtom);
+  stack.defer(() => {
+    registry.dispose();
+    chooseHome(null);
+  });
+  expect(registry.get(homeSelectionAtom).ids.size).toBe(configs.size);
+  vi.mocked(useHomeServerConfigs).mockReturnValue(configs);
+  return registry;
+}
+
 // Fork: Home rows in the sidebar.
 describe("sidebar home rows and empty state", () => {
-  it("hides Home rows while a project scope is active and restores them on Show all projects", async () => {
+  it("requires a choice between legacy Homes and restores only the chosen chat after clearing a project filter", async () => {
     using stack = new DisposableStack();
     const previousScopeKeys = useUiStateStore.getState().sidebarProjectScopeKeys;
     useUiStateStore.getState().setSidebarProjectScopeKeys([]);
@@ -119,7 +176,8 @@ describe("sidebar home rows and empty state", () => {
       { environmentId: rosalineId, label: "rosaline" },
       { environmentId: beaId, label: "bea" },
     ]);
-    vi.mocked(useHomeServerConfigs).mockReturnValue(
+    const registry = legacyHomes(
+      stack,
       new Map([
         [rosalineId, homeConfig(rosalineHomeId)],
         [beaId, homeConfig(beaHomeId)],
@@ -149,16 +207,47 @@ describe("sidebar home rows and empty state", () => {
       vi.mocked(useHandleNewThread).mockReset();
     });
 
+    // Discovery can return the other host after the first Home would otherwise appear.
+    const presentations = environmentPresentations.presentationsAtom;
+    if (!Atom.isWritable(presentations)) throw new Error("Expected a writable test atom");
+    const connected = registry.get(presentations);
+    registry.set(
+      presentations,
+      new Map(
+        [...connected].map(([id, value]) => [
+          id,
+          id !== beaId
+            ? value
+            : {
+                ...value,
+                connection: { phase: "connecting" },
+                serverConfig: null,
+              },
+        ]),
+      ),
+    );
     await using screen = await render(
-      <SidebarProvider>
-        <div className="flex h-[600px] w-64 min-w-0 flex-col overflow-hidden">
-          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-        </div>
-      </SidebarProvider>,
+      <RegistryContext value={registry}>
+        <SidebarProvider>
+          <div className="flex h-[600px] w-64 min-w-0 flex-col overflow-hidden">
+            <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          </div>
+        </SidebarProvider>
+      </RegistryContext>,
     );
 
-    await expect.element(screen.getByText("Home · rosaline")).toBeVisible();
-    await expect.element(screen.getByText("Home · bea")).toBeVisible();
+    expect(registry.get(homeSelectionAtom).host).toBeNull();
+    expect(screen.container.querySelector('[data-testid="sidebar-home-row"]')).toBeNull();
+    await act(async () => registry.set(presentations, connected));
+    await expect
+      .element(screen.getByRole("link", { name: "Home host" }))
+      .toHaveAttribute("href", "/settings/home");
+    const rows = () => screen.container.querySelectorAll('[data-testid="sidebar-home-row"]');
+    expect(rows()).toHaveLength(0);
+    await act(async () => chooseHome(rosalineId));
+    await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
+    expect(rows()).toHaveLength(1);
+    expect(screen.container.textContent).not.toContain("Home ·");
 
     await userEvent.click(
       page.elementLocator(screen.container.querySelector('[data-slot="combobox-trigger"]')!),
@@ -170,8 +259,13 @@ describe("sidebar home rows and empty state", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Show all projects" }));
 
-    await expect.element(screen.getByText("Home · rosaline")).toBeVisible();
-    await expect.element(screen.getByText("Home · bea")).toBeVisible();
+    await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
+    expect(rows()).toHaveLength(1);
+    await act(async () => chooseHome(beaId));
+    await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
+    expect(rows()).toHaveLength(1);
+    await userEvent.click(screen.getByTestId("sidebar-home-row"));
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/bea/home-bea"));
   });
 
   it("widens once when navigating to Home or a Home child and preserves a subsequent project scope", async () => {
@@ -242,7 +336,8 @@ describe("sidebar home rows and empty state", () => {
     vi.mocked(useEnvironmentIdentities).mockReturnValue([
       { environmentId: rosalineId, label: "rosaline" },
     ]);
-    vi.mocked(useHomeServerConfigs).mockReturnValue(
+    const registry = legacyHomes(
+      stack,
       new Map([
         [
           rosalineId,
@@ -286,11 +381,13 @@ describe("sidebar home rows and empty state", () => {
     const routeReveal = { observedKey: null, pendingKey: null };
     const root = createRootRoute({
       component: () => (
-        <SidebarProvider>
-          <div className="flex h-[600px] w-64 min-w-0 flex-col overflow-hidden">
-            <Sidebar routeReveal={routeReveal} />
-          </div>
-        </SidebarProvider>
+        <RegistryContext value={registry}>
+          <SidebarProvider>
+            <div className="flex h-[600px] w-64 min-w-0 flex-col overflow-hidden">
+              <Sidebar routeReveal={routeReveal} />
+            </div>
+          </SidebarProvider>
+        </RegistryContext>
       ),
     });
     const router = createRouter({
