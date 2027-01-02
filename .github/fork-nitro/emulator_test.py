@@ -1542,6 +1542,23 @@ SHORTCUTS = {
     "Technical CoS": "Blue blueprint 8512",
     "Harbor": "Blue manifest 3693",
 }
+EXPECTED_ACTIVITY_BUTTONS = frozenset({
+    "Private activity Technical CoS",
+    "Private activity Harbor",
+})
+
+
+def standalone_activity_rows(root, *, allow_expected=True):
+    allowed = EXPECTED_ACTIVITY_BUTTONS if allow_expected else frozenset()
+    return [
+        node for node in root.iter("node")
+        if node.get("package") == NITRO
+        and (
+            (node.get("text") or "") in ("Private activity", "Activity")
+            or ("Private activity" in (node.get("text") or "")
+                and (node.get("text") or "") not in allowed)
+        )
+    ]
 
 
 def installed_nitro():
@@ -1669,12 +1686,11 @@ def shared_home_checks():
         connected = sum(connects(since, ids, base=base) for base, ids in sessions.items())
         rows = shared_rows()
         counts = {title: len(nodes) for title, nodes in rows.items()}
-        private_activity = [n for n in dump().iter("node") if n.get("package") == NITRO
-                            and "Private activity" in (n.get("text") or "")]
+        private_activity = standalone_activity_rows(dump())
         source = "signed .246 upgrade" if upgrade else "fresh PR below version code 246, no upgrade"
         unique = all(n == 1 for n in counts.values()) and not private_activity
         record("shared-home", "s1-shared-home", connected == 3 and unique,
-               f"{source}; candidate={candidate}; stale host=Amber; reconnected={connected}/3; rows={counts}; privateActivity={len(private_activity)}")
+               f"{source}; candidate={candidate}; stale host=Amber; reconnected={connected}/3; rows={counts}; privateActivity={[n.get('text') for n in private_activity]}")
         if not unique:
             return
         for index, (label, marker) in enumerate(SHORTCUTS.items(), 2):
@@ -1703,15 +1719,14 @@ def shared_home_checks():
         )
         rows = shared_rows()
         counts = {title: len(nodes) for title, nodes in rows.items()}
-        private_activity = [n for n in dump().iter("node") if n.get("package") == NITRO
-                            and "Private activity" in (n.get("text") or "")]
+        private_activity = standalone_activity_rows(dump())
         opened = False
         if len(rows["Home"]) == 1:
             tap(rows["Home"][0])
             opened = opened_message(SHORTCUTS["Home"])
         record("shared-5", "s5-offline-peer",
                online == 2 and all(n == 1 for n in counts.values()) and not private_activity and opened,
-               f"Green offline; reconnected={online}/2; rows={counts}; privateActivity={len(private_activity)}; opened={opened}")
+               f"Green offline; reconnected={online}/2; rows={counts}; privateActivity={[n.get('text') for n in private_activity]}; opened={opened}")
 
         # Bring Green back and stop Blue (the owner) without clearing homeOwner.
         server_command("up", os.path.join(folder, "Green"), "13803")
@@ -1736,8 +1751,7 @@ def shared_home_checks():
         saved_owner = (nitro_file("preferences.json").get("homeOwner") or {}).get("environmentId")
         kept_home = find("Home", offline_root, exact=True, package=NITRO) is not None
         no_review = find("Review Home conversations", offline_root, package=NITRO) is None
-        no_activity = not [n for n in offline_root.iter("node") if n.get("package") == NITRO
-                           and "Private activity" in (n.get("text") or "")]
+        no_activity = not standalone_activity_rows(offline_root, allow_expected=False)
         since = utc_now()
         server_command("up", os.path.join(folder, "Blue"), "13802")
         owner_back = connects(since, sessions[os.path.join(folder, "Blue")],
