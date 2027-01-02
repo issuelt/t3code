@@ -9,6 +9,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
 import { seedNitroForkFeatures } from "./seed-nitro-fork-features.ts";
+import { seedSharedHome } from "./seed-shared-home.ts";
 import { seedNitroDailyParity } from "./seed-nitro-daily-parity.ts";
 import { seedNitroReadAloud } from "./seed-nitro-read-aloud.ts";
 import { seedNitroGoalAndQuestions } from "./seed-nitro-goal-and-questions.ts";
@@ -17,7 +18,7 @@ const { SHOWCASE_PROJECTS, seedShowcaseEnvironment } = (await import(
   NodeURL.pathToFileURL(NodePath.resolve("scripts/mobile-showcase-environment.ts")).href
 )) as typeof import("../../scripts/mobile-showcase-environment.ts");
 
-const [command, baseDir] = process.argv.slice(2);
+const [command, baseDir, homeFixture] = process.argv.slice(2);
 if (!baseDir || (command !== "workspace" && command !== "seed")) {
   console.error("Usage: seed.ts <workspace|seed> <base-dir>");
   process.exit(2);
@@ -35,7 +36,6 @@ if (command === "workspace") {
   database.prepare("UPDATE projection_projects SET default_model_selection_json = ?").run(replay);
   // The seeded sessions name Codex; without them the first send starts a Replay session.
   database.exec("DELETE FROM projection_thread_sessions");
-  seedForkFeatures(database, baseDir, replay);
   const fixture = {
     database,
     baseDir,
@@ -43,10 +43,15 @@ if (command === "workspace") {
     workspace: NodePath.join(baseDir, "workspace", project.directory),
     replay,
   };
-  seedNitroForkFeatures(fixture);
-  seedNitroReadAloud(fixture);
-  seedNitroGoalAndQuestions(fixture);
-  seedNitroDailyParity(fixture);
+  if (homeFixture) {
+    seedSharedHome(fixture, homeFixture);
+  } else {
+    seedForkFeatures(database, baseDir, replay);
+    seedNitroForkFeatures(fixture);
+    seedNitroReadAloud(fixture);
+    seedNitroGoalAndQuestions(fixture);
+    seedNitroDailyParity(fixture);
+  }
   const threads = database
     .prepare("SELECT thread_id, title FROM projection_threads ORDER BY updated_at DESC")
     .all();
