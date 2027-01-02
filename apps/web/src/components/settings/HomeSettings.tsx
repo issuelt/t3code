@@ -334,6 +334,10 @@ function HomeOnRows(props: {
   );
   const startFresh = useAtomCommand(homeEnvironment.startFresh, { reportFailure: false });
   const canOperate = useAtomValue(homeEnvironment.disable.permissionAtom(environmentId));
+  const canDisable = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.homeOwnership === true,
+  );
   const disable = useAtomCommand(homeEnvironment.disable, { reportFailure: false });
   const openInEditor = useOpenInPreferredEditor(environmentId, availableEditors);
   const navigateToThread = useNavigateToThread();
@@ -363,7 +367,7 @@ function HomeOnRows(props: {
   };
 
   const turnOff = async () => {
-    if (!isPersonalHome({ environmentId, threadId })) return;
+    if (!canDisable || !isPersonalHome({ environmentId, threadId })) return;
     setPending(true);
     const result = await disable({ environmentId, input: { expectedThreadId: threadId } });
     setPending(false);
@@ -434,7 +438,7 @@ function HomeOnRows(props: {
           <Button
             size="sm"
             variant="destructive-outline"
-            disabled={pending || !canOperate}
+            disabled={pending || !canOperate || !canDisable}
             onClick={() => void turnOff()}
           >
             <T>Turn off</T>

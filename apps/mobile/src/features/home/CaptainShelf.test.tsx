@@ -1251,7 +1251,26 @@ it("waits for both phone connections and only enables or disables Home on explic
     ),
   );
   expect(view.container.textContent).not.toContain("Enable Home");
+  expect(view.container.textContent).not.toContain("Disable Home");
   expect(calls).not.toHaveBeenCalled();
+  await act(async () =>
+    view.registry.set(
+      view.configs,
+      new Map([
+        [environmentId, off],
+        [
+          peer,
+          {
+            ...view.config(true),
+            environment: {
+              ...view.config(true).environment,
+              capabilities: { ...view.config(true).environment.capabilities, homeOwnership: true },
+            },
+          },
+        ],
+      ]),
+    ),
+  );
   await view.click("Disable Home");
   expect(calls).not.toHaveBeenCalled();
   await view.click("Confirm disable");

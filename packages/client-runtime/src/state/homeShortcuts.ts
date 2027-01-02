@@ -304,7 +304,13 @@ export function createPersonalHomeAtom(
       disableable:
         allVerified && conflict && explicitCandidates.length > 1
           ? candidates
-              .filter((c) => c.evidence?.explicit && get(input.canOperate(c.ref.environmentId)))
+              .filter(
+                (c) =>
+                  c.evidence?.explicit &&
+                  configs.get(c.ref.environmentId)?.environment.capabilities.homeOwnership ===
+                    true &&
+                  get(input.canOperate(c.ref.environmentId)),
+              )
               .map((c) => c.ref)
           : [],
       histories: candidates.filter((c) => !sameRef(c.ref, owner)).map((c) => c.ref),

@@ -37,10 +37,12 @@ function HomeLifecycle({ captains, Row, copy, phoneHome }: CaptainUI & { phoneHo
   const model =
     !threadId && config?.providers?.length ? scheduledTaskDefaultModel(config, null) : null;
   const writable = useAtomValue(captains.disableHome.permissionAtom(environmentId ?? null));
-  if (!environmentId || !config || (threadId ? !writable : !model)) return null;
+  const canDisable = config ? config.environment.capabilities.homeOwnership === true : false;
+  if (!environmentId || !config || (threadId ? !writable || !canDisable : !model)) return null;
   const confirmed = confirm?.environmentId === environmentId && confirm.threadId === threadId;
   async function change() {
     if (busy || !environmentId || registry.get(phoneHome.selection) !== selection) return;
+    if (threadId && !canDisable) return;
     if (threadId && !confirmed) {
       setConfirm({ environmentId, threadId });
       return;

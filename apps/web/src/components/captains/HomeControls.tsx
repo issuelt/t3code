@@ -263,6 +263,7 @@ function HomeSettings({
   const canBackup = useAtomValue(configureFailover.permissionAtom(environmentId));
   const canConfigure = useAtomValue(configureCaptains.permissionAtom(environmentId));
   const caps = target.current?.serverConfig?.environment.capabilities;
+  const canDisable = caps?.homeOwnership === true;
   const query = useEnvironmentQuery(
     caps?.captainRouting && canConfigure ? captainRouting({ environmentId, input: {} }) : null,
   );
@@ -272,6 +273,7 @@ function HomeSettings({
   const submit = async () => {
     const latest = appAtomRegistry.get(homeSelectionAtom);
     if (latest.host !== environmentId || latest.home?.threadId !== target.home?.threadId) return;
+    if (target.home && !canDisable) return;
     if (!target.home && (!selection || !latest.canSetup)) return;
     setBusy(true);
     const result = target.home
@@ -301,7 +303,7 @@ function HomeSettings({
               <T>Enable Home</T>
             </Button>
           </>
-        ) : (
+        ) : canDisable ? (
           <div className="flex justify-end gap-1">
             {confirm && (
               <Button size="sm-touch" variant="ghost" onClick={() => setConfirm(false)}>
@@ -317,7 +319,7 @@ function HomeSettings({
               {confirm ? <T>Confirm disable</T> : <T>Disable Home</T>}
             </Button>
           </div>
-        ))}
+        ) : null)}
       {error && <p role="alert">{error}</p>}
       {query.error && <p role="alert">{query.error}</p>}
       {query.data && (
