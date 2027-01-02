@@ -1,4 +1,5 @@
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
+import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   captainRowStatus,
   captainNeedsAction,
@@ -136,7 +137,7 @@ export function CaptainShelf(props: ShelfProps) {
   return (
     <RowsContext value={props.rows}>
       <Roster
-        key={access.generation}
+        key={JSON.stringify([home.environmentId, home.threadId, access.generation])}
         {...props}
         routing={access.routing}
         generation={access.generation}
@@ -144,6 +145,11 @@ export function CaptainShelf(props: ShelfProps) {
     </RowsContext>
   );
 }
+
+function createCoordinatorProfiles() {
+  return Atom.make<ReadonlyMap<EnvironmentId, readonly Captain[]>>(new Map());
+}
+type CoordinatorProfiles = ReturnType<typeof createCoordinatorProfiles>;
 
 function Roster(props: ShelfProps & { routing: boolean | null; generation: number }) {
   const { captains, home, Row, copy } = props;
@@ -178,7 +184,10 @@ function Roster(props: ShelfProps & { routing: boolean | null; generation: numbe
       (props.routing === false || routed.has(environmentId)),
   );
   const [limit, setLimit] = useState(0);
+  const [coordinatorProfiles] = useState(createCoordinatorProfiles);
+  useAtomMount(coordinatorProfiles);
   const shared = {
+    coordinatorProfiles,
     ...props,
     groups,
     limit,
@@ -239,6 +248,7 @@ function Roster(props: ShelfProps & { routing: boolean | null; generation: numbe
 
 function Host(
   props: ShelfProps & {
+    coordinatorProfiles: CoordinatorProfiles;
     id: EnvironmentId;
     technical: boolean;
     showProjects: boolean;
@@ -272,6 +282,24 @@ function Host(
   const pending = useRef<AbortController | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A late launch must not navigate after the list disappears.
   useEffect(() => () => pending.current?.abort(), []);
+  const { coordinatorProfiles } = props;
+  const rosterCaptains = access?.activity ? roster.data?.captains : undefined;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Share each authorized roster with the Home project rows without a second RPC.
+  useEffect(() => {
+    if (!rosterCaptains) return;
+    const coordinators = rosterCaptains.filter(
+      (c) => c.environmentId === id && c.role === "coordinator",
+    );
+    if (!coordinators.length) return;
+    registry.update(coordinatorProfiles, (prev) => new Map(prev).set(id, coordinators));
+    return () =>
+      registry.update(coordinatorProfiles, (prev) => {
+        if (prev.get(id) !== coordinators) return prev;
+        const next = new Map(prev);
+        next.delete(id);
+        return next;
+      });
+  }, [registry, coordinatorProfiles, id, rosterCaptains]);
   if (!access) return null;
   const local = id === home.environmentId;
   const leader =
@@ -552,6 +580,7 @@ function Profile({
 }
 
 function Projects({
+  coordinatorProfiles,
   home,
   selectedKey,
   panel,
@@ -574,6 +603,7 @@ function Projects({
 }: CaptainUI &
   Pick<ShelfProps, "home" | "panel" | "selectedKey"> & {
     id: EnvironmentId;
+    coordinatorProfiles: CoordinatorProfiles;
     profiles: readonly Captain[];
     attention?: Captain;
     selected?: Captain;
@@ -591,6 +621,7 @@ function Projects({
     ) => Promise<void>;
     open: ShelfProps["open"];
   }) {
+  const byHost = useAtomValue(coordinatorProfiles);
   const all = useAtomValue(captains.projects);
   const configs = useAtomValue(captains.configs);
   const readable = useAtomValue(captains.historyHosts);
@@ -620,6 +651,11 @@ function Projects({
           project.hostPresent &&
           host &&
           readable.some((r) => r.environmentId === host.environmentId);
+        const elected =
+          canRead &&
+          byHost
+            .get(host.environmentId)
+            ?.find((c) => c.threadId === threadId && c.projectId === host.projectId);
         return (
           <Fragment key={project.key}>
             {route?.enabled && host && threadId ? (
@@ -628,7 +664,7 @@ function Projects({
                   captains={captains}
                   Row={Row}
                   copy={copy}
-                  captain={{ environmentId: host.environmentId, threadId }}
+                  captain={elected || { environmentId: host.environmentId, threadId }}
                   selected={selectedKey === host.environmentId + ":" + threadId}
                   title={project.title}
                   hostLabel={label(host)}

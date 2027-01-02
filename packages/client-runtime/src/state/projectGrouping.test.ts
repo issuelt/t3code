@@ -1,6 +1,6 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { coordinatorProjects } from "./coordinators.ts";
+import { coordinatorProjects, partitionCaptains } from "./coordinators.ts";
 import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { mSource, type M } from "gt-i18n";
@@ -637,6 +637,35 @@ it("excludes three No project roots and Home, and only shares a coordinator acro
     ...routing,
     coordinators: [{ ...saved.coordinators[0]!, members: first.members }],
   };
+  // Two forks sharing the upstream and subdirectory are still separate conversations.
+  const forks = (changed: boolean) =>
+    all.map((p) => {
+      if (p.id !== "app") return p;
+      const owner =
+        p.environmentId === ids[2] || (changed && p.environmentId === host.environmentId)
+          ? "second"
+          : "first";
+      return {
+        ...p,
+        repositoryIdentity: {
+          ...repositoryIdentity,
+          rootPath: "/repo",
+          origin: { canonicalKey: "github.com/" + owner + "/app", displayName: owner + "/app" },
+        },
+      };
+    });
+  const forkGroups = coordinatorProjects(forks(false), configs, routing, new Set(ids));
+  expect(forkGroups.map((g) => g.hosts.length)).toEqual([2, 1]);
+  const forkRoute = {
+    ...routing,
+    coordinators: [{ ...prior.coordinators[0]!, key: forkGroups[0]!.key }],
+  };
+  const changed = coordinatorProjects(forks(true), configs, forkRoute, new Set(ids));
+  expect(changed.find((g) => g.route)).toMatchObject({
+    hostPresent: false,
+    members: [{ environmentId, projectId: host.projectId }],
+  });
+  expect(changed.find((g) => !g.route)?.hosts.map((h) => h.environmentId)).toEqual([ids[2]]);
   const repointed = all.map((p) =>
     p.id === "app" && p.environmentId === environmentId
       ? {
@@ -687,6 +716,34 @@ it("excludes three No project roots and Home, and only shares a coordinator acro
     route: { host, threadId: "captain:shared" },
     members: first.members,
     hosts: [host],
+  });
+  const verified = coordinatorProjects(
+    all,
+    configs,
+    {
+      ...cold,
+      coordinators: [{ ...cold.coordinators[0]!, verifiedFolder: true }],
+    },
+    new Set(ids),
+  );
+  expect(verified.some((g) => g.route)).toBe(false);
+  const chosen = {
+    ...host,
+    threadId: saved.coordinators[0]!.threadId,
+    name: "Chosen",
+    job: "Coordinate",
+    color: "blue",
+    shape: "disk",
+    face: "pixel",
+    role: "coordinator" as const,
+    status: "attention" as const,
+    privateDecision: true,
+  };
+  const old = { ...chosen, environmentId };
+  expect(partitionCaptains([old, chosen], enriched)).toEqual({
+    profiles: [],
+    history: [old],
+    elected: [chosen],
   });
   const disconnected = coordinatorProjects(
     all.filter((p) => p.environmentId === environmentId),

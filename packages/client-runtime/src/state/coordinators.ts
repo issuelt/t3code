@@ -100,7 +100,8 @@ export function coordinatorProjects(
     const scoped = coordinatorProjectKey({ environmentId: p.environmentId, projectId: p.id });
     const hosted = byHost.get(scoped);
     const repo = coordinatorRepositoryKey(p);
-    if (repo && hosted?.key === scoped && !byKey.has(repo)) byKey.set(repo, hosted);
+    if (repo && hosted?.key === scoped && !hosted.verifiedFolder && !byKey.has(repo))
+      byKey.set(repo, hosted);
     return { p, hosted, key: repo ?? scoped };
   });
   for (const { p, hosted, key } of rows) {
@@ -132,6 +133,7 @@ export function partitionCaptains(
 ) {
   const profiles: Captain[] = [];
   const history: Captain[] = [];
+  const elected: Captain[] = [];
   for (const c of captains) {
     const route =
       c.role === "coordinator" &&
@@ -141,10 +143,15 @@ export function partitionCaptains(
           g.members.some((m) => m.environmentId === c.environmentId && m.projectId === c.projectId),
       )?.route;
     if (!route) profiles.push(c);
-    else if (route.host.environmentId !== c.environmentId || route.threadId !== c.threadId)
-      history.push(c);
+    else if (
+      route.host.environmentId === c.environmentId &&
+      route.host.projectId === c.projectId &&
+      route.threadId === c.threadId
+    )
+      elected.push(c);
+    else history.push(c);
   }
-  return { profiles, history };
+  return { profiles, history, elected };
 }
 
 type Command<I, A, E> = AtomCommand<{ environmentId: EnvironmentId; input: I }, A, E>;

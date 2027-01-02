@@ -97,6 +97,7 @@ export function createHomeSetupAtom(
   return Atom.make((get) => {
     if (!get(connections.isReadyAtom)) return null;
     const servers = get(configs);
+    let complete = true;
     const hosts = [];
     const settings = new Map<EnvironmentId, ServerSettings["home"]>();
     for (const env of get(connections.environmentsAtom)) {
@@ -104,6 +105,7 @@ export function createHomeSetupAtom(
       const id = env.environmentId;
       const config = servers.get(id);
       const connected = env.connectionState === "connected";
+      if (!config) complete = false;
       if (
         env.connectionState === "connecting" ||
         env.connectionState === "reconnecting" ||
@@ -147,7 +149,7 @@ export function createHomeSetupAtom(
     );
     const retired = new Set(successors.values());
     return {
-      current: current?.writable && (current.enabled || canSetup) ? current : null,
+      current: current?.writable && (current.enabled || (complete && canSetup)) ? current : null,
       host,
       alternatives: conflict ? hosts.filter((h) => h.enabled && !retired.has(h.id)) : [],
     };

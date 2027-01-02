@@ -6,6 +6,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { HomeUnavailableError } from "@t3tools/contracts/home";
 import { CaptainReceiptsInput } from "@t3tools/contracts/captainRouting";
 import * as DateTime from "effect/DateTime";
 import type * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -448,6 +449,48 @@ it.effect(
       expect((yield* routing.read()).coordinators).toEqual([enabled]);
     }).pipe(Effect.provide(layer(() => [link]))),
 );
+
+it.effect("keeps an offline verified folder separate from an unrelated Git reservation", () => {
+  let peer = link;
+  return Effect.gen(function* () {
+    const routing = yield* CaptainRouting.make;
+    yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+    const folder = { environmentId: there, projectId: ProjectId.make("folder") };
+    const scoped = JSON.stringify(["project", there, folder.projectId]);
+    const key = JSON.stringify(["repo", "github.com/example/app", ""]);
+    const host = { environmentId: here, projectId: project.projectId };
+    const resolveKey = (ref: typeof host) =>
+      ref.environmentId === here
+        ? Effect.succeed(key)
+        : peer.status === "reachable"
+          ? Effect.succeed(scoped)
+          : Effect.fail(new HomeUnavailableError({ message: "offline" }));
+    const reserve = (host: typeof folder, key: string) => ({
+      homeThreadId: home.threadId,
+      coordinator: { key, host, members: [host], enabled: false, threadId: null },
+    });
+    const initial = reserve(folder, scoped);
+    yield* routing.configure(initial, { resolveKey });
+    const active = {
+      ...initial.coordinator,
+      enabled: true,
+      threadId: ThreadId.make("captain:folder"),
+    };
+    yield* routing.configure({ ...initial, coordinator: active }, { resolveKey });
+    peer = { ...link, status: "unreachable" };
+    yield* routing
+      .select(home, { ...project, ...folder }, true, null, resolveKey)
+      .pipe(Effect.flip);
+    const next = yield* routing.configure(reserve(host, key), { resolveKey });
+    expect(next.coordinators).toHaveLength(2);
+    expect(next.coordinators).toContainEqual(expect.objectContaining(active));
+    yield* routing.configure(
+      { ...initial, coordinator: { ...active, enabled: false } },
+      { resolveKey },
+    );
+    yield* routing.configure({ ...initial, coordinator: active }, { resolveKey }).pipe(Effect.flip);
+  }).pipe(Effect.provide(layer(() => [peer])));
+});
 
 it.effect("ignores an archived scoped project when reserving an unrelated Git coordinator", () =>
   Effect.gen(function* () {

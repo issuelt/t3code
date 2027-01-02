@@ -27,6 +27,7 @@ const ProjectChoice = Schema.Struct({
 export const CoordinatorRoute = Schema.Struct({
   ...ProjectChoice.fields,
   revision: Schema.optionalKey(NonNegativeInt),
+  verifiedFolder: Schema.optionalKey(Schema.Boolean),
   threadId: Schema.NullOr(ThreadId),
   enabled: Schema.Boolean,
 });

@@ -192,7 +192,9 @@ const findScopedRoute = Effect.fn("CaptainRouting.findScopedRoute")(function* (
   resolveKey: ResolveKey,
 ) {
   for (const route of routes) {
-    if (route.key !== coordinatorProjectKey(route.host)) continue;
+    // A server-verified folder belongs only to its scoped project. An older scoped
+    // reservation may still be an unrecognised Git checkout and must be checked.
+    if (route.verifiedFolder || route.key !== coordinatorProjectKey(route.host)) continue;
     if ((yield* resolveKey(route.host)) === key) return route;
   }
 });
@@ -268,6 +270,7 @@ export const make = Effect.gen(function* () {
       }
       // The app may not have received repository enrichment yet. Resolve it before any launch.
       let key = route.key;
+      let verifiedFolder = false;
       if ((enabled || !threadId) && home?.resolveKey) {
         const scoped = coordinatorProjectKey(host);
         const verified = yield* home.resolveKey(host);
@@ -276,6 +279,7 @@ export const make = Effect.gen(function* () {
             message: "The project's repository changed. Refresh Home.",
           });
         key = verified;
+        verifiedFolder = verified === scoped;
         if (verified !== scoped) {
           const routes = yield* coordinatorRoutes(sql, here);
           if (!routes.some((route) => route.key === verified)) {
@@ -319,6 +323,7 @@ export const make = Effect.gen(function* () {
               threadId,
               members: merged,
               ...(revision ? { revision } : {}),
+              ...(verifiedFolder || previous?.verifiedFolder ? { verifiedFolder: true } : {}),
             }).pipe(Effect.mapError(storage));
             yield* sql`INSERT INTO project_coordinators(home_id,project_key,route_json)
               VALUES(${here},${key},${json})

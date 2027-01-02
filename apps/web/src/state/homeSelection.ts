@@ -31,11 +31,13 @@ export const homeSelectionAtom = Atom.make((get) => {
   const preference = get(preferenceAtom);
   const settings = new Map<EnvironmentId, ServerSettings["home"]>();
   const hosts = [];
+  let complete = true;
   let ready = get(environmentCatalog.catalogValueAtom).isReady;
   for (const [id, { entry, serverConfig: config, connection }] of get(
     environmentPresentations.presentationsAtom,
   )) {
     if (!entry.enabled) continue;
+    if (!config) complete = false;
     const connected = connection.phase === "connected";
     const session = get(environmentSession.sessionStateAtom(id));
     if (sessionDeniesScope(session, AuthOrchestrationReadScope)) continue;
@@ -76,10 +78,11 @@ export const homeSelectionAtom = Atom.make((get) => {
     current && threadId?.startsWith("home:") ? scopeThreadRef(current.id, threadId) : null;
   return {
     ...selection,
+    canSetup: complete && selection.canSetup,
     preference,
+    readableThreadId: threadId,
     home,
     ready,
     ids: new Set(hosts.filter((h) => h.connected).map((h) => h.id)),
-    readableThreadId: threadId,
   };
 }).pipe(Atom.withLabel("web:home-selection"));

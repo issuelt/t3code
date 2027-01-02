@@ -30,7 +30,7 @@ export function projectsWithRepository<
 type RepositoryProject = {
   readonly workspaceRoot: string;
   readonly repositoryIdentity?:
-    | Pick<RepositoryIdentity, "canonicalKey" | "rootPath">
+    | Pick<RepositoryIdentity, "canonicalKey" | "origin" | "rootPath">
     | null
     | undefined;
 };
@@ -73,7 +73,7 @@ export function deriveRepositoryRelativeProjectPath(project: RepositoryProject):
 export function coordinatorRepositoryKey(project: RepositoryProject): string | undefined {
   const path = deriveRepositoryRelativeProjectPath(project);
   return project.repositoryIdentity && path !== null
-    ? JSON.stringify(["repo", project.repositoryIdentity.canonicalKey, path])
+    ? JSON.stringify(["repo", repositoryGroupingKeyOf(project.repositoryIdentity), path])
     : undefined;
 }
 

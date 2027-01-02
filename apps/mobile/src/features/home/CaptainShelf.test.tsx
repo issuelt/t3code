@@ -1,3 +1,4 @@
+import type { HomeShortcutEnvironment } from "@t3tools/client-runtime/state/home-shortcuts";
 import { createCaptainRows, withoutCaptainRows } from "@t3tools/client-runtime/state/coordinators";
 import { RegistryContext } from "@effect/atom-react";
 import {
@@ -431,6 +432,62 @@ it.each([true, false])(
     expect(calls.mock.calls.map(([tag]) => tag)).not.toContain("captain.ensure");
   },
 );
+
+it("shows only the elected coordinator's private decision and clears it on refresh", async () => {
+  using view = setup(null, true);
+  const dispatch = calls.getMockImplementation()!;
+  const host = { environmentId: peer, projectId };
+  let pending = true;
+  calls.mockImplementation((tag, arg) => {
+    const value = dispatch(tag, arg);
+    if (tag === "captain.routing")
+      return {
+        ...value,
+        coordinators: [
+          {
+            key: JSON.stringify(["repo", "github.com/example/app", ""]),
+            host,
+            members: [host, { environmentId, projectId }],
+            enabled: true,
+            threadId: target.threadId,
+          },
+        ],
+      };
+    if (tag !== "captain.list") return value;
+    return {
+      ...value,
+      captains: [
+        {
+          ...target,
+          environmentId: arg.environmentId,
+          projectId,
+          role: "coordinator",
+          name: "Chosen",
+          status: "attention",
+          privateAttention: true,
+          privateDecision: arg.environmentId !== peer || pending,
+        },
+      ],
+    };
+  });
+  await view.render(view.shelf);
+  const elected = () =>
+    Array.from(view.container.querySelectorAll("button")).filter(
+      (b) => b.textContent === "Example",
+    );
+  expect(elected()).toHaveLength(1);
+  expect(elected()[0]?.getAttribute("data-detail")).toContain("Activity  Decision");
+  expect(elected()[0]?.getAttribute("data-danger")).toBe("true");
+  await act(async () => (elected()[0]!.nextElementSibling as HTMLButtonElement).click());
+  expect(view.panel).toHaveBeenCalledWith({ home, target, name: "Example", mode: "activity" });
+  pending = false;
+  await act(async () => view.registry.set(view.ui.captains.revision(peer), 1));
+  expect(elected()[0]?.getAttribute("data-detail")).not.toContain("Decision");
+  expect(elected()[0]?.getAttribute("data-danger")).toBe("false");
+  expect(
+    calls.mock.calls.filter(([tag, arg]) => tag === "captain.list" && arg.environmentId === peer),
+  ).toHaveLength(2);
+});
 
 it("opens the saved host directly, then opts out and reuses its exact thread", async () => {
   using view = setup();
@@ -1008,7 +1065,7 @@ it("follows only the verified successor when the old Home is selected", async ()
 
 it("waits for both phone connections and only enables or disables Home on explicit confirmation", async () => {
   using view = setup();
-  const environments = Atom.make(
+  const environments = Atom.make<readonly HomeShortcutEnvironment[]>(
     [environmentId, peer].map((id) => ({
       environmentId: id,
       environmentLabel: id,
@@ -1055,6 +1112,16 @@ it("waits for both phone connections and only enables or disables Home on explic
     />,
   );
   await act(async () => view.registry.set(ready, true));
+  expect(view.container.textContent).not.toContain("Enable Home");
+  const connected = view.registry.get(environments);
+  await act(async () =>
+    view.registry.set(
+      environments,
+      connected.map((e) => (e.environmentId === peer ? { ...e, connectionState: "offline" } : e)),
+    ),
+  );
+  expect(view.container.textContent).not.toContain("Enable Home");
+  await act(async () => view.registry.set(environments, connected));
   expect(view.container.textContent).not.toContain("Enable Home");
   await act(async () =>
     view.registry.set(

@@ -318,13 +318,15 @@ function Roster({
   const builtin = role && captains.find((c) => c.role === role);
   const previousTechnical =
     home && hostLabel && !role && captains.find((c) => c.role === "technical");
-  const { profiles, history } = partitionCaptains(captains, groups);
+  const { profiles, history, elected } = partitionCaptains(captains, groups);
+  // Expanded projects already show their own Activity button.
+  const activity = expanded ? history : [...history, ...elected.filter((c) => c.privateDecision)];
   const activityProfiles = (
     projectId
       ? captains.filter((c) => c.role === "coordinator" && c.projectId === projectId)
       : previousTechnical
-        ? [previousTechnical, ...history]
-        : history
+        ? [previousTechnical, ...activity]
+        : activity
   ).filter(
     (c) =>
       expanded ||
