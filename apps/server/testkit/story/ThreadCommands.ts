@@ -290,7 +290,7 @@ export const Thread = {
     }),
   }),
 
-  stop: (threadId: ThreadId, stoppedBy?: ThreadId): CommandBuilder => ({
+  stop: (threadId: ThreadId, stoppedBy?: ThreadId | { resumeUnread: false }): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "thread.stop",
     threadId,
@@ -299,9 +299,9 @@ export const Thread = {
         type: "thread.stop",
         commandId: ctx.nextCommandId("stop"),
         threadId: tid,
-        ...(stoppedBy === undefined
-          ? { resumeUnread: true }
-          : { stoppedBy: { threadId: stoppedBy } }),
+        ...(typeof stoppedBy === "string"
+          ? { stoppedBy: { threadId: stoppedBy } }
+          : (stoppedBy ?? { resumeUnread: true })),
       }),
   }),
 

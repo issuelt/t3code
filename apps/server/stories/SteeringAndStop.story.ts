@@ -573,7 +573,8 @@ describe("Spec: Steering & Completion Races", () => {
       Story.runningTurn(t1, "first"),
       Story.when(Thread.steer(t1, "redirect")),
       Story.call(Provider.steerTurn, { threadId: t1, text: "redirect" }),
-      Story.when(Thread.stop(t1)),
+      // The base Stop command does not ask to replay unread client messages.
+      Story.when(Thread.stop(t1, { resumeUnread: false })),
       Story.call(Provider.interruptTurn, { threadId: t1 }),
       Story.succeed(Provider.interruptTurn),
       ...outcome(t1),

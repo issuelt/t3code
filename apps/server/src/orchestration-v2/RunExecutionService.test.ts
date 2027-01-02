@@ -56,6 +56,13 @@ import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
+// These single-thread sessions have an unfiltered main subscription. The second,
+// filtered tool-completion listener closes at startup and cannot signal ingestion done.
+const singleThreadEvents =
+  <A>(subscribe: () => Effect.Effect<A>) =>
+  (filter?: unknown) =>
+    filter ? Effect.succeed({ events: Stream.empty, close: Effect.void }) : subscribe();
+
 const mockEventSink = (implementation: Partial<EventSink.EventSinkV2["Service"]>) =>
   Layer.mock(EventSink.EventSinkV2)({
     consumeProviderEvents: (source, process, after) =>
@@ -487,7 +494,7 @@ it.effect.each(["declined", "rejected", "rejected after ingestion starts"] as co
           session: {
             providerSession: { capabilities: { sessions: {} } },
             events: Stream.empty,
-            subscribeEvents: () =>
+            subscribeEvents: singleThreadEvents(() =>
               Effect.succeed({
                 events:
                   scenario === "rejected after ingestion starts"
@@ -497,6 +504,7 @@ it.effect.each(["declined", "rejected", "rejected after ingestion starts"] as co
                     : Stream.never,
                 close: Ref.update(closes, (count) => count + 1),
               }),
+            ),
             startTurn: () =>
               (scenario === "rejected after ingestion starts"
                 ? Deferred.await(ingestionStarted)
@@ -963,7 +971,7 @@ it.effect(
           session: {
             providerSession: { capabilities: { sessions: {} } },
             events: Stream.empty,
-            subscribeEvents: () =>
+            subscribeEvents: singleThreadEvents(() =>
               Effect.succeed({
                 events: Stream.fromIterable([
                   childThreadCreatedEvent(ids),
@@ -1057,6 +1065,7 @@ it.effect(
                 ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>),
                 close: Deferred.succeed(ingestionDone, undefined),
               }),
+            ),
             startTurn: () => Effect.void,
           } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
           run: {
@@ -1100,10 +1109,9 @@ it.effect(
             },
           },
         });
+        const closed = yield* Deferred.await(ingestionDone).pipe(Effect.timeoutOption("2 seconds"));
+        assert.isTrue(Option.isSome(closed), "event ingestion fiber did not finish");
       }).pipe(Effect.provide(layerTest));
-
-      const closed = yield* Deferred.await(ingestionDone).pipe(Effect.timeoutOption("2 seconds"));
-      assert.isTrue(Option.isSome(closed), "event ingestion fiber did not finish");
 
       const events = yield* Ref.get(written);
       const subagentEvents = events.flatMap((event) =>
@@ -1539,7 +1547,7 @@ function captureRootRunTermination(input: {
           providerSession: { capabilities: { sessions: {} } },
           driver,
           events: Stream.empty,
-          subscribeEvents: () =>
+          subscribeEvents: singleThreadEvents(() =>
             Effect.succeed({
               events:
                 input.events?.(ids) ??
@@ -1571,6 +1579,7 @@ function captureRootRunTermination(input: {
                 Effect.andThen(input.onSubscriptionClose ?? Effect.void),
               ),
             }),
+          ),
           startTurn: input.startTurn ?? (() => Effect.void),
           interruptTurn: input.interruptTurn ?? (() => Effect.void),
           hasPendingBackgroundWorkForThread: input.hasPendingBackgroundWorkForThread,
@@ -2127,7 +2136,7 @@ function runBackgroundItemScenario(
           ...(options?.hasPendingBackgroundWorkForThread === undefined
             ? {}
             : { hasPendingBackgroundWorkForThread: options.hasPendingBackgroundWorkForThread }),
-          subscribeEvents: () =>
+          subscribeEvents: singleThreadEvents(() =>
             Effect.gen(function* () {
               yield* options?.onSubscribe ?? Effect.void;
               const source = makeEvents(ids);
@@ -2149,6 +2158,7 @@ function runBackgroundItemScenario(
                 close: Deferred.succeed(ingestionDone, undefined),
               };
             }),
+          ),
           startTurn: () => Effect.void,
         } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: {
@@ -2196,10 +2206,9 @@ function runBackgroundItemScenario(
           },
         },
       });
+      // Keep the service scope open until its consumer finishes the last event.
+      yield* Deferred.await(ingestionDone);
     }).pipe(Effect.provide(layerTest));
-
-    // No timeout: tests advance the TestClock, which would fire it early.
-    yield* Deferred.await(ingestionDone);
 
     return yield* Ref.get(observed);
   });

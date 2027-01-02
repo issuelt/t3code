@@ -10177,6 +10177,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (message.creationSource === "web" || message.creationSource === "mobile") &&
         message.scheduledTaskId === undefined &&
         message.askingProviderThreadId === undefined;
+      // A plain Stop cancels an unconfirmed user steer. App Stop explicitly
+      // resumes unread messages; a stop requested by another thread holds them.
+      const cancelUnconfirmed =
+        request?.holdQueue === true &&
+        !request.resumeUnread &&
+        request.stoppedBy === undefined &&
+        source?.unreadAfterStopOfRunId === undefined &&
+        isClientMessage(command) &&
+        message?.askingProviderThreadId === undefined;
       // An older server did not record the distinction. Preserve its hold.
       holdFollowUp =
         held ??
@@ -10190,7 +10199,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         message.runId !== source.id ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        (request !== undefined && !completionNotice && !requeueIfUnread(message))
+        (request !== undefined &&
+          !completionNotice &&
+          (cancelUnconfirmed || !requeueIfUnread(message)))
       ) {
         if (source !== undefined && request !== undefined && !completionNotice) {
           const steer = yield* sentSteer(command.threadId, command.messageId).pipe(
