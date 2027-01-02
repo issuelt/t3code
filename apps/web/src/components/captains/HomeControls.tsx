@@ -126,6 +126,7 @@ export function useHomeTarget() {
   return {
     home,
     host,
+    readableThreadId: selection.readableThreadId,
     current,
     technical,
     routing: routed && routing.isSuccess ? routing.data : null,

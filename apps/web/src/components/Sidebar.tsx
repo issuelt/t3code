@@ -1254,7 +1254,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // A legacy server can own Home, but the sidebar never guesses a substitute.
   const legacyHome = home
     ? []
-    : homeThreadRefs.filter((ref) => ref.environmentId === homeTarget.host && !homeTarget.current);
+    : homeThreadRefs.filter(
+        (ref) =>
+          ref.environmentId === homeTarget.host && ref.threadId === homeTarget.readableThreadId,
+      );
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const [captainRows] = useState(createCaptainRows);
   const mounted = useAtomValue(captainRows);

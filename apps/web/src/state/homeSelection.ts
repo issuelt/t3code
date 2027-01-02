@@ -71,13 +71,15 @@ export const homeSelectionAtom = Atom.make((get) => {
     ready,
   );
   const { host, current } = selection;
-  const threadId = current && settings.get(current.id)?.threadId;
-  const home = host && threadId?.startsWith("home:") ? scopeThreadRef(host, threadId) : null;
+  const threadId = host && settings.get(host)?.threadId;
+  const home =
+    current && threadId?.startsWith("home:") ? scopeThreadRef(current.id, threadId) : null;
   return {
     ...selection,
     preference,
     home,
     ready,
     ids: new Set(hosts.filter((h) => h.connected).map((h) => h.id)),
+    readableThreadId: threadId,
   };
 }).pipe(Atom.withLabel("web:home-selection"));

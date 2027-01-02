@@ -264,6 +264,13 @@ describe("sidebar home rows and empty state", () => {
     await act(async () => chooseHome(beaId));
     await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
     expect(rows()).toHaveLength(1);
+    // A saved preference and a stale thread list cannot grant access to a missing host.
+    const remaining = new Map(connected);
+    remaining.delete(beaId);
+    await act(async () => registry.set(presentations, remaining));
+    expect(rows()).toHaveLength(0);
+    await act(async () => registry.set(presentations, connected));
+    await expect.element(screen.getByTestId("sidebar-home-row")).toBeVisible();
     await userEvent.click(screen.getByTestId("sidebar-home-row"));
     await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/bea/home-bea"));
   });
