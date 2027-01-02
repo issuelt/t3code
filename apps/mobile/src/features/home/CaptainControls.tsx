@@ -9,24 +9,20 @@ import { SvgXml } from "react-native-svg";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText } from "../../components/ui/AppText";
 import { RowPressable } from "../../components/ui/RowPressable";
-import { connectionAtomRuntime } from "../../connection/runtime";
+import { captainCommands } from "../../state/home";
 import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
 import { cn } from "../../lib/cn";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { environmentProjects } from "../../state/projects";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
-import {
-  createCaptainCommands,
-  createCaptainClient,
-  type CaptainPanelTarget,
-} from "./captainClient";
+import { createCaptainClient, type CaptainPanelTarget } from "./captainClient";
 import { CaptainReceipts } from "./CaptainPanel";
 import { portraitSvg, type Portrait } from "./captainPortrait";
 import type { CaptainRowProps, CaptainUI } from "./CaptainShelf";
 
 const captains = createCaptainClient(
-  createCaptainCommands(connectionAtomRuntime),
+  captainCommands,
   environmentServerConfigsAtom,
   connectedEnvironmentIdsAtom,
   environmentProjects.projectsAtom,
@@ -171,7 +167,22 @@ export function useCaptainUI() {
     confirmDisable: m(msg("Confirm disable")),
     cancel: m(msg("Cancel")),
     technical: m(msg("Technical CoS")),
-    settings: m(msg("Settings")),
+    homeHistory: m(msg("Home history")),
+    reconnectHome: m(
+      msg("Reconnect your environments to find your Home. You can still open a conversation."),
+    ),
+    reviewHomes: m(msg("Review Home conversations")),
+    recoverHome: m(msg("Open your original conversation and choose Use as Home in Home actions.")),
+    disableExtraHome: m(
+      msg("Multiple Homes are active. Turn off an extra Home to keep one Home across devices."),
+    ),
+    updateHome: m(
+      msg("Update the servers to recover Home. Your conversations are still available."),
+    ),
+    coordinator: m(msg("Project coordinator")),
+    localOnly: m(msg("Local only. Enable to share this conversation with authorized devices.")),
+    sharedCoordinator: m(msg("Shared with authorized devices. Disabling keeps the conversation.")),
+    coordinatorUnavailable: m(msg("Check Home and the project connection to share a coordinator.")),
     machines: m(msg("Machines")),
     preferred: m(msg("Preferred")),
     enabled: m(msg("Enabled")),

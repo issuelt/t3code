@@ -1122,7 +1122,7 @@ it.effect("a linked private refusal returns the ID over the authenticated MCP so
     const service = yield* captains(b, () => {
       generated++;
     });
-    const box = descriptorOf(backup, "Backup", { captains: true });
+    const box = descriptorOf(backup, "Backup", { captains: true, homeOwnership: true });
     const tools = McpHttpServer.toolkitRegistration(HomeToolkit, HomeHandlers.layer).pipe(
       Layer.provide(Layer.succeed(CaptainService.CaptainService, service)),
       Layer.provide(notHomeLayer),

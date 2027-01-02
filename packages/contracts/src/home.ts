@@ -138,7 +138,11 @@ export const isAgentDeliveredMessage = (
     (message.createdBy === "agent" && message.creationSource === "mcp") ||
     (isHomeThreadId(threadId) && message.createdBy !== undefined && message.createdBy !== "user"));
 
-export const HomeEnableInput = Schema.Struct({ modelSelection: ModelSelection });
+export const HomeEnableInput = Schema.Union([
+  // A claim never carries a launch model, so even a legacy server must reject it.
+  Schema.Struct({ claimThreadId: ThreadId }),
+  Schema.Struct({ modelSelection: ModelSelection }),
+]);
 export type HomeEnableInput = typeof HomeEnableInput.Type;
 
 export const HomeStartFreshInput = Schema.Struct({
@@ -146,6 +150,12 @@ export const HomeStartFreshInput = Schema.Struct({
   expectedThreadId: Schema.optional(ThreadId),
 });
 export type HomeStartFreshInput = typeof HomeStartFreshInput.Type;
+
+export const HomeDisableInput = Schema.Struct({
+  /** When set, refuse disabling if another client already replaced this Home thread. */
+  expectedThreadId: Schema.optional(ThreadId),
+});
+export type HomeDisableInput = typeof HomeDisableInput.Type;
 
 export const HomeThreadResult = Schema.Struct({ threadId: ThreadId });
 export type HomeThreadResult = typeof HomeThreadResult.Type;

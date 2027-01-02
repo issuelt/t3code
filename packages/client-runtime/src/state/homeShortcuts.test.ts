@@ -1,29 +1,18 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ServerSettings } from "@t3tools/contracts/settings";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { CaptainListResult } from "@t3tools/contracts/home";
+import type { HomeOwnership } from "@t3tools/contracts/homeSettings";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { describe, expect, it } from "vite-plus/test";
+import { expect, it } from "vite-plus/test";
 
 import {
-  createHomeShortcutsAtom,
-  resolveHomeSelection,
-  personalHome,
+  createPersonalHomeAtom,
   createListThreadShellsAtom,
   type HomeShortcutEnvironment,
 } from "./homeShortcuts.ts";
-
-interface Shell {
-  readonly environmentId: EnvironmentId;
-  readonly id: ThreadId;
-  readonly title: string;
-  readonly archivedAt: string | null;
-}
-
-function makeThreadShellFixture(
-  overrides: Partial<Shell> & Pick<Shell, "environmentId" | "id">,
-): Shell {
-  return { title: "Conversation", archivedAt: null, ...overrides };
-}
 
 const mac = EnvironmentId.make("mac");
 const remote = EnvironmentId.make("remote");
@@ -38,258 +27,416 @@ function environment(environmentId = mac): HomeShortcutEnvironment {
   };
 }
 
-function harness() {
-  const environments = Atom.make<readonly HomeShortcutEnvironment[]>([environment()]);
-  const settings = Atom.family((_id: EnvironmentId) =>
-    Atom.make<Pick<ServerSettings, "home"> | null>({
-      home: { threadId: homeId, watches: [], watchAll: false },
-    }),
-  );
-  const shells = Atom.family((key: string) => {
-    const [environmentId, id] = key.split("/");
-    return Atom.make<Shell | null>(
-      makeThreadShellFixture({
-        environmentId: EnvironmentId.make(environmentId!),
-        id: ThreadId.make(id!),
-        title: "Renamed conversation",
-      }),
-    );
-  });
-  const shortcuts = createHomeShortcutsAtom({
-    environmentsAtom: environments,
-    settingsValueAtom: settings,
-    threadShellAtom: (ref) => shells(`${ref.environmentId}/${ref.threadId}`),
-  });
-  const registry = AtomRegistry.make();
-  const unmount = registry.mount(shortcuts);
+const worker = EnvironmentId.make("worker");
+const bare = EnvironmentId.make("bare");
+const ids = [mac, remote, worker, bare];
+const technicalId = ThreadId.make("captain:pinned");
+const ref = (environmentId: EnvironmentId) => ({
+  environmentId,
+  threadId: ThreadId.make("home:" + environmentId),
+});
+function machine(
+  id: EnvironmentId,
+  proof: Partial<HomeOwnership> | null = {},
+  overrides: Partial<ServerSettings["home"]> = {},
+) {
+  const threadId = ref(id).threadId;
   return {
-    environments,
-    settings,
-    shells,
-    shortcuts,
-    registry,
-    [Symbol.dispose]: () => {
-      unmount();
-      registry.dispose();
+    environment: { capabilities: { captainHome: true, homeOwnership: !!proof } },
+    settings: {
+      home: {
+        threadId,
+        watchAll: false,
+        watches: [],
+        ...(proof
+          ? { ownership: { threadId, established: false, technicalThreadId: null, ...proof } }
+          : {}),
+        ...overrides,
+      },
     },
   };
 }
 
-it("requires a choice between distinct Homes and follows only the verified backup of an offline owner", () => {
-  const owner = { id: mac, connected: false, enabled: true, canEnable: false };
-  const peer = { id: remote, connected: true, enabled: true, canEnable: true };
-  const machines = [owner, peer];
-  const chosen = resolveHomeSelection(mac, null, machines, new Map(), true);
-  expect(chosen).toMatchObject({ host: mac, conflict: true, canSetup: false });
-  expect(chosen.current).toBeUndefined();
-  expect(resolveHomeSelection(null, remote, machines, new Map(), true)).toMatchObject({
-    host: null,
-    conflict: true,
-    canSetup: false,
+function discovery() {
+  const environmentsAtom = Atom.make<readonly HomeShortcutEnvironment[]>(ids.map(environment));
+  const isReadyAtom = Atom.make(true);
+  const saved = Atom.make<ScopedThreadRef | null | undefined>(null);
+  const denied = Atom.family((_id: EnvironmentId) => Atom.make(false));
+  const canOperate = Atom.family((_id: EnvironmentId) => Atom.make(true));
+  const legacy = Atom.family((_id: EnvironmentId) =>
+    Atom.make<AsyncResult.AsyncResult<CaptainListResult, unknown>>(AsyncResult.initial()),
+  );
+  const configs = Atom.make(new Map(ids.map((id) => [id, machine(id)])));
+  const selection = createPersonalHomeAtom({
+    environmentsAtom,
+    isReadyAtom,
+    saved,
+    configs,
+    legacy,
+    denied,
+    canRead: () => Atom.make(true),
+    canOperate,
   });
-  const primary = {
-    threadId: homeId,
-    backup: { environmentId: remote, threadId: homeId },
-    watches: [],
-    watchAll: false,
+  const registry = AtomRegistry.make();
+  registry.mount(selection);
+  return {
+    registry,
+    saved,
+    configs,
+    environmentsAtom,
+    isReadyAtom,
+    legacy,
+    denied,
+    canOperate,
+    read: () => registry.get(selection),
+    set: (id: EnvironmentId, config: ReturnType<typeof machine>) =>
+      registry.update(configs, (m) => new Map(m).set(id, config)),
+    [Symbol.dispose]: () => registry.dispose(),
   };
-  const promoted = { threadId: homeId, promotedFrom: mac, watches: [], watchAll: false };
-  const settings = new Map<EnvironmentId, ServerSettings["home"]>([
-    [mac, primary],
-    [remote, promoted],
-  ]);
-  expect(resolveHomeSelection(mac, null, machines, settings, true)).toMatchObject({
-    host: remote,
-    conflict: false,
-    canSetup: false,
-    current: peer,
-  });
-  settings.set(remote, { ...promoted, threadId: ThreadId.make("home:unrelated") });
-  expect(resolveHomeSelection(mac, null, machines, settings, true).current).toBeUndefined();
+}
+
+it("finds the one established Home on four machines despite stale .246 preferences", () => {
+  using h = discovery();
+  h.set(remote, machine(remote, { established: true, technicalThreadId: technicalId }));
+  h.set(worker, machine(worker, { technicalThreadId: ThreadId.make("captain:worker") }));
+  for (const stale of [ref(mac), null, ref(worker)]) {
+    h.registry.set(h.saved, stale);
+    h.registry.set(h.environmentsAtom, [...ids].reverse().map(environment));
+    expect(h.read()).toMatchObject({
+      home: ref(remote),
+      technical: { environmentId: remote, threadId: technicalId },
+      conflict: false,
+      setup: null,
+      remember: ref(remote),
+    });
+  }
 });
 
-describe("Home shortcuts", () => {
-  it("does not elect the first shell while another Home is loading or disabled", () => {
-    using h = harness();
-    h.registry.set(h.environments, [environment(), environment(remote)]);
-    h.registry.set(h.settings(remote), null);
-    expect(h.registry.get(h.shortcuts)[0]?.soleHome).toBe(false);
-    h.registry.set(h.settings(remote), { home: { threadId: null, watches: [], watchAll: false } });
-    expect(h.registry.get(h.shortcuts)[0]?.soleHome).toBe(true);
+it("requires unique, exact evidence and honors explicit over delivered over cosmetic", () => {
+  using h = discovery();
+  const delivery = { established: true, technicalDelivery: true, technicalThreadId: technicalId };
+  h.set(mac, machine(mac, { established: true }));
+  h.set(remote, machine(remote, delivery));
+  expect(h.read().home).toEqual(ref(remote));
+  h.set(worker, machine(worker, delivery));
+  expect(h.read()).toMatchObject({ home: null, conflict: true });
+  h.set(bare, machine(bare, { explicit: true }));
+  expect(h.read().home).toEqual(ref(bare));
+  h.set(remote, machine(remote, { explicit: true }));
+  expect(h.read()).toMatchObject({ home: null, claims: [], conflict: true });
+  h.set(remote, machine(remote, { explicit: true, threadId: homeId }));
+  h.set(bare, machine(bare));
+  expect(h.read()).toMatchObject({ home: null, complete: false, claims: [], disableable: [] });
+  h.set(mac, machine(mac, { established: false }));
+  h.set(remote, machine(remote, { established: false }));
+  h.set(worker, machine(worker, { established: false }));
+  h.registry.set(h.canOperate(worker), false);
+  expect(h.read().claims).toEqual([ref(mac), ref(remote), ref(bare)]);
+});
 
-    h.registry.set(h.shells(remote + "/" + homeId), null);
-    h.registry.set(h.settings(remote), {
-      home: { threadId: homeId, watches: [], watchAll: false },
-    });
-    expect(h.registry.get(h.shortcuts)[0]?.soleHome).toBe(false);
-  });
-  it("opens the authoritative thread even when its title is not Home", () => {
-    using h = harness();
-    expect(
-      h.registry.get(h.shortcuts).map(({ thread }) => [thread.environmentId, thread.id]),
-    ).toEqual([[mac, homeId]]);
-  });
-
-  it("keeps identical thread IDs in different environments separate and labels both hubs", () => {
-    using h = harness();
-    h.registry.set(h.environments, [environment(), environment(remote)]);
-    expect(
-      h.registry
-        .get(h.shortcuts)
-        .map(({ label, thread }) => [label, thread.environmentId, thread.id]),
-    ).toEqual([
-      ["Home · mac", mac, homeId],
-      ["Home · remote", remote, homeId],
-    ]);
-    const remoteHomeId = ThreadId.make("home:remote-only");
-    h.registry.set(h.settings(remote), {
-      home: { threadId: remoteHomeId, watches: [], watchAll: false },
-    });
-    expect(
-      h.registry.get(h.shortcuts).map(({ thread }) => [thread.environmentId, thread.id]),
-    ).toEqual([
-      [mac, homeId],
-      [remote, remoteHomeId],
-    ]);
-  });
-
-  it("keeps one promoted Home through a partition, reconnect and retirement", () => {
-    using h = harness();
-    const home = { threadId: homeId, watches: [], watchAll: false };
-    const backup = { environmentId: remote, threadId: homeId };
-    h.registry.set(h.environments, [
-      { ...environment(), connectionState: "offline" },
-      environment(remote),
-    ]);
-    h.registry.set(h.settings(mac), { home: { ...home, backup } });
-    expect(h.registry.get(h.shortcuts)).toHaveLength(2);
-    h.registry.set(h.settings(remote), { home: { ...home, promotedFrom: mac } });
-    const single = () =>
-      expect(h.registry.get(h.shortcuts)).toMatchObject([
-        { label: "Home", thread: { environmentId: remote }, previousHost: mac },
-      ]);
-    single();
-    h.registry.set(h.environments, [environment(), environment(remote)]);
-    single();
-    h.registry.set(h.settings(mac), { home: { ...home, threadId: null, backup } });
-    single();
-    h.registry.set(h.environments, [
-      environment(),
-      { ...environment(remote), connectionState: "offline" },
-    ]);
-    single();
-  });
-
-  it("lists each environment's current Home thread only as its shortcut", () => {
-    using h = harness();
-    const remoteHomeId = ThreadId.make("home:remote-current");
-    h.registry.set(h.environments, [environment(), environment(remote)]);
-    h.registry.set(h.settings(remote), {
-      home: { threadId: remoteHomeId, watches: [], watchAll: false },
-    });
-    const thread = (environmentId: EnvironmentId, id: string) =>
-      makeThreadShellFixture({ environmentId, id: ThreadId.make(id) });
-    const list = createListThreadShellsAtom({
-      threadsAtom: Atom.make<ReadonlyArray<Shell>>([
-        thread(mac, homeId),
-        thread(mac, "work"),
-        thread(mac, "home:superseded"),
-        thread(remote, remoteHomeId),
-        thread(remote, "work"),
-      ]),
-      settingsValueAtom: h.settings,
-    });
-
-    expect(h.registry.get(list).map((shell) => [shell.environmentId, shell.id])).toEqual([
-      [mac, "work"],
-      [mac, "home:superseded"],
-      [remote, "work"],
-    ]);
-    expect(
-      h.registry
-        .get(h.shortcuts)
-        .map(({ label, thread }) => [label, thread.environmentId, thread.id]),
-    ).toEqual([
-      ["Home · mac", mac, homeId],
-      ["Home · remote", remote, remoteHomeId],
-    ]);
-  });
-
-  it("keeps an offline or reconnecting machine's cached Home reachable, marked by its state", () => {
-    using h = harness();
-    h.registry.set(h.environments, [
-      environment(),
-      { ...environment(remote), connectionState: "reconnecting" },
-    ]);
-    expect(
-      h.registry
-        .get(h.shortcuts)
-        .map(({ label, connectionState, thread }) => [
-          label,
-          connectionState,
-          thread.environmentId,
-        ]),
-    ).toEqual([
-      ["Home · mac", "connected", mac],
-      ["Home · remote", "reconnecting", remote],
-    ]);
-    h.registry.set(h.environments, [{ ...environment(), connectionState: "offline" }]);
-    expect(
-      h.registry
-        .get(h.shortcuts)
-        .map(({ connectionState, thread }) => [connectionState, thread.id]),
-    ).toEqual([["offline", homeId]]);
-  });
-
-  it("hides unconfigured, unloaded, missing and archived Home conversations", () => {
-    using h = harness();
-    h.registry.set(h.settings(mac), null);
-    expect(h.registry.get(h.shortcuts)).toEqual([]);
-    h.registry.set(h.settings(mac), { home: { threadId: null, watches: [], watchAll: false } });
-    expect(h.registry.get(h.shortcuts)).toEqual([]);
-    h.registry.set(h.settings(mac), { home: { threadId: homeId, watches: [], watchAll: false } });
-    h.registry.set(h.shells(`${mac}/${homeId}`), null);
-    expect(h.registry.get(h.shortcuts)).toEqual([]);
+it("waits for all four legacy rosters and ignores worker activity and a cosmetic change alone", () => {
+  using h = discovery();
+  for (const id of ids) h.set(id, machine(id, null));
+  for (const id of ids) {
+    expect(h.read()).toMatchObject({ ready: false, home: null, setup: null });
+    const home = {
+      ...ref(id),
+      name: "Renamed",
+      job: "Home",
+      face: "smile",
+      color: "#ffd46a",
+      shape: id === remote || id === mac ? "disk" : "spark",
+      status: "idle" as const,
+    };
     h.registry.set(
-      h.shells(`${mac}/${homeId}`),
-      makeThreadShellFixture({
-        environmentId: mac,
-        id: homeId,
-        archivedAt: "2026-10-28T00:00:00.000Z",
+      h.legacy(id),
+      AsyncResult.success({
+        home,
+        captains:
+          id === remote || id === worker
+            ? [{ ...home, threadId: technicalId, role: "technical", pinned: true }]
+            : [],
       }),
     );
-    expect(h.registry.get(h.shortcuts)).toEqual([]);
+  }
+  expect(h.read()).toMatchObject({
+    home: ref(remote),
+    technical: { environmentId: remote, threadId: technicalId },
   });
+  h.registry.set(h.legacy(worker), AsyncResult.success({ captains: [] }));
+  expect(h.read()).toMatchObject({ conflict: true, home: null, complete: false, claims: [] });
+  h.set(mac, machine(mac, { explicit: true }));
+  expect(h.read().home).toEqual(ref(mac));
+  h.set(mac, machine(mac, { established: false }));
+  h.registry.set(h.legacy(worker), AsyncResult.fail(new Error("failed")));
+  expect(h.read()).toMatchObject({ home: null, complete: false, claims: [] });
+});
 
-  it("replaces the destination on settings updates and removes it on disable", () => {
-    using h = harness();
-    const replacement = ThreadId.make("home:replacement");
-    h.registry.set(h.settings(mac), {
-      home: { threadId: replacement, watches: [], watchAll: false },
+it("holds the exact proven owner through startup and a missing connection until explicit removal", () => {
+  using h = discovery();
+  h.set(remote, machine(remote, { established: true }));
+  h.registry.set(h.saved, undefined);
+  expect(h.read().home).toBeNull();
+  h.registry.set(h.saved, null);
+  h.registry.set(h.environmentsAtom, [
+    environment(remote),
+    { ...environment(mac), connectionState: "connecting" },
+  ]);
+  expect(h.read()).toMatchObject({ home: null, ready: false });
+  h.registry.set(h.saved, ref(remote));
+  expect(h.read().home).toEqual(ref(remote));
+  h.registry.set(h.isReadyAtom, false);
+  expect(h.read()).toMatchObject({ home: null, owner: ref(remote) });
+  h.registry.set(h.isReadyAtom, true);
+  h.registry.set(h.environmentsAtom, [
+    environment(mac),
+    { ...environment(remote), connectionState: "reconnecting" },
+  ]);
+  expect(h.read()).toMatchObject({ home: null, owner: ref(remote), technical: null, setup: null });
+  h.registry.set(h.environmentsAtom, [environment(mac)]);
+  expect(h.read()).toMatchObject({ home: null, owner: ref(remote), remember: undefined });
+  h.registry.set(h.saved, null);
+  expect(h.read().home).toEqual(ref(mac));
+});
+
+it("never reads an unauthorized roster or exposes a denied saved Home", () => {
+  using h = discovery();
+  h.set(mac, machine(mac, null));
+  h.registry.set(h.denied(mac), true);
+  h.set(remote, machine(remote, { established: true }));
+  expect(h.read()).toMatchObject({ ready: true, home: ref(remote) });
+  h.registry.set(h.saved, ref(mac));
+  expect(h.read()).toMatchObject({ home: null, owner: null, technical: null, remember: undefined });
+});
+
+it("follows only a mutually confirmed promotion of the exact offline owner's thread", () => {
+  using h = discovery();
+  const primary = ref(mac);
+  h.registry.set(h.saved, primary);
+  h.registry.set(h.environmentsAtom, [
+    { ...environment(mac), connectionState: "offline" },
+    environment(remote),
+  ]);
+  h.set(mac, machine(mac, {}, { backup: { environmentId: remote, threadId: primary.threadId } }));
+  h.set(remote, machine(remote, {}, { promotedFrom: mac }));
+  expect(h.read().home).toBeNull();
+  const promoted = { ...primary, environmentId: remote };
+  h.set(
+    remote,
+    machine(
+      remote,
+      { threadId: primary.threadId },
+      { promotedFrom: mac, threadId: primary.threadId },
+    ),
+  );
+  expect(h.read()).toMatchObject({ home: promoted, remember: promoted });
+  h.registry.set(h.environmentsAtom, [environment(mac), environment(remote)]);
+  expect(h.read()).toMatchObject({ home: promoted, conflict: false });
+});
+
+it("offers fresh setup only after complete discovery of disabled Homes and only with operate", () => {
+  using h = discovery();
+  for (const id of ids) h.set(id, machine(id, {}, { threadId: null }));
+  h.registry.set(h.isReadyAtom, false);
+  expect(h.read().setup).toBeNull();
+  h.registry.set(h.isReadyAtom, true);
+  h.registry.set(h.canOperate(bare), false);
+  expect(h.read().setup).toBe(mac);
+  h.registry.set(h.environmentsAtom, [...ids].reverse().map(environment));
+  expect(h.read().setup).toBe(mac);
+});
+
+it("resolves a uniquely established connected Home while secondary peers are offline, without electing bare Homes or offering setup", () => {
+  using h = discovery();
+  const delivery = { established: true, technicalDelivery: true, technicalThreadId: technicalId };
+  h.set(remote, machine(remote, delivery));
+  h.set(mac, machine(mac, { established: false }));
+  // Initial transient startup still waits before choosing.
+  h.registry.set(h.environmentsAtom, [
+    environment(remote),
+    { ...environment(mac), connectionState: "connecting" },
+  ]);
+  expect(h.read()).toMatchObject({
+    ready: false,
+    home: null,
+    conflict: false,
+    setup: null,
+    remember: undefined,
+  });
+  // Settled offline/reconnecting/error peers never lock out the real Home.
+  for (const state of ["offline", "reconnecting", "error"] as const) {
+    h.registry.set(h.saved, null);
+    h.registry.set(h.environmentsAtom, [
+      environment(remote),
+      { ...environment(mac), connectionState: state },
+    ]);
+    expect(h.read()).toMatchObject({
+      ready: true,
+      home: ref(remote),
+      technical: { environmentId: remote, threadId: technicalId },
+      conflict: false,
+      setup: null,
+      remember: ref(remote),
     });
-    expect(h.registry.get(h.shortcuts)[0]?.thread.id).toBe(replacement);
-    h.registry.set(h.environments, [{ ...environment(), isEnabled: false }]);
-    expect(h.registry.get(h.shortcuts)).toEqual([]);
-    h.registry.set(h.environments, [environment(remote)]);
-    expect(h.registry.get(h.shortcuts)[0]?.thread.environmentId).toBe(remote);
-    h.registry.set(h.environments, []);
-    expect(h.registry.get(h.shortcuts)).toEqual([]);
+  }
+  // A stale saved choice on another connected bare Home still converges on the real owner.
+  h.registry.set(h.saved, ref(worker));
+  h.registry.set(h.environmentsAtom, [
+    environment(remote),
+    environment(worker),
+    { ...environment(mac), connectionState: "offline" },
+  ]);
+  expect(h.read()).toMatchObject({
+    home: ref(remote),
+    technical: { environmentId: remote, threadId: technicalId },
+    remember: ref(remote),
+    conflict: false,
+  });
+  // An uncached offline legacy peer must not veto a unique connected delivered Home.
+  h.registry.update(h.configs, (m) => {
+    const next = new Map(m);
+    next.delete(mac);
+    return next;
+  });
+  h.registry.set(h.saved, null);
+  expect(h.read()).toMatchObject({
+    ready: true,
+    home: ref(remote),
+    conflict: false,
+    remember: ref(remote),
+  });
+  // Bare Homes never auto-elect while a peer is offline, and incomplete discovery blocks claims.
+  h.set(remote, machine(remote, { established: false }));
+  expect(h.read()).toMatchObject({
+    ready: true,
+    complete: false,
+    home: null,
+    owner: null,
+    conflict: true,
+    setup: null,
+    claims: [],
+    disableable: [],
+    remember: undefined,
+  });
+  expect(h.read().histories).toEqual([ref(remote), ref(worker)]);
+  // Two explicit Homes block claims; disabling one is offered only after complete discovery.
+  h.set(remote, machine(remote, { explicit: true }));
+  h.set(worker, machine(worker, { explicit: true }));
+  expect(h.read()).toMatchObject({
+    ready: true,
+    complete: false,
+    home: null,
+    owner: null,
+    conflict: true,
+    claims: [],
+    disableable: [],
+  });
+  h.registry.set(h.environmentsAtom, [environment(remote), environment(worker)]);
+  h.registry.set(h.canOperate(worker), false);
+  expect(h.read()).toMatchObject({
+    ready: true,
+    complete: true,
+    home: null,
+    owner: null,
+    conflict: true,
+    claims: [],
+    disableable: [ref(remote)],
+  });
+  h.set(remote, machine(remote, {}, { threadId: null }));
+  expect(h.read()).toMatchObject({
+    ready: true,
+    complete: true,
+    home: ref(worker),
+    owner: ref(worker),
+    conflict: false,
+    disableable: [],
+  });
+  h.registry.set(h.canOperate(worker), true);
+  h.set(worker, machine(worker, { established: false }));
+  h.set(remote, machine(remote, { established: false }));
+  h.registry.set(h.environmentsAtom, [
+    environment(remote),
+    environment(worker),
+    environment(bare),
+    { ...environment(mac), connectionState: "offline" },
+  ]);
+  // A stale saved bare Home must not win when two other online Homes tie at a higher tier.
+  h.set(remote, machine(remote, delivery));
+  h.set(bare, machine(bare, delivery));
+  h.registry.set(h.saved, ref(worker));
+  expect(h.read()).toMatchObject({
+    ready: true,
+    complete: false,
+    home: null,
+    owner: null,
+    conflict: true,
+    setup: null,
+    claims: [],
+    disableable: [],
+    remember: undefined,
+  });
+  h.set(remote, machine(remote, { established: false }));
+  h.set(bare, machine(bare, { established: false }));
+  h.registry.set(h.saved, null);
+  h.registry.set(h.environmentsAtom, [
+    environment(remote),
+    environment(worker),
+    { ...environment(mac), connectionState: "offline" },
+  ]);
+  // Cached offline strong owner blocks switching to an online peer.
+  h.set(mac, machine(mac, { explicit: true }));
+  expect(h.read()).toMatchObject({
+    home: null,
+    owner: ref(mac),
+    conflict: false,
+    claims: [],
+    remember: undefined,
+  });
+  // Zero connected Homes with an offline peer still never offers fresh setup.
+  h.set(remote, machine(remote, {}, { threadId: null }));
+  h.set(worker, machine(worker, {}, { threadId: null }));
+  h.registry.update(h.configs, (m) => {
+    const next = new Map(m);
+    next.delete(mac);
+    return next;
+  });
+  expect(h.read()).toMatchObject({ home: null, setup: null, conflict: false });
+});
+
+it("keeps a single Home shortcut, separates identical IDs and preserves other conversations in history and search", () => {
+  using h = discovery();
+  h.set(remote, machine(remote, { established: true }));
+  h.set(mac, machine(mac, { threadId: ref(remote).threadId }, { threadId: ref(remote).threadId }));
+  const { owner, hidden, histories } = h.read();
+  expect(histories).toContainEqual({ environmentId: mac, threadId: ref(remote).threadId });
+  const work = { environmentId: remote, id: ThreadId.make("work") };
+  const older = { environmentId: remote, id: homeId };
+  const threadsAtom = Atom.make([
+    ...hidden.map((r) => ({ environmentId: r.environmentId, id: r.threadId })),
+    work,
+    older,
+  ]);
+  const ownerAtom = Atom.make(owner);
+  const list = createListThreadShellsAtom({
+    threadsAtom,
+    ownerAtom,
+    historiesAtom: Atom.make(hidden),
+  });
+  const search = createListThreadShellsAtom({ threadsAtom, ownerAtom });
+  expect(h.registry.get(list)).toEqual([work, older]);
+  expect(h.registry.get(search)).toContainEqual({ environmentId: mac, id: ref(remote).threadId });
+  expect(h.registry.get(search)).not.toContainEqual({
+    environmentId: remote,
+    id: ref(remote).threadId,
   });
 });
 
-it("keeps exactly the chosen Home on the main list through mixed versions, late peers and reconnect", () => {
-  using h = harness();
-  const current = (host = remote) => personalHome(h.registry.get(h.shortcuts), host);
-  h.registry.set(h.environments, [environment(), environment(remote)]);
-  h.registry.set(h.settings(remote), null);
-  expect(current()).toBeUndefined();
-  h.registry.set(h.settings(remote), { home: { threadId: homeId, watches: [], watchAll: false } });
-  expect(personalHome(h.registry.get(h.shortcuts), undefined)).toBeUndefined();
-  for (const connectionState of ["connected", "offline", "reconnecting", "connected"] as const) {
-    h.registry.set(h.environments, [{ ...environment(remote), connectionState }, environment()]);
-    expect(current()?.thread.environmentId).toBe(remote);
-    expect(h.registry.get(h.shortcuts)).toHaveLength(2);
-  }
-  h.registry.set(h.shells(remote + "/" + homeId), null);
-  expect(current()).toBeUndefined();
+it("does not follow the old thread on replacement, disable or a revoked session", () => {
+  using h = discovery();
+  h.registry.set(h.saved, ref(remote));
+  h.registry.set(h.environmentsAtom, [environment(remote)]);
+  h.set(remote, machine(remote, { threadId: homeId, explicit: true }, { threadId: homeId }));
+  expect(h.read().remember).toEqual({ environmentId: remote, threadId: homeId });
+  h.set(remote, machine(remote, {}, { threadId: null }));
+  expect(h.read()).toMatchObject({ home: null, remember: null, setup: remote });
 });

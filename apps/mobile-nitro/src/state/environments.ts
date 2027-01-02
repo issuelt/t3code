@@ -1,7 +1,9 @@
+import { createWorkspaceConnectionAtoms } from "@t3tools/client-runtime/state/workspace";
 import { ConnectionOnboarding } from "@t3tools/client-runtime/connection";
 import { createEnvironmentPresentationAtoms } from "@t3tools/client-runtime/state/presentation";
 import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
 import {
+  createEnvironmentServerConfigsAtom,
   createEnvironmentShellAtoms,
   createEnvironmentSnapshotAtom,
 } from "@t3tools/client-runtime/state/shell";
@@ -19,6 +21,17 @@ export const environmentPresentations = createEnvironmentPresentationAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   stateAtom: environmentCatalog.stateAtom,
   serverConfigValueAtom: serverEnvironment.configValueAtom,
+});
+
+export const environmentServerConfigsAtom = createEnvironmentServerConfigsAtom({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  serverConfigValueAtom: serverEnvironment.configValueAtom,
+});
+
+export const workspaceConnections = createWorkspaceConnectionAtoms({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  networkStatusValueAtom: environmentCatalog.networkStatusValueAtom,
+  presentationAtom: environmentPresentations.presentationAtom,
 });
 
 export const mcpFailuresByEnvironmentAtom = createMcpFailuresAtom(environmentPresentations);

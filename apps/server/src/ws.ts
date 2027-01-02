@@ -15,6 +15,7 @@ import {
   authScopeResponse,
   AuthAccessStreamError,
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
@@ -160,6 +161,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -395,6 +397,7 @@ import { ProviderLoginManager } from "./provider/ProviderLoginManager.ts";
 import * as CaptainService from "./home/CaptainService.ts";
 import * as CaptainRouting from "./home/CaptainRouting.ts";
 import * as HomeService from "./home/HomeService.ts";
+import * as HomeOwnership from "./home/HomeOwnership.ts";
 import * as HomeFailover from "./home/HomeFailover.ts";
 import { isHomeThreadId } from "@t3tools/contracts/home";
 import * as HomeWorkspace from "./home/HomeWorkspace.ts";
@@ -2356,6 +2359,16 @@ export const layerServerConfigWsRpc = (options: {
       const autoFallbackCooldownTracker = yield* AutoFallbackCooldownTracker;
       const deviceHostContext =
         yield* Effect.context<Effect.Services<ReturnType<typeof remoteSshDeviceHosts>>>();
+      const canReadHome = currentSession.scopes.includes(AuthOrchestrationReadScope);
+      const sql = yield* SqlClient.SqlClient;
+      const here = yield* serverEnvironment.getEnvironmentId;
+      const clientSettings = Effect.fn("ws.clientSettings")(function* (
+        current: ContractServerSettings,
+      ) {
+        const settings = ServerSettings.redactServerSettingsForClient(current, settingsClient);
+        const home = yield* HomeOwnership.forClient(sql, here, settings.home, canReadHome);
+        return { ...settings, home };
+      });
       const canManageProviders = currentSession.scopes.includes(AuthProvidersManageScope);
       const withMcpFailures = (
         providers: ReadonlyArray<ServerProvider>,
@@ -2422,10 +2435,7 @@ export const layerServerConfigWsRpc = (options: {
               loadOptions.catalogDigests,
             )
           : commandProviders;
-        const settings = ServerSettings.redactServerSettingsForClient(
-          currentSettings,
-          settingsClient,
-        );
+        const settings = yield* clientSettings(currentSettings);
         const discovery = yield* resolveOpenDiscoveryForConfig({
           editors: loadOptions.deferOpenDiscovery
             ? Effect.succeed([])
@@ -2538,9 +2548,7 @@ export const layerServerConfigWsRpc = (options: {
             deferOpenDiscovery: false,
           }),
         [WS_METHODS.serverGetSettings]: (_input) =>
-          Effect.map(serverSettings.getSettings, (settings) =>
-            ServerSettings.redactServerSettingsForClient(settings, settingsClient),
-          ),
+          Effect.flatMap(serverSettings.getSettings, clientSettings),
         [WS_METHODS.serverSetTelemetryTier]: (input) => analytics.setTier(input),
         [WS_METHODS.serverUpdateSettings]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
@@ -2561,7 +2569,7 @@ export const layerServerConfigWsRpc = (options: {
             const settings = yield* providerInstanceMutation === undefined
               ? serverSettings.updateSettings(nextPatch)
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
-            const redacted = ServerSettings.redactServerSettingsForClient(settings, settingsClient);
+            const redacted = yield* clientSettings(settings);
             return sparseResult === true &&
               settingsDefaultsDigest === SERVER_SETTINGS_DEFAULTS_DIGEST
               ? { ...redacted, sparseWire: true as const }
@@ -2735,6 +2743,9 @@ export const layerServerConfigWsRpc = (options: {
                 ? Stream.empty
                 : yield* keybindings.subscribeChanges;
               const settingsChanges = yield* serverSettings.subscribeChanges;
+              const homeChanges = canReadHome
+                ? Stream.fromSubscription(yield* PubSub.subscribe(serverSettings.homeChanges))
+                : Stream.empty;
               const remoteTargets = yield* Effect.forkScoped(remoteOpenTargets.resolveTargets(), {
                 startImmediately: true,
               });
@@ -2869,19 +2880,21 @@ export const layerServerConfigWsRpc = (options: {
                   Stream.tap((settings) => Ref.set(lastSettings, settings)),
                   Stream.map((settings) => ({ settings, extra: {} })),
                 ),
-                telemetryUpdates,
+                Stream.merge(
+                  telemetryUpdates,
+                  homeChanges.pipe(
+                    Stream.mapEffect(() => Ref.get(lastSettings)),
+                    Stream.map((settings) => ({ settings, extra: {} })),
+                  ),
+                ),
               ).pipe(
-                Stream.map(({ settings, extra }) => ({
-                  version: 1 as const,
-                  type: "settingsUpdated" as const,
-                  payload: {
-                    settings: ServerSettings.redactServerSettingsForClient(
-                      settings,
-                      settingsClient,
-                    ),
-                    ...extra,
-                  },
-                })),
+                Stream.mapEffect(({ settings, extra }) =>
+                  Effect.map(clientSettings(settings), (redacted) => ({
+                    version: 1 as const,
+                    type: "settingsUpdated" as const,
+                    payload: { settings: redacted, ...extra },
+                  })),
+                ),
               );
 
               const liveUpdates = Stream.merge(
@@ -5176,7 +5189,7 @@ const layerWsRpc = (
           [WS_METHODS.captainSet]: (input) => captains.set(input),
           [WS_METHODS.captainActivity]: (input) => captains.activity(input),
           [WS_METHODS.homeEnable]: (input) => home.enable(input),
-          [WS_METHODS.homeDisable]: (_input) => home.disable,
+          [WS_METHODS.homeDisable]: (input) => home.disable(input),
           [WS_METHODS.homeActivity]: (input) => home.activity(input),
           [WS_METHODS.homeStartFresh]: (input) => home.startFresh(input),
           [WS_METHODS.deviceEasAccount]: (input) => deviceService.easAccount(input),

@@ -24,8 +24,10 @@ import {
 import {
   HOME_REPORT_MESSAGE_ID_PREFIX,
   HOME_THREAD_ID_PREFIX,
+  isHomeThreadId,
   type HomeActivityInput,
   type HomeActivityResult,
+  type HomeDisableInput,
   type HomeEnableInput,
   type HomeStartFreshInput,
   type HomeThreadResult,
@@ -65,7 +67,7 @@ export class HomeService extends Context.Service<
       input: HomeEnableInput,
     ) => Effect.Effect<HomeThreadResult, HomeUnavailableError>;
     /** Turns Home off. Its thread stays in history; its watches are dropped. */
-    readonly disable: Effect.Effect<void, HomeUnavailableError>;
+    readonly disable: (input?: HomeDisableInput) => Effect.Effect<void, HomeUnavailableError>;
     /** Points Home at a new thread with the same model and settles the old one. */
     readonly startFresh: (
       input?: HomeStartFreshInput,
@@ -158,6 +160,13 @@ const make = Effect.gen(function* () {
       Effect.map((current) => current.home),
       Effect.mapError(() => fail("Home's settings could not be saved.")),
     );
+
+  const claim = (home: HomeSettings, threadId: ThreadId) =>
+    writeHome({
+      ...home,
+      threadId,
+      ownership: { threadId, established: true, explicit: true, technicalThreadId: null },
+    });
 
   const liveShell = (threadId: ThreadId) =>
     threads.getThreadShell(threadId).pipe(
@@ -365,25 +374,43 @@ const make = Effect.gen(function* () {
       changeHome(
         Effect.gen(function* () {
           const home = yield* readHome;
-          if (home.threadId !== null && (yield* liveShell(home.threadId)) !== null) {
+          if ("claimThreadId" in input) {
+            const { claimThreadId } = input;
+            if (
+              claimThreadId !== home.threadId ||
+              !isHomeThreadId(claimThreadId) ||
+              !(yield* liveShell(claimThreadId))
+            )
+              return yield* fail("This thread is no longer Home.");
+            yield* claim(home, claimThreadId);
+            return { threadId: claimThreadId };
+          }
+          if (home.threadId !== null) {
+            if (!(yield* liveShell(home.threadId)))
+              return yield* fail("The original Home is unavailable.");
             return { threadId: home.threadId };
           }
           const threadId = yield* launchHome(input.modelSelection);
-          yield* writeHome({ ...home, threadId });
+          yield* claim(home, threadId);
           return { threadId };
         }),
       ),
     ),
 
-    disable: changeHome(
-      Effect.gen(function* () {
-        const { threadId } = yield* readHome;
-        yield* writeHome(DEFAULT_HOME_SETTINGS);
-        yield* expireActivity(sql).pipe(Effect.mapError(storageError));
-        yield* sql`DELETE FROM home_watch_cursors`.pipe(Effect.mapError(storageError));
-        yield* sql`DELETE FROM home_pending`.pipe(Effect.mapError(storageError));
-        if (threadId !== null) yield* stopFormerHome(threadId);
-      }),
+    disable: Effect.fn("HomeService.disable")((input?: HomeDisableInput) =>
+      changeHome(
+        Effect.gen(function* () {
+          const { threadId } = yield* readHome;
+          if (input?.expectedThreadId !== undefined && threadId !== input.expectedThreadId) {
+            return yield* fail("This thread is no longer Home.");
+          }
+          yield* writeHome(DEFAULT_HOME_SETTINGS);
+          yield* expireActivity(sql).pipe(Effect.mapError(storageError));
+          yield* sql`DELETE FROM home_watch_cursors`.pipe(Effect.mapError(storageError));
+          yield* sql`DELETE FROM home_pending`.pipe(Effect.mapError(storageError));
+          if (threadId !== null) yield* stopFormerHome(threadId);
+        }),
+      ),
     ),
 
     startFresh: Effect.fn("HomeService.startFresh")((input?: HomeStartFreshInput) =>
@@ -397,7 +424,7 @@ const make = Effect.gen(function* () {
           if (current === null) return yield* fail("Turn Home on first.");
           const threadId = yield* launchHome(current.modelSelection);
           // The grant moves first; stopping the old run comes after.
-          yield* writeHome({ ...home, threadId });
+          yield* claim(home, threadId);
           // Move only outstanding requests, without replaying them into the new conversation.
           yield* sql`UPDATE home_activity AS a SET home_thread_id=${threadId},command_id=NULL,
             payload_json=json_set(a.payload_json,'$.carried',1)

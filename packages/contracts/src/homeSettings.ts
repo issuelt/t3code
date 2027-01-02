@@ -13,6 +13,16 @@ export const HomeWatch = Schema.Struct({
 });
 export type HomeWatch = typeof HomeWatch.Type;
 
+/** Evidence about this environment's current Home only. It grants no access to another host. */
+export const HomeOwnership = Schema.Struct({
+  threadId: Schema.NullOr(ThreadId),
+  established: Schema.Boolean,
+  explicit: Schema.optionalKey(Schema.Boolean),
+  technicalThreadId: Schema.NullOr(ThreadId),
+  technicalDelivery: Schema.optionalKey(Schema.Boolean),
+});
+export type HomeOwnership = typeof HomeOwnership.Type;
+
 /**
  * Home's state on the hub. It lives in server settings so every client sees
  * it with the settings it already streams, but clients cannot patch it: only
@@ -21,6 +31,7 @@ export type HomeWatch = typeof HomeWatch.Type;
 export const HomeSettings = Schema.Struct({
   /** The current Home thread. Null when Home is off. */
   threadId: Schema.NullOr(ThreadId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  ownership: Schema.optionalKey(HomeOwnership),
   /** Phone clients follow a promotion only when the two hosts agree on the same Home. */
   backup: Schema.optionalKey(
     Schema.NullOr(Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId })),

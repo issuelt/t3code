@@ -131,7 +131,8 @@ import { useCanMoveThreads } from "../../state/peerLinks.ts";
 import { useServerBrowserEnabled, useThreadServerBrowserTabCount } from "../../state/preview.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
-import { homeEnvironment } from "../../state/home.ts";
+import { homeEnvironment, phoneHome } from "../../state/home.ts";
+import { homeAction } from "../../../../mobile/src/state/phoneHome.ts";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
 import {
   environmentSession,
@@ -800,7 +801,60 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.availableEditors.includes("devin") === true,
   );
+  const action = useAtomValue(phoneHome.selection, (state) =>
+    homeAction(state, environmentId, threadId),
+  );
+  const confirmHome = async () => {
+    const choice = await showAlert(
+      m(msg("Use this conversation as Home?")),
+      m(msg("Your other conversations will stay in history.")),
+      [{ title: m(msg("Cancel")), style: "cancel" }, { title: m(msg("Use as Home")) }],
+    );
+    if (
+      choice !== 1 ||
+      homeAction(appAtomRegistry.get(phoneHome.selection), environmentId, threadId) !== "claim"
+    )
+      return;
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      homeEnvironment.enable,
+      { environmentId, input: { claimThreadId: threadId } },
+      { reportFailure: false },
+    );
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      void showAlert(
+        m(msg("Could not recover Home")),
+        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("Try again.")),
+      );
+    }
+  };
+  const confirmDisableHome = async () => {
+    const choice = await showAlert(
+      m(msg("Disable Home")),
+      m(msg("Your other conversations will stay in history.")),
+      [{ title: m(msg("Cancel")), style: "cancel" }, { title: m(msg("Confirm disable")) }],
+    );
+    if (
+      choice !== 1 ||
+      homeAction(appAtomRegistry.get(phoneHome.selection), environmentId, threadId) !== "disable"
+    )
+      return;
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      homeEnvironment.disable,
+      { environmentId, input: { expectedThreadId: threadId } },
+      { reportFailure: false },
+    );
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      void showAlert(
+        m(msg("Could not recover Home")),
+        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("Try again.")),
+      );
+    }
+  };
   const startFreshHome = async () => {
+    if (homeAction(appAtomRegistry.get(phoneHome.selection), environmentId, threadId) !== "fresh")
+      return;
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
     const result = await runAtomCommand(
       appAtomRegistry,
@@ -1543,14 +1597,41 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                         title: m(msg("Home actions")),
                         icon: "ellipsis.circle",
                         items: [
-                          {
-                            id: "home-start-fresh",
-                            title: m(msg("Start fresh")),
-                            icon: "arrow.clockwise",
-                            subtitle: m(msg("New Home thread; current stays in history")),
-                            disabled: !canOperate,
-                            onPress: () => void startFreshHome(),
-                          },
+                          ...(action
+                            ? [
+                                {
+                                  id:
+                                    action === "claim"
+                                      ? "home-claim"
+                                      : action === "disable"
+                                        ? "home-disable"
+                                        : "home-start-fresh",
+                                  title:
+                                    action === "claim"
+                                      ? m(msg("Use as Home"))
+                                      : action === "disable"
+                                        ? m(msg("Disable Home"))
+                                        : m(msg("Start fresh")),
+                                  icon:
+                                    action === "disable"
+                                      ? ("minus.circle" as const)
+                                      : ("arrow.clockwise" as const),
+                                  subtitle:
+                                    action === "claim"
+                                      ? m(msg("Keep this conversation"))
+                                      : action === "disable"
+                                        ? m(msg("Your other conversations will stay in history."))
+                                        : m(msg("New Home thread; current stays in history")),
+                                  disabled: !canOperate,
+                                  onPress:
+                                    action === "claim"
+                                      ? () => void confirmHome()
+                                      : action === "disable"
+                                        ? () => void confirmDisableHome()
+                                        : () => void startFreshHome(),
+                                },
+                              ]
+                            : []),
                           // As apps/mobile's Home header: its activity menu stays, thread moves do not.
                           ...activityMenuItems,
                           ...devinMenuItems,

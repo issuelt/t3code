@@ -20,6 +20,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment } from "../peer/PeerLinks.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CaptainRouting from "./CaptainRouting.ts";
+import * as HomeOwnership from "./HomeOwnership.ts";
 
 const descriptor = descriptorOf("local", "Here");
 const here = descriptor.environmentId;
@@ -107,6 +108,16 @@ it.effect(
     return Effect.gen(function* () {
       const routing = yield* CaptainRouting.make;
       const explicit = { ...task, environmentId: there };
+      const coordHost = { environmentId: there, projectId: project.projectId };
+      const remoteCoord = {
+        key: "repo-link-check",
+        host: coordHost,
+        members: [coordHost],
+        enabled: false,
+        threadId: null,
+      };
+      const coordTask = { ...project, environmentId: there };
+      const resolveKey = () => Effect.succeed(remoteCoord.key);
       expect((yield* routing.read()).workers[1]).toMatchObject({
         mode: "paused",
         eligible: false,
@@ -114,6 +125,23 @@ it.effect(
       });
       expect(
         (yield* routing.select(home, explicit, true, null).pipe(Effect.flip)).message,
+      ).toContain("Technical CoS belongs to the current Home");
+      yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+      yield* routing.configure({ homeThreadId: home.threadId, coordinator: remoteCoord });
+      yield* routing.configure({
+        homeThreadId: home.threadId,
+        coordinator: {
+          ...remoteCoord,
+          enabled: true,
+          threadId: ThreadId.make("captain:link-check"),
+        },
+      });
+      yield* routing.configure({
+        coordinationOnly: false,
+        workers: [{ ...preferred, mode: "paused" }],
+      });
+      expect(
+        (yield* routing.select(home, coordTask, true, null, resolveKey).pipe(Effect.flip)).message,
       ).toContain("paused");
       yield* CaptainRouting.requireLink(here, link).pipe(Effect.flip);
       for (const workers of [
@@ -133,7 +161,7 @@ it.effect(
       yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
       yield* CaptainRouting.requireLink(here, link);
       yield* routing.select(home, project, true, null).pipe(Effect.flip);
-      yield* routing.select(home, explicit, false, null).pipe(Effect.flip);
+      yield* routing.select(home, coordTask, false, null, resolveKey).pipe(Effect.flip);
       for (const unavailable of [
         { ...link, status: "expired" as const },
         { ...link, access: "read-only" as const },
@@ -141,7 +169,7 @@ it.effect(
         { ...link, linkedAt: DateTime.makeUnsafe(1) },
       ]) {
         peer = unavailable;
-        yield* routing.select(home, explicit, true, null).pipe(Effect.flip);
+        yield* routing.select(home, coordTask, true, null, resolveKey).pipe(Effect.flip);
       }
       yield* CaptainRouting.requireLink(here, peer).pipe(Effect.flip);
       expect((yield* routing.read()).workers[1]).toMatchObject({ mode: "paused", eligible: false });
@@ -161,9 +189,29 @@ it.effect(
       (${runId},${home.threadId},1,'test','running','now','{"startedByUser":true}'),
       (${report},${home.threadId},2,'test','running','now','{"startedByUser":false}')`;
       const routing = yield* CaptainRouting.make;
+      const coordHost = { environmentId: there, projectId: project.projectId };
+      const reservation = {
+        key: "repo-retry-check",
+        host: coordHost,
+        members: [coordHost],
+        enabled: false,
+        threadId: null,
+      };
+      const coordinator = {
+        ...reservation,
+        enabled: true,
+        threadId: ThreadId.make("captain:retry"),
+      };
+      const coordTask = { ...project, clientRequestId: "one", environmentId: there };
+      const resolveKey = () => Effect.succeed(reservation.key);
       yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+      yield* routing.configure({ homeThreadId: home.threadId, coordinator: reservation });
+      yield* routing.configure({ homeThreadId: home.threadId, coordinator });
       const [first, concurrent] = yield* Effect.all(
-        [routing.select(home, task, true, runId), routing.select(home, task, true, runId)],
+        [
+          routing.select(home, coordTask, true, runId, resolveKey),
+          routing.select(home, coordTask, true, runId, resolveKey),
+        ],
         { concurrency: 2 },
       );
       expect(first.environmentId).toBe(there);
@@ -171,9 +219,10 @@ it.effect(
       yield* first.accept({ captains: [] }).pipe(Effect.flip);
       peer = { ...link, status: "unreachable" };
       expect((yield* routing.read()).workers[1]).toMatchObject({ online: false, eligible: false });
-      expect((yield* routing.select(home, task, true, report).pipe(Effect.flip)).message).toContain(
-        "offline",
-      );
+      expect(
+        (yield* routing.select(home, coordTask, true, report, resolveKey).pipe(Effect.flip))
+          .message,
+      ).toContain("offline");
       expect(
         (yield* routing.select(home, { ...task, clientRequestId: "other" }, true, report))
           .environmentId,
@@ -185,18 +234,20 @@ it.effect(
         coordinationOnly: false,
         workers: [{ ...preferred, mode: "paused" }],
       });
-      yield* resumed.select(home, task, true, report).pipe(Effect.flip);
+      yield* resumed.select(home, coordTask, true, report, resolveKey).pipe(Effect.flip);
       yield* resumed.configure({
         coordinationOnly: false,
         workers: [{ ...preferred, mode: "enabled" }],
       });
       expect((yield* resumed.read()).workers[1]).toMatchObject({ online: true, eligible: true });
-      const retry = yield* resumed.select(home, task, true, report);
+      const retry = yield* resumed.select(home, coordTask, true, report, resolveKey);
       expect(retry.environmentId).toBe(there);
-      yield* resumed.select(home, { ...task, environmentId: here }, true, runId).pipe(Effect.flip);
+      yield* resumed
+        .select(home, { ...task, clientRequestId: "one" }, true, runId)
+        .pipe(Effect.flip);
       const result = {
-        threadId: ThreadId.make("technical"),
-        name: "Technical",
+        threadId: coordinator.threadId,
+        name: "Coordinator",
         runId: RunId.make("delivery"),
         environmentId: there,
         delivery: "queued",
@@ -241,9 +292,10 @@ it.effect(
         ],
       });
       for (const delivery of [result.runId, null]) {
-        yield* sql`UPDATE captain_routes SET delivery_run_id=${delivery} WHERE request_id=${task.clientRequestId}`;
+        yield* sql`UPDATE captain_routes SET delivery_run_id=${delivery} WHERE request_id=${coordTask.clientRequestId}`;
         expect(
-          (yield* resumed.select(home, task, true, runId).pipe(Effect.flip)).message,
+          (yield* resumed.select(home, coordTask, true, runId, resolveKey).pipe(Effect.flip))
+            .message,
         ).toContain("previous Home");
       }
       expect(validBatch({ ...receipts, runIds: Array.from({ length: 101 }, () => runId) })).toBe(
@@ -255,6 +307,106 @@ it.effect(
       expect(yield* sql`SELECT COUNT(*) AS count FROM captain_routes`).toEqual([{ count: 2 }]);
     }).pipe(Effect.provide(layer(() => [peer])));
   },
+);
+
+it.effect("reports only local evidence tied to the current Home and its active Technical CoS", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const current = (yield* (yield* ServerSettings.ServerSettingsService).getSettings).home;
+    const read = HomeOwnership.forClient(sql, here, current, true);
+    const technical = ThreadId.make("captain:original");
+    for (const id of [home.threadId, technical]) {
+      yield* sql`INSERT INTO orchestration_v2_projection_threads
+        (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+        VALUES (${id},'p','Home','test','full-access','default','now','now','{}')`;
+    }
+    yield* sql`INSERT INTO captains(thread_id,name,job,shape,color,face,active,revision,role,pinned,project_id)
+      VALUES (${technical},'Custom','Custom','disk','blue','pixel',1,1,'technical',1,'p')`;
+    yield* sql`INSERT INTO captain_workers(home_id,worker_id,mode) VALUES (${here},${there},'enabled')`;
+    yield* sql`INSERT INTO captain_messages(home_environment_id,home_thread_id,environment_id,thread_id,sender,kind,text,request_id,part)
+      VALUES (${here},${home.threadId},${there},${technical},'home','private','private','r','request')`;
+    yield* sql`INSERT INTO home_appearance VALUES (${there},${home.threadId},'Name','Job','disk','blue','pixel'),
+      (${here},'home:other','Name','Job','disk','blue','pixel')`;
+    yield* sql`INSERT INTO captain_routes(home_id,thread_id,request_id,role,worker_id,home_run_id,delivery_thread_id,delivery_run_id)
+      VALUES (${here},${home.threadId},'r','technical',${there},'run',${technical},'delivery')`;
+    expect((yield* read).ownership).toMatchObject({
+      threadId: home.threadId,
+      established: false,
+      technicalThreadId: technical,
+      technicalDelivery: false,
+    });
+    yield* sql`INSERT INTO home_appearance VALUES (${here},${home.threadId},'Name','Job','disk','blue','pixel')`;
+    expect((yield* read).ownership).toMatchObject({ established: true, technicalDelivery: false });
+    yield* sql`DELETE FROM home_appearance`;
+    yield* sql`UPDATE captain_routes SET worker_id=${here}, origin_home_id=${there}`;
+    expect((yield* read).ownership?.established).toBe(false);
+    yield* sql`UPDATE captain_routes SET origin_home_id=NULL,delivery_run_id=NULL`;
+    expect((yield* read).ownership?.established).toBe(false);
+    yield* sql`UPDATE captain_routes SET delivery_run_id='delivery'`;
+    expect((yield* read).ownership).toMatchObject({ established: true, technicalDelivery: true });
+    yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at='now' WHERE thread_id=${technical}`;
+    expect((yield* read).ownership).toMatchObject({
+      established: false,
+      technicalThreadId: null,
+      technicalDelivery: false,
+    });
+    yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=NULL WHERE thread_id=${technical}`;
+    yield* sql`UPDATE captain_routes SET delivery_run_id=NULL`;
+    yield* sql`INSERT INTO project_coordinators(home_id,project_key,route_json)
+      VALUES (${here},'k','{"enabled":false}')`;
+    expect((yield* read).ownership).toMatchObject({ established: false, technicalDelivery: false });
+    yield* sql`UPDATE project_coordinators SET route_json='{"enabled":true}' WHERE home_id=${here}`;
+    expect((yield* read).ownership).toMatchObject({ established: true, technicalDelivery: false });
+    yield* sql`DELETE FROM project_coordinators`;
+    yield* sql`UPDATE captain_routes SET delivery_run_id='delivery'`;
+    yield* sql`UPDATE captains SET active=0`;
+    expect((yield* read).ownership).toMatchObject({ established: false, technicalThreadId: null });
+    const explicit = {
+      ...current,
+      ownership: {
+        threadId: home.threadId,
+        explicit: true,
+        established: true,
+        technicalThreadId: technical,
+      },
+    };
+    expect((yield* HomeOwnership.forClient(sql, here, explicit, false)).ownership).toBeUndefined();
+    expect((yield* HomeOwnership.forClient(sql, here, explicit, true)).ownership?.explicit).toBe(
+      true,
+    );
+    yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at='now' WHERE thread_id=${home.threadId}`;
+    expect((yield* HomeOwnership.forClient(sql, here, explicit, true)).ownership).toBeUndefined();
+  }).pipe(Effect.provide(layer(() => [link]))),
+);
+
+it.effect(
+  "keeps the personal Technical CoS on Home, including for legacy Homes without profiles or appearance",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const routing = yield* CaptainRouting.make;
+      yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+      expect((yield* routing.select(home, task, true, null)).environmentId).toBe(here);
+      yield* routing
+        .select(home, { ...task, environmentId: there, clientRequestId: "redirect" }, true, null)
+        .pipe(Effect.flip);
+      yield* sql`INSERT INTO captain_routes(home_id,thread_id,request_id,role,project_id,worker_id,home_run_id)
+        VALUES (${here},${home.threadId},'legacy-pin','technical',NULL,${there},NULL)`;
+      expect(
+        (yield* routing.select(home, { ...task, clientRequestId: "legacy-pin" }, true, null))
+          .environmentId,
+      ).toBe(there);
+      yield* routing.configure({ coordinationOnly: true, workers: [preferred] });
+      expect(
+        (yield* routing
+          .select(home, { ...task, clientRequestId: "paused" }, true, null)
+          .pipe(Effect.flip)).message,
+      ).toContain("coordination only");
+      expect(yield* sql`SELECT request_id FROM captain_routes ORDER BY request_id`).toEqual([
+        { request_id: "legacy-pin" },
+        { request_id: "one" },
+      ]);
+    }).pipe(Effect.provide(layer(() => [link]))),
 );
 
 it.effect("does not create a project coordinator implicitly on a .245 upgrade", () =>

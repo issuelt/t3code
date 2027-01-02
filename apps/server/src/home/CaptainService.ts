@@ -40,6 +40,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import * as RcMap from "effect/RcMap";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -464,6 +465,7 @@ const make = Effect.gen(function* () {
         yield* sql`UPDATE captains SET active=1 WHERE thread_id=${threadId}`.pipe(
           Effect.mapError(storage),
         );
+        if (role === "technical") yield* PubSub.publish(settings.homeChanges, undefined);
         return replacing && reserved.replacesThreadId === expected
           ? { ...captain, replacesThreadId: expected }
           : captain;
@@ -499,6 +501,7 @@ const make = Effect.gen(function* () {
             error._tag === "HomeUnavailableError" ? error : fail("Could not check Home settings."),
           ),
         );
+      yield* PubSub.publish(settings.homeChanges, undefined);
     } else if (isHomeThreadId(threadId)) {
       return yield* fail("Home cannot be promoted or demoted.");
     } else if (captain === null) {
@@ -752,6 +755,8 @@ const make = Effect.gen(function* () {
           (captain.projectId && captain.projectId !== shell.projectId)
         )
           return yield* fail("This thread is not an active captain.");
+        if (captain.role === "technical" && homeEnvironmentId !== environmentId)
+          return yield* fail("Technical CoS belongs to the current Home.");
         if (homeEnvironmentId === environmentId) yield* currentHome(homeThreadId);
         const previous = yield* sql<
           CaptainActivityItem & { part: string }

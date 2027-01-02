@@ -1,3 +1,9 @@
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type { CaptainListResult } from "@t3tools/contracts/home";
+import { createPhoneHome } from "../../../../mobile/src/state/phoneHome.ts";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -5,32 +11,94 @@ import {
   eligibleWorkers,
   importedReceiptBatches,
   receiptBatches,
-  rosterEnvironment,
 } from "../../../../mobile/src/features/home/captainClient.ts";
 import { portraitSvg } from "../../../../mobile/src/features/home/captainPortrait.ts";
 import { decodeInlineSvgDataUrl } from "../../ui/dataImageUri.ts";
 import { isPresentedRoute } from "../../navigation/routePresentations.ts";
 
-it("limits the roster to the selected connected Home or one default", () => {
-  const shortcut = (name: string, connectionState = "connected") => ({
-    thread: { environmentId: EnvironmentId.make(name), id: "home:current" },
-    connectionState,
+it("resolves the exact .246 Home and Technical pair and refuses competing custom Homes", () => {
+  const ids = ["first", "second", "third", "fourth"].map((id) => EnvironmentId.make(id));
+  const [owner, other] = [ids[2]!, ids[1]!];
+  const ownerTechnical = ThreadId.make("captain:original");
+  const ref = (environmentId: EnvironmentId) => ({
+    environmentId,
+    threadId: ThreadId.make("home:" + environmentId),
   });
-  const homes = [shortcut("offline", "disconnected"), shortcut("first"), shortcut("second")];
-  expect(rosterEnvironment(homes, null, null)).toBeUndefined();
-  expect(
-    rosterEnvironment([shortcut("first")], EnvironmentId.make("worker"), null),
-  ).toBeUndefined();
-  expect(
-    rosterEnvironment([shortcut("first")], null, null, EnvironmentId.make("offline")),
-  ).toBeUndefined();
-  expect(rosterEnvironment(homes, null, "second:home:current")).toBe("second");
-  expect(rosterEnvironment(homes, EnvironmentId.make("offline"), null)).toBeUndefined();
-  expect(rosterEnvironment(homes, null, "offline:home:current")).toBeUndefined();
-  expect(rosterEnvironment(homes, null, "missing:home:current")).toBeUndefined();
-  expect(rosterEnvironment(homes, EnvironmentId.make("second"), "offline:home:current")).toBe(
-    "second",
+  const registry = AtomRegistry.make();
+  const competing = Atom.make(false);
+  const legacy = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) =>
+      AsyncResult.success({
+        home: {
+          ...ref(id),
+          name: "Home",
+          job: "Home",
+          shape: "spark",
+          color: id === other || id === owner ? "#ff00aa" : "#ffd46a",
+          face: "smile",
+          status: "idle",
+        },
+        captains:
+          id === owner || (id === other && get(competing))
+            ? [
+                {
+                  ...ref(id),
+                  threadId: ownerTechnical,
+                  role: "technical",
+                  pinned: true,
+                  status: "idle",
+                  name: "Technical",
+                  job: "Engineering",
+                  shape: "disk",
+                  face: "smile",
+                  color: "#ffd46a",
+                },
+              ]
+            : [],
+      } as CaptainListResult),
+    ),
   );
+  const configs = Atom.make(
+    new Map(
+      ids.map((id) => [
+        id,
+        {
+          environment: { capabilities: { captainHome: true } },
+          settings: { home: { threadId: ref(id).threadId } },
+        } as ServerConfig,
+      ]),
+    ),
+  );
+  const phone = createPhoneHome(
+    {
+      environmentsAtom: Atom.make(
+        ids.map((environmentId) => ({
+          environmentId,
+          environmentLabel: environmentId,
+          isEnabled: true,
+          connectionState: "connected" as const,
+        })),
+      ),
+      configs,
+      saved: Atom.make(null),
+      isReadyAtom: Atom.make(true),
+      canRead: () => Atom.make(true),
+      canOperate: () => Atom.make(true),
+      legacy,
+    },
+    () => {},
+  );
+  expect(registry.get(phone.shortcut)).toMatchObject({
+    kind: "home",
+    ref: ref(owner),
+    technical: { environmentId: owner, threadId: ownerTechnical },
+  });
+  registry.set(competing, true);
+  expect(registry.get(phone.shortcut)).toMatchObject({ kind: "history" });
+  expect(registry.get(phone.selection).claims).toEqual([]);
+  expect(registry.get(phone.selection).disableable).toEqual([]);
+  expect(registry.get(phone.selection).complete).toBe(true);
+  registry.dispose();
 });
 
 it("leaves offline, paused, inaccessible and coordination-only hosts out of Technical selection", () => {

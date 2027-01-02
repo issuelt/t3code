@@ -56,7 +56,7 @@ case "$command" in
     workspace="$(node "$seed" workspace "$base")"
     mkdir -p "$workspace"
     start
-    node "$seed" seed "$base"
+    node "$seed" seed "$base" "${4:-}"
     # Fixture threads move into V2 at startup, so restart once after seeding.
     stop
     start

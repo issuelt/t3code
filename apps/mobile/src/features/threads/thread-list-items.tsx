@@ -44,6 +44,7 @@ import {
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { isHomeThreadId } from "@t3tools/contracts/home";
 import type { EnvironmentMachineKind, ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ThreadIssueLink } from "@t3tools/contracts/issue";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
@@ -1606,9 +1607,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onStartMultiSelect,
     onToggleMultiSelect,
   } = props;
+  const isHome = isHomeThreadId(thread.id);
   const snoozedRow = props.snoozed === true;
   const pinnedRow = props.pinned === true;
-  const selectionMode = props.selectionMode === true;
+  const selectionMode = !isHome && props.selectionMode === true;
   const multiSelected = selectionMode && props.multiSelected === true;
   const inFolder = variant === "folder";
 
@@ -2135,6 +2137,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       { id: "copy-thread", title: gt`Copy thread`, image: "text.bubble" },
       { id: "copy-thread-id", title: gt`Copy thread ID`, image: "doc.on.doc" },
     ];
+    if (isHome) {
+      return [
+        ...(canMarkUnread
+          ? [{ id: "mark-unread", title: gt`Mark unread`, image: "envelope.badge" }]
+          : []),
+        ...copyActions,
+      ];
+    }
     const archiveAction = localized(LEGACY_MENU_ACTIONS[0]!);
     const shared = {
       secondary: groupsUnderMore ? [...secondaryMetaItems, ...groupMenuItems] : secondaryMetaItems,
@@ -2217,11 +2227,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     );
   }, [
     autoSettleMenuItems,
+    canMarkUnread,
     canShareWithGuest,
     canContinueElsewhere,
     canMoveWorkspace,
     canTurnIntoProject,
     groupMenuItems,
+    isHome,
     onStartMultiSelect,
     thread.runtime,
     canUnsettle,
@@ -2242,6 +2254,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       { nativeEvent }: { readonly nativeEvent: { readonly event: string } },
       displayedPresets = snoozePresets,
     ) => {
+      if (
+        isHome &&
+        nativeEvent.event !== "mark-unread" &&
+        nativeEvent.event !== "copy-thread" &&
+        nativeEvent.event !== "copy-thread-id"
+      ) {
+        return;
+      }
       if (nativeEvent.event === "select") {
         onStartMultiSelect?.(thread);
         return;
@@ -2367,6 +2387,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       handleUnpin,
       handleUnsettle,
       handleUnsnooze,
+      isHome,
       markThreadUnread,
       setCustomSnoozeOpen,
       snoozePresets,
@@ -2469,10 +2490,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       onPress: () => handleMenuAction({ nativeEvent: { event: id } }),
     };
   }
-  const primaryAction = swipeButton(buttons.primary ?? buttons.secondary);
-  const secondaryAction = buttons.primary === null ? null : swipeButton(buttons.secondary);
+  const primaryAction = isHome ? null : swipeButton(buttons.primary ?? buttons.secondary);
+  const secondaryAction =
+    isHome || buttons.primary === null ? null : swipeButton(buttons.secondary);
   const canUseMenu =
-    canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary));
+    canOperateThread ||
+    (isHome && canMarkUnread) ||
+    (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary));
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
   const muteTitle =

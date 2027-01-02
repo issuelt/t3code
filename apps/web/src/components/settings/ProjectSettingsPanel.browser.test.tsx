@@ -1,18 +1,26 @@
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type {
   DeleteProjectInput,
   UpdateProjectInput,
 } from "@t3tools/client-runtime/state/projects";
 import {
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   type AuthEnvironmentScope,
   type AuthSessionState,
 } from "@t3tools/contracts/auth";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CaptainRouting, CoordinatorRoute } from "@t3tools/contracts/captainRouting";
+import {
+  HomeUnavailableError,
+  type Captain,
+  type CaptainListResult,
+} from "@t3tools/contracts/home";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_SERVER_SETTINGS, DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import { coordinatorRepositoryKey } from "@t3tools/shared/repositoryProjects";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -21,6 +29,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -33,6 +42,11 @@ type SessionResult = AsyncResult.AsyncResult<AuthSessionState, Error>;
 const state = vi.hoisted(() => ({
   sessions: new Map<EnvironmentId, Atom.Writable<SessionResult>>(),
   projects: [] as Project[],
+  offline: false,
+  routing: null as Atom.Writable<CaptainRouting> | null,
+  rosters: new Map<EnvironmentId, Atom.Atom<AsyncResult.AsyncResult<CaptainListResult>>>(),
+  ensure: vi.fn(),
+  configure: vi.fn(),
   update:
     vi.fn<
       (request: {
@@ -78,6 +92,15 @@ vi.mock(import("~/state/environments"), async (original) => ({
     environments.find((environment) => environment.environmentId === id) ?? null) as never,
   usePrimaryEnvironmentId: () => primaryId,
 }));
+vi.mock(import("~/state/server"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...(await original()),
+    environmentServerConfigsAtom: Atom.make(
+      () => new Map(environments.map((e) => [e.environmentId, e.serverConfig])),
+    ) as never,
+  };
+});
 vi.mock(import("~/state/entities"), async (original) => ({
   ...(await original()),
   useProjects: (() => state.projects) as never,
@@ -108,10 +131,35 @@ vi.mock(import("~/state/projects"), async (original) => {
     } as unknown as typeof actual.projectEnvironment,
   };
 });
-vi.mock(import("~/state/use-atom-command"), async (original) => ({
-  ...(await original()),
-  useAtomCommand: ((command: "update" | "delete") => state[command]) as never,
+vi.mock(import("~/state/use-atom-command"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useAtomCommand: ((command: Parameters<typeof actual.useAtomCommand>[0] | "update" | "delete") =>
+      typeof command === "string" ? state[command] : actual.useAtomCommand(command)) as never,
+  };
+});
+vi.mock(import("../captains/HomeControls"), () => ({
+  useHomeTarget: (() => ({
+    home: state.routing
+      ? { environmentId: primaryId, threadId: ThreadId.make("home:owner") }
+      : null,
+    choices: state.offline ? [environments[0]] : environments,
+    routing: useAtomValue(state.routing ?? noRouting),
+    canSetup: !state.routing,
+    refresh: vi.fn(),
+  })) as never,
 }));
+vi.mock(import("~/state/captains"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    captainList: (({ environmentId }: { environmentId: EnvironmentId }) =>
+      state.rosters.get(environmentId)) as never,
+    configureCaptains: { ...actual.configureCaptains, run: state.configure },
+    ensureCaptain: { ...actual.ensureCaptain, run: state.ensure },
+  };
+});
 vi.mock(import("~/hooks/useSettings"), async (original) => ({
   ...(await original()),
   useClientSettings: ((selector?: (settings: typeof DEFAULT_CLIENT_SETTINGS) => unknown) =>
@@ -155,6 +203,7 @@ import { SettingsScopeProvider } from "./SettingsScopeContext";
 import { validateSettingsScopeSearch, type SettingsScopeSearch } from "./settingsScope";
 import { retainSettingsScope, validateSettingsRouteSearch } from "./settingsScopeNavigation";
 
+const noRouting = Atom.make(null);
 const primaryId = EnvironmentId.make("primary");
 const remoteId = EnvironmentId.make("remote");
 const instanceId = ProviderInstanceId.make("codex");
@@ -165,7 +214,10 @@ const environments = [primaryId, remoteId].map((environmentId) => ({
   serverConfig: {
     keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
     settings: DEFAULT_SERVER_SETTINGS,
-    environment: { platform: { machine: "server" }, capabilities: { projectOrganization: true } },
+    environment: {
+      platform: { machine: "server" },
+      capabilities: { projectOrganization: true, sharedCoordinators: true, captainHome: true },
+    },
   },
 }));
 const session = (scopes: ReadonlyArray<AuthEnvironmentScope>): AuthSessionState => ({
@@ -191,6 +243,9 @@ function deferred<T>() {
 
 function setup() {
   vi.clearAllMocks();
+  state.routing = null;
+  state.offline = false;
+  state.rosters.clear();
   state.sessions.clear();
   for (const id of [primaryId, remoteId])
     state.sessions.set(id, Atom.make<SessionResult>(writable()).pipe(Atom.keepAlive));
@@ -345,6 +400,241 @@ async function expectProjectAccessDeniedToast(title: string) {
   );
   expect(state.toast).toHaveBeenCalledOnce();
 }
+
+function setupCoordinator() {
+  setup();
+  state.projects = state.projects.map((p) => ({
+    ...p,
+    repositoryIdentity: { ...p.repositoryIdentity!, rootPath: p.workspaceRoot },
+  }));
+  const captain: Captain = {
+    name: "Builder",
+    job: "Coordinate",
+    face: "smile",
+    shape: "spark",
+    color: "#112233",
+    status: "working",
+    role: "coordinator",
+    environmentId: remoteId,
+    threadId: ThreadId.make("captain:existing"),
+    projectId: state.projects[1]!.id,
+  };
+  for (const { environmentId } of environments) {
+    state.sessions.set(
+      environmentId,
+      Atom.make<SessionResult>(
+        AsyncResult.success(
+          session([
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+            AuthSettingsWriteScope,
+          ]),
+        ),
+      ).pipe(Atom.keepAlive),
+    );
+    const other = {
+      ...captain,
+      environmentId,
+      projectId: ProjectId.make("unrelated"),
+      threadId: ThreadId.make("other"),
+    };
+    state.rosters.set(
+      environmentId,
+      Atom.make(
+        AsyncResult.success({
+          captains: environmentId === remoteId ? [captain] : [other],
+        }),
+      ),
+    );
+  }
+  const routing = Atom.make<CaptainRouting>({
+    coordinationOnly: false,
+    workers: environments.map(({ environmentId, label }) => ({
+      environmentId,
+      label,
+      online: true,
+      eligible: true,
+      mode: "enabled" as const,
+    })),
+    coordinators: [],
+  }).pipe(Atom.keepAlive);
+  state.routing = routing;
+  state.configure.mockImplementation(
+    (_, { input }: { input: { coordinator: CoordinatorRoute } }) => {
+      const next = { ...appAtomRegistry.get(routing), coordinators: [input.coordinator] };
+      appAtomRegistry.set(routing, next);
+      return Effect.succeed(next);
+    },
+  );
+  state.ensure.mockReturnValue(Effect.succeed(captain));
+  return { routing, captain };
+}
+
+describe("project coordinator", () => {
+  it("shares the existing conversation on the matching checkout and keeps it after disabling", async () => {
+    const { routing, captain } = setupCoordinator();
+    await using screen = await mountPanel();
+    const share = page.getByRole("button", { name: "Share coordinator" });
+    await expect.element(share).toBeVisible();
+    expect(screen.container.textContent).toContain("Builder on remote");
+    expect(screen.container.textContent).toContain("Local only");
+    expect(state.configure).not.toHaveBeenCalled();
+    await userEvent.click(share);
+    const disable = page.getByRole("button", { name: "Disable coordinator" });
+    await expect.element(disable).toBeVisible();
+    expect(screen.container.textContent).toContain("Shared with authorized devices");
+    expect(appAtomRegistry.get(routing).coordinators).toMatchObject([
+      {
+        enabled: true,
+        host: { environmentId: remoteId, projectId: captain.projectId },
+        threadId: captain.threadId,
+      },
+    ]);
+    await userEvent.click(disable);
+    await expect.element(share).toBeVisible();
+    expect(appAtomRegistry.get(routing).coordinators).toMatchObject([
+      {
+        enabled: false,
+        threadId: captain.threadId,
+      },
+    ]);
+    expect(state.ensure).toHaveBeenCalledOnce();
+    await userEvent.click(page.getByRole("link", { name: "Open conversation" }));
+    await vi.waitFor(() =>
+      expect(decodeURIComponent(screen.router.state.location.pathname)).toBe(
+        "/remote/captain:existing",
+      ),
+    );
+  });
+
+  it("offers eligible hosts in one picker when the project has no coordinator", async () => {
+    const { routing } = setupCoordinator();
+    state.rosters.set(remoteId, Atom.make(AsyncResult.success({ captains: [] })));
+    await using screen = await mountPanel();
+    await userEvent.click(page.getByRole("combobox", { name: "Coordinator host" }));
+    await userEvent.click(page.getByRole("option", { name: /remote/ }));
+    expect(state.configure).not.toHaveBeenCalled();
+    await userEvent.click(page.getByRole("button", { name: "Share coordinator" }));
+    await expect.element(page.getByRole("button", { name: "Disable coordinator" })).toBeVisible();
+    expect(screen.container.textContent).toContain("Shared with authorized devices");
+    expect(appAtomRegistry.get(routing).coordinators).toMatchObject([
+      { enabled: true, host: { environmentId: remoteId, projectId: state.projects[1]!.id } },
+    ]);
+  });
+
+  it("keeps the original shared host when it goes offline and allows disabling from Home", async () => {
+    const { routing, captain } = setupCoordinator();
+    state.offline = true;
+    const host = { environmentId: remoteId, projectId: captain.projectId! };
+    appAtomRegistry.update(routing, (current) => ({
+      ...current,
+      workers: current.workers.map((worker) =>
+        worker.environmentId === remoteId ? { ...worker, online: false, eligible: false } : worker,
+      ),
+      coordinators: [
+        {
+          key: coordinatorRepositoryKey(state.projects[0]!)!,
+          enabled: true,
+          host,
+          members: [host],
+          threadId: captain.threadId,
+        },
+      ],
+    }));
+    await using screen = await mountPanel({ machine: primaryId });
+    const disable = page.getByRole("button", { name: "Disable coordinator" });
+    await expect.element(disable).toBeEnabled();
+    expect(screen.container.textContent).toContain("Unavailable");
+    await expect
+      .element(page.getByRole("link", { name: "Open conversation" }))
+      .not.toBeInTheDocument();
+    await userEvent.click(disable);
+    await expect.element(page.getByRole("button", { name: "Share coordinator" })).toBeDisabled();
+    expect(state.ensure).not.toHaveBeenCalled();
+    expect(appAtomRegistry.get(routing).coordinators).toMatchObject([
+      { host, threadId: captain.threadId, enabled: false },
+    ]);
+  });
+
+  it("waits for explicit confirmation before replacing a deleted coordinator", async () => {
+    const { captain, routing } = setupCoordinator();
+    state.ensure.mockReturnValueOnce(
+      Effect.fail(
+        new HomeUnavailableError({
+          message: "The coordinator was deleted.",
+          deletedCoordinator: captain.threadId,
+        }),
+      ),
+    );
+    const replacement = ThreadId.make("captain:replacement");
+    state.ensure.mockReturnValueOnce(
+      Effect.succeed({ ...captain, threadId: replacement, replacesThreadId: captain.threadId }),
+    );
+    await using _screen = await mountPanel();
+    await userEvent.click(page.getByRole("button", { name: "Share coordinator" }));
+    const confirm = page.getByRole("button", { name: "Replace deleted coordinator" });
+    await expect.element(confirm).toBeVisible();
+    expect(appAtomRegistry.get(routing).coordinators).toMatchObject([
+      { enabled: false, threadId: null },
+    ]);
+    expect(state.ensure).toHaveBeenCalledOnce();
+    await userEvent.click(confirm);
+    await expect.element(page.getByRole("button", { name: "Disable coordinator" })).toBeVisible();
+    expect(appAtomRegistry.get(routing).coordinators).toMatchObject([
+      { enabled: true, threadId: replacement },
+    ]);
+  });
+
+  it("points to Home setup without enabling anything when Home is off", async () => {
+    setup();
+    await using screen = await mountPanel();
+    expect(screen.container.textContent).toContain("Turn on Home");
+    await expect
+      .element(page.getByRole("button", { name: "Share coordinator" }))
+      .not.toBeInTheDocument();
+    await userEvent.click(page.getByRole("link", { name: "Home settings" }));
+    await vi.waitFor(() => expect(screen.router.state.location.pathname).toBe("/settings/home"));
+    expect(state.configure).not.toHaveBeenCalled();
+    expect(state.ensure).not.toHaveBeenCalled();
+  });
+
+  it("does not start a second chat when the existing host loses write access", async () => {
+    setupCoordinator();
+    await using screen = await mountPanel();
+    const share = page.getByRole("button", { name: "Share coordinator" });
+    await expect.element(share).toBeEnabled();
+    await grant(remoteId, AsyncResult.success(session([AuthOrchestrationReadScope])));
+    await expect.element(share).toBeDisabled();
+    expect(screen.container.textContent).toContain("Builder on remote");
+    await expect.element(page.getByRole("link", { name: "Open conversation" })).toBeVisible();
+    await grant(
+      primaryId,
+      AsyncResult.success({
+        ...session([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+        permissions: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+      }),
+    );
+    await expect.element(share).not.toBeInTheDocument();
+    expect(state.configure).not.toHaveBeenCalled();
+    expect(state.ensure).not.toHaveBeenCalled();
+  });
+
+  it("does not offer a coordinator in Scratch", async () => {
+    setupCoordinator();
+    state.projects = [{ ...state.projects[0]!, isScratch: true }];
+    await using screen = await mountPanel();
+    expect(screen.container.textContent).not.toContain("Project coordinator");
+    expect(state.configure).not.toHaveBeenCalled();
+  });
+
+  it("does not offer a coordinator for an archived project", async () => {
+    setupCoordinator();
+    state.projects = state.projects.map((p) => ({ ...p, archivedAt: "2026-10-02T00:00:00.000Z" }));
+    await using screen = await mountPanel();
+    expect(screen.container.textContent).not.toContain("Project coordinator");
+    expect(state.configure).not.toHaveBeenCalled();
+  });
+});
 
 describe("project organization", () => {
   it("archives the checkout on every machine while one machine is picked", async () => {

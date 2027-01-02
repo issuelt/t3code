@@ -160,6 +160,7 @@ export interface ThreadActionMenuState {
   readonly canTurnIntoProject?: boolean;
   /** Active Home thread: hides normal thread lifecycle/git actions and offers Start fresh. */
   readonly isHome?: boolean;
+  readonly canStartFresh?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
 }
@@ -448,6 +449,16 @@ export function buildSidebarThreadMenuItems(
   state: SidebarThreadMenuState,
   resolve: MessageResolver = mSource,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  if (state.isHome)
+    return buildThreadActionMenuItems(
+      {
+        ...state,
+        canStartFresh: false,
+        autoSettleEnabled: false,
+        supports: { ...state.supports, autoSettleOptOut: false },
+      },
+      resolve,
+    );
   const status: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...(state.supports.pinning
       ? [
@@ -658,12 +669,16 @@ export function buildThreadActionMenuItems(
             { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
           ],
         },
-        {
-          id: "start-fresh",
-          label: resolve(msg("Start fresh")),
-          icon: "refresh-cw",
-          separatorBefore: true,
-        },
+        ...(state.canStartFresh === false
+          ? []
+          : [
+              {
+                id: "start-fresh" as const,
+                label: resolve(msg("Start fresh")),
+                icon: "refresh-cw",
+                separatorBefore: true,
+              },
+            ]),
       ]
     : [
         // The way back leads a popped-out thread's menu.

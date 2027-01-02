@@ -604,6 +604,16 @@ it.layer(NodeServices.layer)("Private consultations", (it) => {
           .set({ threadId, captain: { ...captain, name: "changed" }, homeAppearance: true })
           .pipe(Effect.flip);
         expect((yield* service.list()).captains).toMatchObject([{ threadId, name: captain.name }]);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE captains SET role='technical' WHERE thread_id=${threadId}`;
+        const denied = yield* service
+          .consult(linkedHome, {
+            threadId,
+            message: "remote",
+            clientRequestId: "remote-technical",
+          })
+          .pipe(Effect.flip);
+        expect(denied.message).toContain("Technical CoS belongs to the current Home");
         expect(prompts).toEqual([]);
       }).pipe(Effect.provide(layer));
     },

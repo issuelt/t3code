@@ -1,6 +1,6 @@
 import { getThemeColorsForAppearance, T3_CHAT_THEME } from "@t3tools/shared/themePalettes";
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_WIDGET_CONFIGURATION } from "@t3tools/client-runtime/usage-widget-preferences";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
@@ -48,10 +48,19 @@ describe("decodePreferences", () => {
     });
   });
 
+  it("ignores .246 host choices and incomplete references", () => {
+    expect(
+      decodePreferences(JSON.stringify({ homeHost: "old", homeOwner: { environmentId: "old" } })),
+    ).toEqual(DEFAULT_PREFERENCES);
+  });
+
   it("round-trips what it writes", () => {
     const preferences = {
       language: "de",
-      homeHost: EnvironmentId.make("personal-host"),
+      homeOwner: {
+        environmentId: EnvironmentId.make("personal-host"),
+        threadId: ThreadId.make("home:original"),
+      },
       theme: "light",
       lightThemeId: "grove",
       darkThemeId: "custom:mine",

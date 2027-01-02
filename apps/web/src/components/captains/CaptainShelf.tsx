@@ -24,6 +24,7 @@ import {
   type CoordinatorRecovery,
   type CoordinatorProject,
 } from "@t3tools/client-runtime/state/coordinators";
+import { homeSelectionAtom } from "~/state/homeSelection";
 import { environmentServerConfigsAtom } from "~/state/server";
 import { useEnvironmentScope, useEnvironmentsWithScope } from "~/state/session";
 
@@ -226,9 +227,8 @@ function Roster({
   projectId,
   groups,
   technical,
-  hostLabel,
-  expanded = true,
-  unavailable = false,
+  specialistsOnly = false,
+  technicalId,
   modern,
   controls,
   active,
@@ -239,9 +239,8 @@ function Roster({
   projectId?: ProjectId;
   groups: readonly CoordinatorProject[];
   technical?: boolean;
-  hostLabel?: string;
-  expanded?: boolean;
-  unavailable?: boolean;
+  specialistsOnly?: boolean;
+  technicalId?: ThreadId | undefined;
   modern: boolean;
   controls?: React.ReactNode;
 }) {
@@ -315,37 +314,38 @@ function Roster({
   }, [owner, sidebarVisible, read, projectId, query.isPending, refresh]);
   if (!read) return null;
   const role = technical ? "technical" : null;
-  const builtin = role && captains.find((c) => c.role === role);
-  const previousTechnical =
-    home && hostLabel && !role && captains.find((c) => c.role === "technical");
-  const { profiles, history, elected } = partitionCaptains(captains, groups, () => !modern);
-  // Expanded projects already show their own Activity button.
-  const activity = expanded ? history : [...history, ...elected.filter((c) => c.privateDecision)];
-  const activityProfiles = (
-    projectId
-      ? elected.filter((c) => c.projectId === projectId)
-      : previousTechnical
-        ? [previousTechnical, ...activity]
-        : activity
-  ).filter(
-    (c) =>
-      expanded ||
-      c.privateDecision ||
-      (active?.environmentId === environmentId && active.threadId === c.threadId),
-  );
+  const builtin =
+    role &&
+    captains.find(
+      (c) => c.role === role && c.pinned && (!technicalId || c.threadId === technicalId),
+    );
+
+  const { profiles } = partitionCaptains(captains, groups, () => !modern);
   const visible = profiles.filter(
     (c) =>
-      (!modern && (!home || c.role !== "technical")) ||
-      (projectId
-        ? c.projectId === projectId && c.role !== "technical" && !c.pinned
-        : c.pinned && c.role !== "technical"),
+      (!specialistsOnly || c.role === "specialist") &&
+      ((!modern && c.role !== "technical") ||
+        (projectId
+          ? c.projectId === projectId && c.role !== "technical" && !c.pinned
+          : c.pinned && c.role === "specialist")),
   );
   const pending =
-    !projectId && home && modern
-      ? profiles.filter((c) => c.privateDecision && !c.pinned && c.role !== "technical")
+    !projectId && !specialistsOnly && home && modern
+      ? profiles.filter((c) => c.privateDecision && !c.pinned && c.role === "specialist")
       : [];
   const openRole = async () => {
-    if (opening || !role) return;
+    if (opening || !role || !localHome) return;
+    const {
+      home: selectedHome,
+      technical: selectedTechnical,
+      technicalReady,
+    } = appAtomRegistry.get(homeSelectionAtom);
+    if (!selectedHome || scopedThreadKey(selectedHome) !== scopedThreadKey(localHome)) return;
+    if (!technicalReady || selectedTechnical?.threadId !== technicalId) return;
+    if (selectedTechnical) {
+      open(selectedTechnical);
+      return;
+    }
     setOpening(true);
     setError(null);
     const result = await ensure({
@@ -358,7 +358,15 @@ function Roster({
       return;
     }
     refresh();
-    open(scopeThreadRef(environmentId, result.value.threadId));
+    const latest = appAtomRegistry.get(homeSelectionAtom);
+    if (
+      result.value.environmentId === environmentId &&
+      result.value.role === role &&
+      latest.home &&
+      scopedThreadKey(latest.home) === scopedThreadKey(localHome) &&
+      (!latest.technical || latest.technical.threadId === result.value.threadId)
+    )
+      open(scopeThreadRef(environmentId, result.value.threadId));
   };
   const renderCaptain = (c: Captain) => {
     const inspect = () => {
@@ -392,15 +400,7 @@ function Roster({
       </div>
     );
   };
-  if (
-    !leader &&
-    !controls &&
-    !role &&
-    !activityProfiles.length &&
-    !pending.length &&
-    !visible.length &&
-    (!projectId || !write)
-  )
+  if (!leader && !controls && !role && !pending.length && !visible.length && (!projectId || !write))
     return null;
   return (
     <section
@@ -441,25 +441,10 @@ function Roster({
           <T>Retry</T>
         </Button>
       )}
-      {unavailable && (
-        <div className="flex items-center gap-3 px-2 py-1.5">
-          <CaptainPortrait
-            size={48}
-            shape="disk"
-            color="#8cbcff"
-            face="pixel"
-            status="unavailable"
-          />
-          <span className="flex min-w-0 flex-col">
-            <span className="truncate text-sm font-semibold">{gt`Technical CoS`}</span>
-            <Status status="unavailable" />
-          </span>
-        </div>
-      )}
       {role &&
         (builtin
           ? renderCaptain(builtin)
-          : canEnsure &&
+          : (technicalId || (modern && canEnsure)) &&
             query.data && (
               <button
                 type="button"
@@ -486,27 +471,6 @@ function Roster({
           {error}
         </p>
       )}
-      {activityProfiles.map((captain) => (
-        <button
-          key={captain.threadId}
-          type="button"
-          className="flex pointer-coarse:min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-start text-xs hover:bg-accent"
-          aria-description={captain.name}
-          onClick={() => {
-            setSelected(captain.threadId);
-            setView("activity");
-            refresh();
-          }}
-        >
-          <T>Activity</T>
-          <span className="min-w-0 flex-1 truncate text-muted-foreground">
-            {captain.role === "coordinator"
-              ? [captain.name, hostLabel].filter(Boolean).join("  ")
-              : hostLabel}
-          </span>
-          {captain.privateDecision && <Status status="decision" />}
-        </button>
-      ))}
       {pending.map((captain) => (
         <button
           type="button"
@@ -655,14 +619,15 @@ export function CaptainShelf({
     home && target.routing?.coordinators
       ? coordinatorProjects(all, configs, target.routing, writable)
       : [];
+  const enabledGroups = groups.filter((g) => g.route?.enabled && g.route.host && g.route.threadId);
   if (!home && target.conflict)
-    return host ? null : (
+    return (
       <Link className="mx-3 p-2 text-sm" to="/settings/home">
-        <T>Home host</T>
+        <T>Review Home conversations</T>
       </Link>
     );
   if (!supported.length && !target.choices.length) return null;
-  const showProjects = !!home && (groups.length > 0 || supported.length > 1);
+  const showProjects = !!home && enabledGroups.length > 0;
   return (
     <RowsContext value={rows}>
       <div className="mb-1 max-h-[min(51dvh,24rem)] shrink-0 overflow-y-auto">
@@ -672,13 +637,12 @@ export function CaptainShelf({
             key={JSON.stringify([e.environmentId, home?.environmentId, home?.threadId])}
             {...props}
             home={home}
-            expanded={expanded || !showProjects}
             groups={groups}
             environmentId={e.environmentId}
             modern={modern && !!e.serverConfig?.environment.capabilities.captainProjects}
-            technical={modern && !!home && e.environmentId === technical}
-            hostLabel={e.label}
-            unavailable={modern && e.environmentId === host && technical === null}
+            technical={!!home && e.environmentId === host && target.technicalReady}
+            specialistsOnly={e.environmentId !== host}
+            technicalId={technical?.threadId}
             controls={e.environmentId === host ? controls : null}
           />
         ))}
@@ -696,10 +660,10 @@ export function CaptainShelf({
             <T>Projects</T>
           </Button>
         )}
-        {home && target.routing?.coordinators && groups.length > 0 && (
+        {home && target.routing?.coordinators && enabledGroups.length > 0 && (
           <ProjectCaptains
             expanded={expanded}
-            groups={groups}
+            groups={enabledGroups}
             key={scopedThreadKey(home)}
             {...props}
             target={target}

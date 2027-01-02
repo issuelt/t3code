@@ -9,6 +9,8 @@ import type { WorkflowRun } from "@t3tools/contracts/workflow";
 import { useGT, T } from "gt-react";
 import { HistoryIcon } from "lucide-react";
 import { lazy, Suspense, useState, useRef } from "react";
+import { homeSelectionAtom } from "../../state/homeSelection";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { homeEnvironment } from "../../state/home";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
@@ -29,6 +31,64 @@ const WorkflowQuestionCard = lazy(async () => ({
 }));
 
 export function HomeActivity({ threadRef }: { threadRef: ScopedThreadRef }) {
+  const { environmentId, threadId } = threadRef;
+  const same = (ref: ScopedThreadRef) =>
+    ref.environmentId === environmentId && ref.threadId === threadId;
+  const selection = useAtomValue(homeSelectionAtom);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const enable = useAtomCommand(homeEnvironment.enable, { reportFailure: false });
+  if (selection.home && same(selection.home)) return <OwnerActivity threadRef={threadRef} />;
+  if (!selection.claims.some(same)) return null;
+  const claim = async () => {
+    if (busy || !appAtomRegistry.get(homeSelectionAtom).claims.some(same)) return;
+    setBusy(true);
+    const result = await enable({ environmentId, input: { claimThreadId: threadId } });
+    setBusy(false);
+    setError(result._tag === "Failure");
+    if (result._tag === "Success") setConfirm(false);
+  };
+  return (
+    <>
+      <Button size="sm-touch" variant="outline" onClick={() => setConfirm(true)}>
+        <T>Use this Home</T>
+      </Button>
+      <Dialog open={confirm} onOpenChange={setConfirm}>
+        <DialogPopup>
+          <DialogHeader>
+            <DialogTitle>
+              <T>Use this Home?</T>
+            </DialogTitle>
+            <DialogDescription>
+              <T>
+                Use this conversation and its Technical CoS on your connected devices. Other
+                conversations stay separate.
+              </T>
+            </DialogDescription>
+          </DialogHeader>
+          {error && (
+            <DialogPanel>
+              <p role="alert">
+                <T>Could not turn on Home</T>
+              </p>
+            </DialogPanel>
+          )}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setConfirm(false)}>
+              <T>Cancel</T>
+            </Button>
+            <Button disabled={busy} onClick={() => void claim()}>
+              <T>Confirm</T>
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+}
+
+function OwnerActivity({ threadRef }: { threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const hosts = useEnvironmentIdentities();
   const [open, setOpen] = useState(false);

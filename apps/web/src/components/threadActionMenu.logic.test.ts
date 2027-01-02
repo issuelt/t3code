@@ -83,6 +83,14 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
   });
 
+  it("keeps non-owner Home history private and prevents starting a fresh Home there", () => {
+    const history = { ...baseState, isHome: true, canStartFresh: false, canShareWithGuest: true };
+    const sidebar = buildSidebarThreadMenuItems({ ...history, confirmsDelete: true });
+    for (const menu of [sidebar, buildThreadActionMenuItems(history)]) {
+      expect(menu.map((item) => item.id)).toEqual(["mark-unread", "copy-thread", "copy"]);
+    }
+  });
+
   it("shows only Home-appropriate controls on an active Home thread", () => {
     const items = buildThreadActionMenuItems({
       ...baseState,

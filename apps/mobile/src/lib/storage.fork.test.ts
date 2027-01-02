@@ -1,3 +1,4 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { beforeEach, describe, expect, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => {
@@ -124,20 +125,26 @@ describe("mobile connection storage (fork preferences)", () => {
     vi.clearAllMocks();
   });
 
-  effectIt.effect("keeps a removed Home host cleared after saving project grouping", () =>
+  effectIt.effect("ignores .246 host choices and retains only a verified Home conversation", () =>
     Effect.gen(function* () {
       mocks.setPreferencesJson(JSON.stringify({ homeHost: "previous" }), 10);
-      expect((yield* loadPreferences).homeHost).toBe("previous");
-      yield* savePreferencesPatch({ homeHost: null });
+      expect(yield* loadPreferences).toEqual({});
+      const homeOwner = {
+        environmentId: EnvironmentId.make("owner"),
+        threadId: ThreadId.make("home:established"),
+      };
+      yield* savePreferencesPatch({ homeOwner });
+      expect(yield* loadPreferences).toEqual({ homeOwner });
+      yield* savePreferencesPatch({ homeOwner: null });
       const saved = yield* savePreferencesPatch({ projectGroupingMode: "separate" });
-      expect(saved).toEqual({ homeHost: null, projectGroupingMode: "separate" });
+      expect(saved).toEqual({ homeOwner: null, projectGroupingMode: "separate" });
       expect(yield* loadPreferences).toEqual(saved);
     }).pipe(Effect.provide(PreferencesLayer)),
   );
 
-  effectIt.effect("ignores an invalid saved Home host", () =>
+  effectIt.effect("ignores an incomplete saved Home conversation", () =>
     Effect.gen(function* () {
-      mocks.setPreferencesJson(JSON.stringify({ homeHost: false }), 10);
+      mocks.setPreferencesJson(JSON.stringify({ homeOwner: { environmentId: "incomplete" } }), 10);
       expect(yield* loadPreferences).toEqual({});
     }).pipe(Effect.provide(PreferencesLayer)),
   );

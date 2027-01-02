@@ -8,12 +8,16 @@ settings and the drafts. One file cannot be read at first, so Nitro has to say s
 the next launch. Step 14 repeats the update with a damaged settings database.
 Steps p1 to p4 run before the update: a paired computer stays paired and listed when one address's
 pairing ends, the server or the phone restarts, or Android's Keystore does not answer.
+The final checks pair three isolated Homes and open their shared shortcuts after a cold start.
+When Android permits the update, the signed .246 app does the pairing before Nitro replaces it.
 
 Usage: emulator_test.py <nitro.apk> <old-app.apk> <out-dir> <pairing-url> <server-base-dir>
 """
 
 import collections
+import contextlib
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -130,6 +134,17 @@ def type_text(value):
     adb("shell", "input", "text", value.replace(" ", "%s"))
 
 
+def enter_pairing(fields, address, token):
+    for field, value in zip(fields, (address, token)):
+        tap(field)
+        time.sleep(1)
+        try:
+            adb("shell", "input", "text", value)
+        except (RuntimeError, subprocess.SubprocessError):
+            raise RuntimeError("Could not enter pairing details") from None
+        time.sleep(1)
+
+
 def send_button():
     """The send button has no accessibility label: it is the rightmost clickable view in the composer."""
     root = dump()
@@ -184,13 +199,9 @@ deadline = time.time() + 30
 while time.time() < deadline and len(fields) < 2:
     fields = [n for n in dump().iter("node") if "EditText" in n.get("class", "")]
     time.sleep(1)
-for field, value in zip(fields, (host, code)):
-    tap(field)
-    time.sleep(1)
-    adb("shell", "input", "text", value)
-    time.sleep(1)
 shot("02a-form")
 dump("02a-form")
+enter_pairing(fields, host, code)
 add = None
 paired = None
 for _ in range(4):
@@ -202,6 +213,8 @@ for _ in range(4):
     if paired is not None:
         break
 time.sleep(3)
+if paired is None and len(editors(package=NITRO)) >= 2:
+    adb("shell", "am", "force-stop", NITRO)
 record(2, "02-paired", paired is not None,
        f"fields={len(fields)}; thread list after pairing={'shown' if paired is not None else 'missing'}; texts={all_texts()[:20]}")
 
@@ -719,8 +732,8 @@ def on_home_screen(pattern, seconds=30):
         time.sleep(3)
 
 
-def fixture_database():
-    return sqlite3.connect(os.path.join(server_base, "userdata", "statev2.sqlite"), timeout=20)
+def fixture_database(base=server_base):
+    return sqlite3.connect(os.path.join(base, "userdata", "statev2.sqlite"), timeout=20)
 
 
 def latest_run(thread):
@@ -1224,13 +1237,9 @@ def upgrade_checks():
         if step is not None:
             tap(step)
         time.sleep(3)
-    for field, value in zip(fields, (fork_host, fork_code)):
-        tap(field)
-        time.sleep(1)
-        adb("shell", "input", "text", value)
-        time.sleep(1)
     shot("08a-fork-form")
     dump("08a-fork-form")
+    enter_pairing(fields, fork_host, fork_code)
     title = None
     for _ in range(4):
         if len(fields) < 2 or not tap_action("Add environment", FORK):
@@ -1262,8 +1271,9 @@ def upgrade_checks():
             type_text(DRAFT)
             time.sleep(2)
             typed = find(DRAFT, package=FORK)
-    shot("08b-fork-draft")
-    dump("08b-fork-draft")
+    if title is not None:
+        shot("08b-fork-draft")
+        dump("08b-fork-draft")
     # The old app saves drafts 200 ms after the last edit; hide the keyboard and give it time.
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     time.sleep(4)
@@ -1272,7 +1282,8 @@ def upgrade_checks():
     if dark is not None:
         tap(dark)
         time.sleep(4)
-    shot("08-fork-paired")
+    if dark is not None:
+        shot("08-fork-paired")
     adb("shell", "am", "force-stop", FORK)
     scheme = seed_old_app()
     record(8, "08-old-app-seeded",
@@ -1392,9 +1403,9 @@ def damaged_database_check():
 SECOND_PORT = "13999"
 
 
-def phone_sessions():
+def phone_sessions(base=server_base):
     """The phone's sign-ins on the server, with the time each last opened a connection."""
-    database = fixture_database()
+    database = fixture_database(base)
     rows = database.execute("SELECT session_id, last_connected_at FROM auth_sessions "
                             "WHERE proof_key_thumbprint IS NOT NULL AND revoked_at IS NULL").fetchall()
     database.close()
@@ -1405,20 +1416,20 @@ def utc_now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def connects(since, sessions=None, seconds=90):
+def connects(since, sessions=None, seconds=90, base=server_base):
     """Waits until the phone opens a connection after `since`. A cached list would also show without one."""
     deadline = time.time() + seconds
     while time.time() < deadline:
-        for session, at in phone_sessions().items():
+        for session, at in phone_sessions(base).items():
             if (sessions is None or session in sessions) and at is not None and at > since:
                 return True
         time.sleep(2)
     return False
 
 
-def server_command(command):
-    port = str(urllib.parse.urlsplit(pairing_url.split("#", 1)[0]).port)
-    return subprocess.run(["bash", ".github/fork-nitro/server.sh", command, server_base, port],
+def server_command(command, base=server_base, port=None, *options):
+    port = port or str(urllib.parse.urlsplit(pairing_url.split("#", 1)[0]).port)
+    return subprocess.run(["bash", ".github/fork-nitro/server.sh", command, base, port, *options],
                           capture_output=True, text=True, timeout=180, check=True).stdout.strip()
 
 
@@ -1444,11 +1455,7 @@ def pairing_checks():
         tap(row)
         time.sleep(3)
     fields = editors(package=NITRO)
-    for field, value in zip(fields, (f"127.0.0.1:{SECOND_PORT}", code)):
-        tap(field)
-        time.sleep(1)
-        adb("shell", "input", "text", value)
-        time.sleep(1)
+    enter_pairing(fields, f"127.0.0.1:{SECOND_PORT}", code)
     since = utc_now()
     second = set()
     for _ in range(3):
@@ -1458,7 +1465,8 @@ def pairing_checks():
         if second:
             break
     added = bool(second) and connects(since, second, 60)
-    shot("p1a-second-address")
+    if added and not editors(package=NITRO):
+        shot("p1a-second-address")
     adb("shell", "am", "force-stop", NITRO)
     time.sleep(2)
     database = fixture_database()
@@ -1527,7 +1535,241 @@ def pairing_checks():
            f"reconnected={back}; texts={all_texts()[:20]}")
 
 
-for step, checks in (("pairing", pairing_checks), ("upgrade", upgrade_checks), ("damaged database", damaged_database_check)):
+BASELINE = "0.1.19-nightly.20270102.246"
+BASELINE_SHA256 = "986def4a8dd022c232effdb101cc3834af7e2106086ced5878305f3c746a98c3"
+SHORTCUTS = {
+    "Home": "Blue ledger 7241",
+    "Technical CoS": "Blue blueprint 8512",
+    "Harbor": "Blue manifest 3693",
+}
+EXPECTED_ACTIVITY_BUTTONS = frozenset({
+    "Private activity Technical CoS",
+    "Private activity Harbor",
+})
+
+
+def standalone_activity_rows(root, *, allow_expected=True):
+    allowed = EXPECTED_ACTIVITY_BUTTONS if allow_expected else frozenset()
+    return [
+        node for node in root.iter("node")
+        if node.get("package") == NITRO
+        and (
+            (node.get("text") or "") in ("Private activity", "Activity")
+            or ("Private activity" in (node.get("text") or "")
+                and (node.get("text") or "") not in allowed)
+        )
+    ]
+
+
+def installed_nitro():
+    package = adb("shell", "dumpsys", "package", NITRO)
+    return (int(re.search(r"versionCode=(\d+)", package).group(1)),
+            re.search(r"versionName=(\S+)", package).group(1))
+
+
+def install_baseline(folder):
+    apk = f"T3-Code-{BASELINE}-android.apk"
+    path = os.path.join(folder, apk)
+    url = f"https://github.com/issuelt/t3code/releases/download/v{BASELINE}/{apk}"
+    subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", path, url], timeout=180, check=True)
+    with open(path, "rb") as handle:
+        if hashlib.file_digest(handle, "sha256").hexdigest() != BASELINE_SHA256:
+            raise RuntimeError("Unexpected .246 APK digest")
+    adb("install", path)
+    if installed_nitro() != (246, BASELINE):
+        raise RuntimeError("The signed .246 baseline was not installed")
+
+
+def pair_home(base, url, first):
+    if first:
+        launch()
+        local = wait_for("^Connect locally instead$", 60, package=NITRO)
+        if local is None:
+            raise RuntimeError("Missing first-launch pairing action")
+        tap(local)
+    else:
+        open_link("connections/new")
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        fields = editors(package=NITRO)
+        if len(fields) == 2:
+            break
+        dismiss_permission_prompts()
+    else:
+        raise RuntimeError("Missing pairing fields")
+    address, token = url.removeprefix("http://").split("/#token=", 1)
+    enter_pairing(fields, address, token)
+    since = utc_now()
+    if not tap_action("Add environment", NITRO) or not connects(since, base=base):
+        raise RuntimeError("Fixture did not connect")
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        root = dump()
+        page = find(r"^Search threads$|^Environments$|^Settings$", root, package=NITRO)
+        if page is not None and len(editors(root, NITRO)) < 2:
+            return
+        dismiss_permission_prompts()
+    raise RuntimeError("Pairing form did not close")
+
+
+def shortcut_rows(root):
+    rows = {title: [] for title in SHORTCUTS}
+    for node in root.iter("node"):
+        if node.get("package") != NITRO:
+            continue
+        for title in rows:
+            if title in (node.get("text"), node.get("content-desc")):
+                rows[title].append(node)
+    # Ordinary thread rows may repeat the project name. Only the opted-in row has this action.
+    actions = [bounds(n) for n in root.iter("node") if n.get("package") == NITRO
+               and "Private activity Harbor" in (n.get("text"), n.get("content-desc"))]
+    rows["Harbor"] = [node for node in rows["Harbor"]
+                      if any(top <= (bounds(node)[1] + bounds(node)[3]) // 2 <= bottom
+                             for _, top, _, bottom in actions)]
+    return rows
+
+
+def shared_rows():
+    deadline = time.time() + 60
+    while True:
+        rows = shortcut_rows(dump())
+        if all(rows.values()) or time.time() >= deadline:
+            return rows
+
+
+def opened_message(marker):
+    deadline = time.time() + 45
+    while time.time() < deadline:
+        root = dump()
+        if (find(marker, root, exact=True, package=NITRO) is not None
+                and find("Copy message", root, exact=True, package=NITRO) is not None):
+            return True
+    return False
+
+
+def shared_home_checks():
+    candidate = installed_nitro()
+    # PR version codes are workflow run numbers. Android rejects a signed release downgrade.
+    upgrade = candidate[0] >= 246
+    if not upgrade and not candidate[1].startswith("0.0.0-pr."):
+        raise RuntimeError("A release candidate must update .246 in place")
+    with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as cleanup:
+        adb("uninstall", NITRO)
+        if upgrade:
+            install_baseline(folder)
+        else:
+            adb("install", nitro_apk)
+        sessions = {}
+        for index, machine in enumerate(("Amber", "Blue", "Green")):
+            base = os.path.join(folder, machine)
+            port = str(13801 + index)
+            cleanup.callback(server_command, "stop", base, port)
+            url = server_command("start", base, port, machine).splitlines()[-1]
+            pair_home(base, url, index == 0)
+            sessions[base] = set(phone_sessions(base))
+
+        adb("shell", "am", "force-stop", NITRO)
+        with open(os.path.join(folder, "Amber", "userdata", "environment-id")) as handle:
+            stale = handle.read().strip()
+        prefs = nitro_file("preferences.json")
+        prefs.pop("homeOwner", None)
+        prefs["homeHost"] = stale
+        write_root(f"{OLD_FILES}/preferences.json", json.dumps(prefs).encode())
+        if nitro_file("preferences.json") != prefs:
+            raise RuntimeError("Could not stage the stale .246 preference")
+        if upgrade:
+            adb("install", "-r", nitro_apk)
+        if installed_nitro() != candidate:
+            raise RuntimeError("Candidate APK did not replace the baseline")
+        since = utc_now()
+        launch()
+        connected = sum(connects(since, ids, base=base) for base, ids in sessions.items())
+        rows = shared_rows()
+        counts = {title: len(nodes) for title, nodes in rows.items()}
+        private_activity = standalone_activity_rows(dump())
+        source = "signed .246 upgrade" if upgrade else "fresh PR below version code 246, no upgrade"
+        unique = all(n == 1 for n in counts.values()) and not private_activity
+        record("shared-home", "s1-shared-home", connected == 3 and unique,
+               f"{source}; candidate={candidate}; stale host=Amber; reconnected={connected}/3; rows={counts}; privateActivity={[n.get('text') for n in private_activity]}")
+        if not unique:
+            return
+        for index, (label, marker) in enumerate(SHORTCUTS.items(), 2):
+            if index > 2:
+                adb("shell", "input", "keyevent", "KEYCODE_BACK")
+                rows = shared_rows()
+            opened = False
+            if len(rows[label]) == 1:
+                tap(rows[label][0])
+                opened = opened_message(marker)
+            record(f"shared-{index}", f"s{index}-shared-thread", opened,
+                   f"{label} opened existing message {marker}={opened}")
+
+        # Stop Green to simulate an offline secondary peer and verify cold-start upgrade resolution.
+        server_command("stop", os.path.join(folder, "Green"), "13803")
+        adb("shell", "am", "force-stop", NITRO)
+        prefs = nitro_file("preferences.json")
+        prefs.pop("homeOwner", None)
+        prefs["homeHost"] = stale
+        write_root(f"{OLD_FILES}/preferences.json", json.dumps(prefs).encode())
+        since = utc_now()
+        launch()
+        online = sum(
+            connects(since, sessions[os.path.join(folder, m)], base=os.path.join(folder, m))
+            for m in ("Amber", "Blue")
+        )
+        rows = shared_rows()
+        counts = {title: len(nodes) for title, nodes in rows.items()}
+        private_activity = standalone_activity_rows(dump())
+        opened = False
+        if len(rows["Home"]) == 1:
+            tap(rows["Home"][0])
+            opened = opened_message(SHORTCUTS["Home"])
+        record("shared-5", "s5-offline-peer",
+               online == 2 and all(n == 1 for n in counts.values()) and not private_activity and opened,
+               f"Green offline; reconnected={online}/2; rows={counts}; privateActivity={[n.get('text') for n in private_activity]}; opened={opened}")
+
+        # Bring Green back and stop Blue (the owner) without clearing homeOwner.
+        server_command("up", os.path.join(folder, "Green"), "13803")
+        server_command("stop", os.path.join(folder, "Blue"), "13802")
+        with open(os.path.join(folder, "Blue", "userdata", "environment-id")) as handle:
+            blue_id = handle.read().strip()
+        adb("shell", "am", "force-stop", NITRO)
+        since = utc_now()
+        launch()
+        peers_online = sum(
+            connects(since, sessions[os.path.join(folder, m)], base=os.path.join(folder, m))
+            for m in ("Amber", "Green")
+        )
+        deadline = time.time() + 45
+        while time.time() < deadline:
+            offline_root = dump()
+            if find("Home", offline_root, exact=True, package=NITRO) is not None:
+                break
+            time.sleep(1)
+        else:
+            offline_root = dump()
+        saved_owner = (nitro_file("preferences.json").get("homeOwner") or {}).get("environmentId")
+        kept_home = find("Home", offline_root, exact=True, package=NITRO) is not None
+        no_review = find("Review Home conversations", offline_root, package=NITRO) is None
+        no_activity = not standalone_activity_rows(offline_root, allow_expected=False)
+        since = utc_now()
+        server_command("up", os.path.join(folder, "Blue"), "13802")
+        owner_back = connects(since, sessions[os.path.join(folder, "Blue")],
+                              base=os.path.join(folder, "Blue"))
+        rows = shared_rows()
+        counts = {title: len(nodes) for title, nodes in rows.items()}
+        opened = False
+        if len(rows["Home"]) == 1:
+            tap(rows["Home"][0])
+            opened = opened_message(SHORTCUTS["Home"])
+        record("shared-6", "s6-offline-owner",
+               peers_online == 2 and saved_owner == blue_id and kept_home and no_review and no_activity
+               and owner_back and all(n == 1 for n in counts.values()) and opened,
+               f"Blue offline; peers={peers_online}/2; savedOwnerMatches={saved_owner == blue_id}; keptHome={kept_home}; noReview={no_review}; noActivity={no_activity}; ownerBack={owner_back}; rows={counts}; opened={opened}")
+
+
+for step, checks in (("pairing", pairing_checks), ("upgrade", upgrade_checks), ("damaged database", damaged_database_check),
+                     ("shared home", shared_home_checks)):
     try:
         checks()
     except Exception as error:  # noqa: BLE001 - every failure must still reach results.json.

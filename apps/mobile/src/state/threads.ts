@@ -1,3 +1,4 @@
+import { phoneHome } from "./home";
 import {
   createCaptainRequestAtoms,
   createRunningCaptainAtom,
@@ -155,13 +156,14 @@ const steadyNavigationShells = createEnvironmentThreadShellAtoms({
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 });
 export const steadyNavigationThreadShellsAtom = createListThreadShellsAtom({
+  historiesAtom: phoneHome.historiesAtom,
+  ownerAtom: phoneHome.ownerAtom,
   threadsAtom: steadyNavigationShells.navigationThreadShellsAtom,
-  settingsValueAtom: serverEnvironment.settingsValueAtom,
 });
 /** Search lists read the live rows, so a match that arrives while searching shows. */
 export const searchThreadShellsAtom = createListThreadShellsAtom({
+  ownerAtom: phoneHome.ownerAtom,
   threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
-  settingsValueAtom: serverEnvironment.settingsValueAtom,
 });
 export const { captainRequestThreadsAtom, captainRequestsAtom, shownCaptainRequestAtom } =
   createCaptainRequestAtoms({

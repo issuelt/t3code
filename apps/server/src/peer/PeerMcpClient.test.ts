@@ -459,6 +459,7 @@ it.effect.each([false, true])("keeps ambiguous captain IDs (private %s)", (isPri
     captainProjects: true,
     captainRouting: true,
     sharedCoordinators: true,
+    homeOwnership: true,
   });
   const layer = PeerMcpClient.layer.pipe(
     Layer.provideMerge(
@@ -546,6 +547,17 @@ it.effect("refuses private payloads before transport on old or restricted links"
         access: "full-access",
         capabilities: { captains: true },
         calls: [{ tool: "t3_captain", arguments: {} }],
+      },
+      {
+        access: "full-access",
+        capabilities: {
+          captains: true,
+          captainHome: true,
+          captainProjects: true,
+          captainRouting: true,
+          sharedCoordinators: true,
+        },
+        calls: [{ tool: "t3_captain", arguments: { threadId: "captain", message: "secret" } }],
       },
     ] as const) {
       const box = descriptorOf("peer", "Peer");

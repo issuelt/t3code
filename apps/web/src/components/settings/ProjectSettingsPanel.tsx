@@ -41,6 +41,7 @@ import {
   ProjectFaviconPickerDialog,
 } from "./ProjectFaviconPickerDialog";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
+import { ProjectCoordinatorSettings } from "./ProjectCoordinatorSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ProjectRepositoriesSettings } from "./ProjectRepositoriesSettings";
 import { ProjectWorktreeLayoutSettings } from "./ProjectWorktreeLayoutSettings";
@@ -544,6 +545,7 @@ function ProjectDetail({
               />
             }
           />
+          <ProjectCoordinatorSettings group={group} />
           <SettingsRow
             title={gt`Project icon`}
             description={

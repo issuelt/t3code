@@ -1,4 +1,6 @@
 import { createContext, use, useEffect, useState, type ReactNode } from "react";
+import { useAtomValue } from "@effect/atom-react";
+import { homeSelectionAtom } from "~/state/homeSelection";
 import { useNavigate } from "@tanstack/react-router";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -40,10 +42,15 @@ export function Handoffs({
   running: boolean;
   children: ReactNode;
 }) {
-  const id = home && rows ? home.environmentId : null;
+  const selected = useAtomValue(
+    homeSelectionAtom,
+    (s) => !!home && !!s.home && scopedThreadKey(s.home) === scopedThreadKey(home),
+  );
+  const id = selected && home && rows ? home.environmentId : null;
   const server = useEnvironment(id);
   const read = useEnvironmentScope(id, AuthOrchestrationReadScope);
   if (
+    !selected ||
     !home ||
     !rows ||
     !read ||

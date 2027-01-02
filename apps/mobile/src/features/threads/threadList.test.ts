@@ -1633,5 +1633,23 @@ describe("thread multi-select state and bulk action planning", () => {
       "queued",
       "legacy",
     ]);
+
+    const homeThread = makeThread({
+      ...active,
+      id: ThreadId.make("home:shared"),
+      title: "Home",
+    });
+    const homePlan = plan([homeThread]);
+    expect(homePlan.settle).toEqual([]);
+    expect(homePlan.unsettle).toEqual([]);
+    expect(homePlan.snooze).toEqual([]);
+    expect(homePlan.unsnooze).toEqual([]);
+    expect(homePlan.pin).toEqual([]);
+    expect(homePlan.unpin).toEqual([]);
+    expect(homePlan.regenerateTitle).toEqual([]);
+    expect(homePlan.archive).toEqual([]);
+    expect(homePlan.delete).toEqual([]);
+    expect(homePlan.markUnread.map((thread) => thread.id)).toEqual(["home:shared"]);
+    expect(homePlan.primaryAction).toBeNull();
   });
 });

@@ -441,8 +441,10 @@ function makeMutableServerSettingsService(
   return Effect.gen(function* () {
     const settingsRef = yield* Ref.make(initial);
     const changes = yield* PubSub.unbounded<ContractServerSettings>();
+    const homeChanges = yield* PubSub.sliding<void>(1);
 
     return {
+      homeChanges,
       start: Effect.void,
       ready: Effect.void,
       getSettings: Ref.get(settingsRef),

@@ -1,4 +1,5 @@
 import { canStartCaptain } from "@t3tools/client-runtime/state/projects";
+import { isHomeThreadId } from "@t3tools/contracts/home";
 import { useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
@@ -1456,10 +1457,12 @@ function ThreadListRowView(props: ThreadRowData) {
 
   const outline = item.item.outline;
 
+  const isHome = isHomeThreadId(thread.id);
   const handleAction = (
     id: string,
     displayedPresets: RowSnoozePresets,
   ): void | Promise<boolean> => {
+    if (isHome && id !== "mark-unread" && id !== "copy-thread" && id !== "copy-thread-id") return;
     switch (id) {
       case "select":
         context.onStartMultiSelect(thread);
@@ -1621,6 +1624,15 @@ function ThreadListRowView(props: ThreadRowData) {
   };
 
   const menuItems = () => {
+    if (isHome) {
+      return [
+        ...(canMarkThreadUnread(thread)
+          ? [{ id: "mark-unread", title: m(msg("Mark unread")), image: "envelope.badge" }]
+          : []),
+        { id: "copy-thread", title: m(msg("Copy thread")), image: "text.bubble" },
+        { id: "copy-thread-id", title: m(msg("Copy thread ID")), image: "doc.on.doc" },
+      ].map(toMenuEntry);
+    }
     const swipeActions = resolveSwipeActions();
     const config = appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId);
     const sharePermitted = appAtomRegistry.get(
@@ -1693,6 +1705,7 @@ function ThreadListRowView(props: ThreadRowData) {
         context.pinningSupported,
       );
   const canSwipe =
+    !isHome &&
     (customButtons?.primary !== null || customButtons.secondary !== null) &&
     (canOperate || (triageOnly && TRIAGE_ACTION_IDS.has(resolveSwipeActions().primary)));
   const swipeActionSpecs = (): SwipeActionSpec[] => {
@@ -1731,7 +1744,7 @@ function ThreadListRowView(props: ThreadRowData) {
     return actions;
   };
 
-  const selectionMode = context.selectionMode;
+  const selectionMode = !isHome && context.selectionMode;
   const multiSelected = selectionMode && context.multiSelected;
   const renderSelectionCheckbox = (matchProjectIcon: boolean) =>
     selectionMode ? (

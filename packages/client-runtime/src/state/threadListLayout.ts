@@ -13,6 +13,7 @@ import {
   threadGroupPinTargets,
 } from "./threadGroups.ts";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { isHomeThreadId } from "@t3tools/contracts/home";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import {
   type ThreadGroup,
@@ -134,6 +135,7 @@ export function canSettleSnoozedThread(input: {
 
 export function threadTitleActions(thread: EnvironmentThreadShell, now: string) {
   if (
+    isHomeThreadId(thread.id) ||
     thread.archivedAt !== null ||
     !isListedThreadLineage(thread.lineage) ||
     isProviderNativeSubagentThread(thread.source) ||

@@ -421,6 +421,7 @@ import {
   CaptainSetInput,
   HomeActivityInput,
   HomeActivityResult,
+  HomeDisableInput,
   HomeStartFreshInput,
   HomeThreadResult,
   HomeUnavailableError,
@@ -2434,7 +2435,7 @@ const WsHomeEnableRpc = Rpc.make(WS_METHODS.homeEnable, {
 });
 
 const WsHomeDisableRpc = Rpc.make(WS_METHODS.homeDisable, {
-  payload: Schema.Struct({}),
+  payload: HomeDisableInput,
   error: Schema.Union([HomeUnavailableError, EnvironmentAuthorizationError]),
 });
 

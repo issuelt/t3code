@@ -367,7 +367,12 @@ const make = Effect.gen(function* () {
           // Older rosters combine decisions from every Home. Direct consultations already use the pair.
           (input.tool === "t3_captain" &&
             input.arguments.threadId === undefined &&
-            resolved.capabilities.captainHome !== true))
+            resolved.capabilities.captainHome !== true) ||
+          // Direct thread-ID consultations require a peer that enforces local-only Technical CoS.
+          (input.tool === "t3_captain" &&
+            input.arguments.threadId !== undefined &&
+            input.arguments.message !== undefined &&
+            resolved.capabilities.homeOwnership !== true))
       ) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",

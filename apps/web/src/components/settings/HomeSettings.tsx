@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -7,7 +7,7 @@ import {
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { createModelSelection } from "@t3tools/shared/model";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { mSource, msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
@@ -23,10 +23,10 @@ import {
   providerModelLabel,
 } from "../../providerInstances";
 import { useThreadShell } from "../../state/entities";
-import { useEnvironment, useEnvironments } from "../../state/environments";
+import { useEnvironment } from "../../state/environments";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { homeSelectionAtom, chooseHome } from "../../state/homeSelection";
-import { HomeControls, useHomeTarget } from "../captains/HomeControls";
+import { homeSelectionAtom, isPersonalHome } from "../../state/homeSelection";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { homeEnvironment } from "../../state/home";
 import { serverEnvironment, EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -46,9 +46,87 @@ const HOME_DESCRIPTION = msg(
   "An agent that can act across all your projects and linked machines. It can answer questions and approve requests for you.",
 );
 
-function ResolveHome() {
-  const target = useHomeTarget();
-  return <HomeControls target={target} />;
+function HomeHistory({
+  threadRef,
+  canDisable,
+}: {
+  threadRef: ScopedThreadRef;
+  canDisable: boolean;
+}) {
+  const gt = useGT();
+  const thread = useThreadShell(threadRef);
+  const environment = useEnvironment(threadRef.environmentId);
+  const navigate = useNavigateToThread();
+  const disable = useAtomCommand(homeEnvironment.disable, { reportFailure: false });
+  const [confirm, setConfirm] = useState(false);
+  const [pending, setPending] = useState(false);
+  const turnOff = async () => {
+    const allowed = appAtomRegistry
+      .get(homeSelectionAtom)
+      .disableable.some(
+        (ref) =>
+          ref.environmentId === threadRef.environmentId && ref.threadId === threadRef.threadId,
+      );
+    if (!allowed || pending) return;
+    setPending(true);
+    const result = await disable({
+      environmentId: threadRef.environmentId,
+      input: { expectedThreadId: threadRef.threadId },
+    });
+    setPending(false);
+    setConfirm(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      reportHomeFailure(gt`Could not turn off Home`, squashAtomCommandFailure(result));
+    }
+  };
+  return (
+    <SettingsRow
+      title={thread?.title ?? "Home"}
+      description={environment?.label}
+      control={
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void navigate(threadRef.environmentId, threadRef.threadId)}
+          >
+            <T>Open thread</T>
+          </Button>
+          {canDisable ? (
+            confirm ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={pending}
+                  onClick={() => setConfirm(false)}
+                >
+                  <T>Cancel</T>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive-outline"
+                  disabled={pending}
+                  onClick={() => void turnOff()}
+                >
+                  <T>Confirm</T>
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                variant="destructive-outline"
+                disabled={pending}
+                onClick={() => setConfirm(true)}
+              >
+                <T>Turn off</T>
+              </Button>
+            )
+          ) : null}
+        </div>
+      }
+    />
+  );
 }
 
 export function HomeSettings() {
@@ -60,56 +138,82 @@ export function HomeSettings() {
     canSetup,
     conflict,
     ids,
-    successors,
+    histories,
+    claims,
+    disableable,
+    complete,
+    ready,
   } = useAtomValue(homeSelectionAtom);
-  const { environments } = useEnvironments();
-  const retired = new Set(successors.values());
-  const alternatives = environments.filter(
-    (e) =>
-      ids.has(e.environmentId) &&
-      e.serverConfig?.settings.home.threadId &&
-      !retired.has(e.environmentId),
-  );
   const homeWorkspaceRoot = useEnvironment(environmentId)?.serverConfig?.homeWorkspaceRoot ?? null;
   const homeThreadId = home?.threadId ?? null;
   return (
     <SettingsPageContainer>
       <SettingsSection title={gt({ context: "Home settings section" })`Home`}>
-        {conflict && alternatives.some((e) => !e.serverConfig?.environment.capabilities.captainHome)
-          ? alternatives.map((e) => (
-              <SettingsRow
-                key={e.environmentId}
-                title={gt`Home host`}
-                control={
-                  <Button
-                    variant="ghost"
-                    disabled={environmentId === e.environmentId}
-                    onClick={() => chooseHome(e.environmentId)}
-                  >
-                    {e.label}
-                  </Button>
-                }
-              />
-            ))
-          : conflict && <SettingsRow title={gt`Home host`} control={<ResolveHome />} />}
+        {ready && conflict && (
+          <SettingsRow
+            {...searchableSetting("home")}
+            control={
+              !complete && (
+                <Button size="xs" variant="outline" render={<Link to="/settings/connections" />}>
+                  <T>Open Environments</T>
+                </Button>
+              )
+            }
+            description={
+              !complete
+                ? gt`Reconnect your machines to check Home ownership.`
+                : claims.length
+                  ? gt`Open the conversation you want and confirm Use this Home. Other conversations stay separate.`
+                  : disableable.length
+                    ? gt`Multiple Homes are active. Turn off an extra Home below to keep one Home across devices. Its threads stay.`
+                    : gt`Open a conversation to review it. To claim a legacy Home, update its server and check your permissions.`
+            }
+          />
+        )}
         {environmentId === null ||
         !ids.has(environmentId) ||
         homeWorkspaceRoot === null ||
         (!homeThreadId && !canSetup) ? (
-          conflict ? null : (
-            <SettingsRow {...searchableSetting("home")} description={gt`Unavailable`} />
+          ready && conflict ? null : (
+            <SettingsRow
+              {...searchableSetting("home")}
+              control={
+                !ready && (
+                  <Button size="xs" variant="outline" render={<Link to="/settings/connections" />}>
+                    <T>Open Environments</T>
+                  </Button>
+                )
+              }
+              description={
+                ready ? gt`Unavailable` : gt`Reconnect your machines to check Home ownership.`
+              }
+            />
           )
         ) : homeThreadId === null ? (
           <HomeOffRows key={environmentId} environmentId={environmentId} />
         ) : (
           <HomeOnRows
-            key={environmentId}
+            key={scopedThreadKey(scopeThreadRef(environmentId, homeThreadId))}
             environmentId={environmentId}
             threadId={homeThreadId}
             homeWorkspaceRoot={homeWorkspaceRoot}
           />
         )}
       </SettingsSection>
+      {histories.length > 0 && (
+        <SettingsSection title={gt`Home conversations`}>
+          {histories.map((ref) => (
+            <HomeHistory
+              key={scopedThreadKey(ref)}
+              threadRef={ref}
+              canDisable={disableable.some(
+                (item) =>
+                  item.environmentId === ref.environmentId && item.threadId === ref.threadId,
+              )}
+            />
+          ))}
+        </SettingsSection>
+      )}
     </SettingsPageContainer>
   );
 }
@@ -171,7 +275,6 @@ function HomeOffRows({ environmentId }: { environmentId: EnvironmentId }) {
       }
       return;
     }
-    chooseHome(environmentId);
     await navigateToThread(environmentId, result.value.threadId);
   };
 
@@ -231,6 +334,10 @@ function HomeOnRows(props: {
   );
   const startFresh = useAtomCommand(homeEnvironment.startFresh, { reportFailure: false });
   const canOperate = useAtomValue(homeEnvironment.disable.permissionAtom(environmentId));
+  const canDisable = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.homeOwnership === true,
+  );
   const disable = useAtomCommand(homeEnvironment.disable, { reportFailure: false });
   const openInEditor = useOpenInPreferredEditor(environmentId, availableEditors);
   const navigateToThread = useNavigateToThread();
@@ -246,6 +353,7 @@ function HomeOnRows(props: {
     modelSelection === null ? null : providerModelLabel(modelEntry, modelSelection.model);
 
   const runStartFresh = async () => {
+    if (!isPersonalHome({ environmentId, threadId })) return;
     setPending(true);
     const result = await startFresh({ environmentId, input: { expectedThreadId: threadId } });
     setPending(false);
@@ -259,10 +367,10 @@ function HomeOnRows(props: {
   };
 
   const turnOff = async () => {
+    if (!canDisable || !isPersonalHome({ environmentId, threadId })) return;
     setPending(true);
-    const result = await disable({ environmentId, input: {} });
+    const result = await disable({ environmentId, input: { expectedThreadId: threadId } });
     setPending(false);
-    if (result._tag === "Success") chooseHome(null);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       reportHomeFailure(gt`Could not turn off Home`, squashAtomCommandFailure(result));
     }
@@ -330,7 +438,7 @@ function HomeOnRows(props: {
           <Button
             size="sm"
             variant="destructive-outline"
-            disabled={pending || !canOperate}
+            disabled={pending || !canOperate || !canDisable}
             onClick={() => void turnOff()}
           >
             <T>Turn off</T>

@@ -1,3 +1,4 @@
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
@@ -13,7 +14,7 @@ import {
   savePreferences,
 } from "../../state/preferences.ts";
 import type { ComposerEnterBehavior, FollowUpBehavior } from "../../state/preferences.logic.ts";
-import { workspaceConnections } from "../../state/threadList.ts";
+import { phoneHome } from "../../state/home.ts";
 import { PhoneHomeSettings } from "../../../../mobile/src/features/home/CaptainMachines.tsx";
 import { useCaptainUI } from "../home/CaptainControls.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
@@ -127,9 +128,10 @@ export function GeneralScreen() {
       </GroupedSection>
       <PhoneHomeSettings
         {...ui}
-        {...workspaceConnections}
-        saved={preferences.homeHost}
-        saveHost={(homeHost) => void savePreferences({ homeHost })}
+        phoneHome={phoneHome}
+        open={(ref) =>
+          openAppLink({ kind: "thread", environmentId: ref.environmentId, threadId: ref.threadId })
+        }
       />
       <GroupedSection footer={m(msg("Used by Settings → Projects."))}>
         <ChoiceMenuRow

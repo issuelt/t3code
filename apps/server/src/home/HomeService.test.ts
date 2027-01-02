@@ -177,12 +177,44 @@ it.effect("enables one full-access Home thread and grants only that thread", () 
     const first = yield* home.enable({ modelSelection });
     const second = yield* home.enable({ modelSelection });
     expect(second.threadId).toBe(first.threadId);
+    const settings = yield* ServerSettings.ServerSettingsService;
+    expect((yield* settings.getSettings).home.ownership).toMatchObject({
+      threadId: first.threadId,
+      explicit: true,
+      established: true,
+    });
     expect(launched).toHaveLength(1);
     expect(launched[0]).toMatchObject({ runtimeMode: "full-access", projectId: homeProjectId });
     expect(yield* home.isHome(first.threadId)).toBe(true);
     expect(yield* home.isHome(ThreadId.make("other"))).toBe(false);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "claims only the existing Home and never starts or replaces a thread on a stale claim",
+  () => {
+    const { layer, launched, dispatched } = makeHome();
+    return Effect.gen(function* () {
+      const home = yield* HomeService.HomeService;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const threadId = ThreadId.make("home:legacy");
+      const legacy = { threadId, watchAll: true, watches: [] };
+      yield* settings.updateSettings({ home: legacy });
+      yield* home.enable({ claimThreadId: ThreadId.make("home:other") }).pipe(Effect.flip);
+      expect((yield* settings.getSettings).home).toEqual(legacy);
+      expect(yield* home.enable({ claimThreadId: threadId })).toEqual({ threadId });
+      expect((yield* settings.getSettings).home).toMatchObject({
+        ...legacy,
+        ownership: { threadId, explicit: true, established: true },
+      });
+      expect(launched).toHaveLength(0);
+      expect(dispatched).toHaveLength(0);
+      yield* home.disable();
+      yield* home.enable({ claimThreadId: threadId }).pipe(Effect.flip);
+      expect(launched).toHaveLength(0);
+    }).pipe(Effect.provide(layer));
+  },
+);
 
 it.effect("turning Home off revokes its reach at once", () => {
   const { layer } = makeHome();
@@ -196,7 +228,7 @@ it.effect("turning Home off revokes its reach at once", () => {
         reason: "requested",
       }),
     );
-    yield* home.disable;
+    yield* home.disable();
     expect(yield* home.isHome(threadId)).toBe(false);
     const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
     expect(settings.home).toEqual({ threadId: null, watchAll: false, watches: [] });
@@ -273,13 +305,13 @@ it.effect("turning Home off holds the old Home's queue, then stops its run", () 
   return Effect.gen(function* () {
     const home = yield* HomeService.HomeService;
     const { threadId: idle } = yield* home.enable({ modelSelection });
-    yield* home.disable;
+    yield* home.disable();
     expect(dispatched).toMatchObject([{ type: "queue.hold", threadId: idle }]);
 
     dispatched.length = 0;
     const { threadId: busy } = yield* home.enable({ modelSelection });
     running.add(busy);
-    yield* home.disable;
+    yield* home.disable();
     expect(dispatched).toMatchObject([
       { type: "queue.hold", threadId: busy },
       { type: "run.interrupt", threadId: busy, holdQueue: true },
@@ -309,6 +341,11 @@ it.effect("starting fresh moves the grant to a new thread and settles the old on
     const first = yield* home.enable({ modelSelection });
     const fresh = yield* home.startFresh({ expectedThreadId: first.threadId });
     expect(fresh.threadId).not.toBe(first.threadId);
+    const settings = yield* ServerSettings.ServerSettingsService;
+    expect((yield* settings.getSettings).home.ownership).toMatchObject({
+      threadId: fresh.threadId,
+      explicit: true,
+    });
     expect(yield* home.isHome(first.threadId)).toBe(false);
     expect(yield* home.isHome(fresh.threadId)).toBe(true);
     expect(dispatched).toMatchObject([
@@ -876,8 +913,22 @@ it.effect("expires old activity on disable", () => {
     const { threadId } = yield* home.enable({ modelSelection });
     const sql = yield* SqlClient.SqlClient;
     yield* sql`INSERT INTO home_activity(id,home_thread_id,kind,payload_json,recorded_at) VALUES('expired',${threadId},'send','{}',datetime('now','-31 days'))`;
-    yield* home.disable;
+    yield* home.disable();
     expect(yield* sql`SELECT id FROM home_activity`).toHaveLength(0);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("refuses disabling a replacement Home when expectedThreadId is stale", () => {
+  const { layer } = makeHome();
+  return Effect.gen(function* () {
+    const home = yield* HomeService.HomeService;
+    const first = yield* home.enable({ modelSelection });
+    const fresh = yield* home.startFresh({ expectedThreadId: first.threadId });
+    const rejected = yield* home.disable({ expectedThreadId: first.threadId }).pipe(Effect.flip);
+    expect(rejected.message).toContain("no longer Home");
+    expect(yield* home.isHome(fresh.threadId)).toBe(true);
+    yield* home.disable({ expectedThreadId: fresh.threadId });
+    expect(yield* home.isHome(fresh.threadId)).toBe(false);
   }).pipe(Effect.provide(layer));
 });
 

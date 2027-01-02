@@ -1,3 +1,7 @@
+import { phoneHome } from "../../state/home.ts";
+import { useCaptainUI } from "../home/CaptainControls.tsx";
+import { ProjectCoordinatorSettings } from "../../../../mobile/src/features/home/CaptainShelf.tsx";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -5,7 +9,11 @@ import {
   pickableProjectGroups,
   type ProjectGroup,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
+import {
+  isScratchProject,
+  planProjectRemoval,
+  withoutHomeProjects,
+} from "@t3tools/client-runtime/state/projects";
 import {
   runAtomCommand,
   squashAtomCommandFailure,
@@ -279,11 +287,17 @@ export function ProjectScreen() {
 }
 
 function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProject> }) {
+  const ui = useCaptainUI();
+  const configs = useAtomValue(ui.captains.configs);
   const navigation = useNavigation<Navigation>();
   const m = useMessages();
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
   const members = props.group.members.map((member) => member.project);
+  const showCoordinator = withoutHomeProjects(members, configs).some(
+    (p) =>
+      !p.archivedAt && !isScratchProject(p, configs.get(p.environmentId)?.scratchWorkspaceRoot),
+  );
   const displayName = deriveProjectGroupLabel({
     groupKey: props.group.key,
     representative: members[0]!,
@@ -407,6 +421,22 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
           onChange={(archived) => void update({ archived })}
         />
       </GroupedSection>
+      {showCoordinator ? (
+        <GroupedSection title={m(msg("Project coordinator"))}>
+          <ProjectCoordinatorSettings
+            {...ui}
+            phoneHome={phoneHome}
+            members={members}
+            open={(ref) =>
+              openAppLink({
+                kind: "thread",
+                environmentId: ref.environmentId,
+                threadId: ref.threadId,
+              })
+            }
+          />
+        </GroupedSection>
+      ) : null}
       <GroupedSection title={m(msg("Checkouts"))}>
         {members.flatMap((member) => [
           <TextBlock
