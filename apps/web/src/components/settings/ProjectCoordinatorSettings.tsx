@@ -45,11 +45,19 @@ export function ProjectCoordinatorSettings({ group }: { group: SidebarProjectSna
   const configs = useAtomValue(environmentServerConfigsAtom);
   const writable = useEnvironmentsWithScope(choices, AuthOrchestrationOperateScope);
   const canConfigure = useAtomValue(configureCaptains.permissionAtom(home?.environmentId ?? null));
-  const config = configs.get(group.environmentId);
+  const config =
+    configs.get(group.environmentId) ??
+    group.memberProjects.map((member) => configs.get(member.environmentId)).find(Boolean);
   if (
     !config ||
-    isScratchProject(group, config.scratchWorkspaceRoot) ||
-    isHomeProject(group, config.homeWorkspaceRoot)
+    group.memberProjects.some((member) => {
+      const memberConfig = configs.get(member.environmentId);
+      return (
+        memberConfig &&
+        (isScratchProject(member, memberConfig.scratchWorkspaceRoot) ||
+          isHomeProject(member, memberConfig.homeWorkspaceRoot))
+      );
+    })
   )
     return null;
   const groups =

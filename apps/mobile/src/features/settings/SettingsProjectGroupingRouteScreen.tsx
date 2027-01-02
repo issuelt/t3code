@@ -1,3 +1,4 @@
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAtomValue } from "@effect/atom-react";
@@ -14,7 +15,7 @@ import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/prefer
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
-import { workspaceConnections } from "../../state/workspace";
+import { phoneHome } from "../../state/home";
 import { PhoneHomeSettings } from "../home/CaptainMachines";
 import { useCaptainUI } from "../home/CaptainControls";
 import { LanguageSettingsSection } from "./SettingsLanguageRouteScreen";
@@ -47,6 +48,7 @@ export function SettingsProjectGroupingRouteScreen() {
   const m = useMessages();
   const insets = useSafeAreaInsets();
   const ui = useCaptainUI();
+  const selectDetail = useSelectWorkspaceDetail();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const preferencesReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
@@ -67,9 +69,13 @@ export function SettingsProjectGroupingRouteScreen() {
         {preferencesReady && (
           <PhoneHomeSettings
             {...ui}
-            {...workspaceConnections}
-            saved={preferencesResult.value.homeHost ?? null}
-            saveHost={(homeHost) => void savePreferences({ homeHost })}
+            phoneHome={phoneHome}
+            open={(ref) =>
+              selectDetail({
+                name: "Thread",
+                params: { environmentId: ref.environmentId, threadId: ref.threadId },
+              })
+            }
           />
         )}
         <SettingsSection title={gt`Project grouping`}>

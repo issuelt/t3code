@@ -1,13 +1,12 @@
 import type { CaptainRows } from "@t3tools/client-runtime/state/coordinators";
-import { useAtomSet } from "@effect/atom-react";
-import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { useAtomValue } from "@effect/atom-react";
+import { phoneHome } from "../../state/home.ts";
 import { msg } from "gt-i18n";
 import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { rosterHostAtom } from "../../../../mobile/src/features/home/captainClient.ts";
+import { HomeHistory } from "../../../../mobile/src/features/home/CaptainMachines.tsx";
 import { CaptainShelf } from "../../../../mobile/src/features/home/CaptainShelf.tsx";
 import { useAppForeground, useIsFocused } from "../../lib/screenState.ts";
 import { useCaptainUI } from "./CaptainControls.tsx";
@@ -31,14 +30,6 @@ import {
 /** A machine's Home, first in the thread list, with a dot while its machine is not connected. */
 export function HomeShortcutRow(props: {
   readonly rows: CaptainRows;
-  readonly current: null | {
-    readonly environmentId: EnvironmentId;
-    readonly threadId: ThreadId;
-    readonly label: string;
-    readonly connectionState: EnvironmentConnectionPhase;
-  };
-  readonly selected: boolean;
-  readonly expanded: boolean;
   readonly selectedKey: string | null;
   readonly sidebarPane: boolean;
 }) {
@@ -47,16 +38,10 @@ export function HomeShortcutRow(props: {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const splitRole = useSplitRole();
 
-  const selectedInSidebar = props.sidebarPane && props.selected;
-  const color = selectedInSidebar
-    ? theme.threadSelectedForeground
-    : props.sidebarPane
-      ? theme.drawerForeground
-      : theme.foreground;
   const focused = useIsFocused();
   const active = useAppForeground();
   const ui = useCaptainUI();
-  const selectHost = useAtomSet(rosterHostAtom);
+  const current = useAtomValue(phoneHome.shortcut);
 
   const open = (ref: ScopedThreadRef, title: string) => {
     const release = warmThread(ref);
@@ -67,22 +52,23 @@ export function HomeShortcutRow(props: {
     });
     setTimeout(release, 1000);
   };
-  if (!props.current)
-    return (
-      <ui.Row
-        title="Home"
-        detail={props.expanded ? ui.copy.unavailable : ui.copy.settings}
-        disabled
-      />
-    );
-  const { label, environmentId, threadId, connectionState } = props.current;
-  const home = { environmentId, threadId };
+  if (!current) return null;
+  if (current.kind === "history") return <HomeHistory {...ui} phoneHome={phoneHome} open={open} />;
+  const { ref: home, connectionState } = current;
+  const { environmentId, threadId } = home;
+  const label = "Home";
+  const selected = props.selectedKey === environmentId + ":" + threadId;
+  const selectedInSidebar = props.sidebarPane && selected;
+  const color = selectedInSidebar
+    ? theme.threadSelectedForeground
+    : props.sidebarPane
+      ? theme.drawerForeground
+      : theme.foreground;
   const connected = connectionState === "connected";
   const fallback = (
     <View {...(props.sidebarPane ? { layout: SIDEBAR_ROW_LAYOUT } : {})}>
       <Pressable
         onPress={() => {
-          selectHost(home.environmentId);
           open(home, label);
         }}
         {...(connected ? {} : { accessibilityTitle: m(msg`${{ label }}, Offline`) })}
@@ -90,7 +76,7 @@ export function HomeShortcutRow(props: {
         style={
           selectedInSidebar
             ? { background: theme.threadSelected, cornerRadius: SIDEBAR_ROW_RADIUS }
-            : props.selected
+            : selected
               ? { background: theme.splitSelection }
               : undefined
         }
@@ -121,6 +107,8 @@ export function HomeShortcutRow(props: {
       key={environmentId + ":" + threadId}
       {...ui}
       home={home}
+      technicalRef={current.technical}
+      technicalReady={current.technicalReady}
       selectedKey={props.selectedKey}
       open={open}
       label={label}

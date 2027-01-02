@@ -1,3 +1,4 @@
+import { phoneHome } from "./state/home.ts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
@@ -184,10 +185,12 @@ export function App() {
     const stopSplitSync = subscribeTabSplitLayout(syncComposeTabVisibility);
     const stopAgentRowLayout = installAgentThreadRowLayout();
     const stopMovedThreadDrafts = installMovedThreadDrafts();
+    const stopHome = phoneHome.subscribe(appAtomRegistry);
     const stopIdleThreadPages = installIdleThreadPages();
     const stopStoreUpdateChecks = installStoreUpdateChecks();
     return () => {
       stopMovedThreadDrafts();
+      stopHome();
       stopIdleThreadPages();
       stopStoreUpdateChecks();
       stopDraftFlush();

@@ -1,3 +1,4 @@
+import { phoneHome } from "./state/home";
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
 import { installThreadOutboxDelivery } from "./state/threadOutboxDelivery";
@@ -302,6 +303,7 @@ function installForegroundReturns(): () => void {
 }
 
 const appServiceDisposers = [
+  phoneHome.subscribe(appAtomRegistry),
   installUiRuntimeMemoryWarningGc(),
   installForegroundReturns(),
   subscribeComposerDraftModelReconciliation({

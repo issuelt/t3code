@@ -26,6 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -281,9 +282,17 @@ function makeHarness(options: HarnessOptions = {}) {
         IdAllocator.layer,
         options.getLaunchSettings === undefined
           ? Layer.empty
-          : Layer.mock(ServerSettings.ServerSettingsService)({
-              getSettings: options.getLaunchSettings,
-            }),
+          : (() => {
+              const getSettings = options.getLaunchSettings;
+              return Layer.unwrap(
+                Effect.map(PubSub.sliding<void>(1), (homeChanges) =>
+                  Layer.mock(ServerSettings.ServerSettingsService)({
+                    getSettings,
+                    homeChanges,
+                  }),
+                ),
+              );
+            })(),
       ),
     ),
   );

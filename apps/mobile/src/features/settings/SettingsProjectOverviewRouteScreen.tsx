@@ -1,3 +1,7 @@
+import { phoneHome } from "../../state/home";
+import { useCaptainUI } from "../home/CaptainControls";
+import { ProjectCoordinatorSettings } from "../home/CaptainShelf";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useMessages, T, useGT, plural, part } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -6,7 +10,12 @@ import { Button } from "../../components/ui/Button";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import * as Dialog from "../../components/ui/Dialog";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
+import {
+  isScratchProject,
+  planProjectRemoval,
+  withoutHomeProjects,
+} from "@t3tools/client-runtime/state/projects";
+import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -26,6 +35,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { projectEnvironment } from "../../state/projects";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentServerConfigsAtom } from "../../state/server";
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import {
@@ -151,6 +161,13 @@ function ProjectOverviewContent(props: {
   const m = useMessages();
   const gt = useGT();
   const { isRemoving, setIsRemoving, startRemoval, finishRemoval } = props;
+  const ui = useCaptainUI();
+  const configs = useAtomValue(environmentServerConfigsAtom);
+  const selectDetail = useSelectWorkspaceDetail();
+  const showCoordinator = withoutHomeProjects(props.members, configs).some(
+    (p) =>
+      !p.archivedAt && !isScratchProject(p, configs.get(p.environmentId)?.scratchWorkspaceRoot),
+  );
   const representative = props.members[0]!;
   const displayName = deriveProjectGroupLabel({
     groupKey: props.group.key,
@@ -432,6 +449,21 @@ function ProjectOverviewContent(props: {
         </SettingsSection>
       ) : null}
 
+      {showCoordinator ? (
+        <SettingsSection title={gt`Project coordinator`}>
+          <ProjectCoordinatorSettings
+            {...ui}
+            phoneHome={phoneHome}
+            members={props.members}
+            open={(ref) =>
+              selectDetail({
+                name: "Thread",
+                params: { environmentId: ref.environmentId, threadId: ref.threadId },
+              })
+            }
+          />
+        </SettingsSection>
+      ) : null}
       <SettingsSection title={gt`Checkouts`}>
         {props.members.map((member, index) => {
           const environment = props.environments.find(

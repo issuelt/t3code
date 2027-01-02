@@ -1,4 +1,5 @@
-import { HomeShortcuts, homeShortcutsAtom } from "./HomeShortcuts";
+import { phoneHome } from "../../state/home";
+import { HomeShortcuts } from "./HomeShortcuts";
 import {
   createListedThreadGroupsCache,
   createThreadGroupDestinationsCache,
@@ -654,7 +655,7 @@ export function HomeScreen(props: HomeScreenProps) {
         ? workspace.bottomClearance
         : Math.max(insets.bottom, 16, (fabTop ?? 0) + 12),
   );
-  const hasShortcut = useAtomValue(homeShortcutsAtom, (shortcuts) => shortcuts.length > 0);
+  const hasShortcut = useAtomValue(phoneHome.visible);
   const listState = homeListState({
     hasThreads: hasAnyThreads,
     hasShortcut,

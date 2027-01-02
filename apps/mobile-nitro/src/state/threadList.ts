@@ -2,14 +2,12 @@ import { groupUpdates } from "@t3tools/client-runtime/state/grouped-updates";
 import { useAtomValue } from "@effect/atom-react";
 import { deadlineStore, minuteTick } from "@t3tools/client-runtime/clock";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
-import { createHomeShortcutsAtom } from "@t3tools/client-runtime/state/home-shortcuts";
+import { environmentServerConfigsAtom, workspaceConnections } from "./environments.ts";
+export { environmentServerConfigsAtom, workspaceConnections };
 import { withoutHomeProjects } from "@t3tools/client-runtime/state/projects";
 import { createOrchestrationEnvironmentAtoms } from "@t3tools/client-runtime/state/orchestration";
 import { createEnvironmentSummaryAtoms } from "@t3tools/client-runtime/state/presentation";
-import {
-  createEnvironmentServerConfigsAtom,
-  createEnvironmentShellSummaryAtom,
-} from "@t3tools/client-runtime/state/shell";
+import { createEnvironmentShellSummaryAtom } from "@t3tools/client-runtime/state/shell";
 import { nextSnoozeWakeAfter } from "@t3tools/client-runtime/state/thread-list";
 import { createThreadListEnvironmentsAtom } from "@t3tools/client-runtime/state/thread-list-environments";
 import {
@@ -23,7 +21,6 @@ import {
   type ThreadSearchScope,
 } from "@t3tools/client-runtime/state/thread-search";
 import {
-  createWorkspaceConnectionAtoms,
   isEnvironmentShellPending,
   projectWorkspaceState,
 } from "@t3tools/client-runtime/state/workspace";
@@ -40,12 +37,7 @@ import { useSyncExternalStoreWhileVisible } from "../lib/useAtomValueWhileVisibl
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { environmentSession, serverEnvironment, sessionHasScope } from "./server.ts";
-import {
-  environmentProjects,
-  environmentThreadShells,
-  olderSettledThreads,
-  threadFamilies,
-} from "./threads.ts";
+import { environmentProjects, olderSettledThreads, threadFamilies } from "./threads.ts";
 
 export interface OperateScopeState {
   readonly canOperate: boolean;
@@ -68,11 +60,6 @@ export const environmentOperateScopesAtom = Atom.make((get) => {
 
 /** For the list, which redraws once for machines whose sessions load together. */
 export const shownEnvironmentOperateScopesAtom = groupUpdates(environmentOperateScopesAtom);
-
-export const environmentServerConfigsAtom = createEnvironmentServerConfigsAtom({
-  catalogValueAtom: environmentCatalog.catalogValueAtom,
-  serverConfigValueAtom: serverEnvironment.configValueAtom,
-});
 
 let previousThreadGroupEnvironmentIds: ReadonlySet<EnvironmentId> = new Set();
 /**
@@ -101,24 +88,10 @@ export const threadListEnvironmentsAtom = createThreadListEnvironmentsAtom(
   connectedEnvironmentIdsAtom,
 );
 
-export const workspaceConnections = createWorkspaceConnectionAtoms({
-  catalogValueAtom: environmentCatalog.catalogValueAtom,
-  networkStatusValueAtom: environmentCatalog.networkStatusValueAtom,
-  presentationAtom: environmentPresentations.presentationAtom,
-});
-
 /** Projects a new thread may start in: every project but each environment's Home folder. */
 export const newThreadProjectsAtom = Atom.make((get) =>
   withoutHomeProjects(get(environmentProjects.projectsAtom), get(environmentServerConfigsAtom)),
 ).pipe(Atom.withLabel("nitro:new-thread-projects"));
-
-/** Each machine's Home, which the thread list shows above its rows instead of among them. */
-export const homeShortcutsAtom = createHomeShortcutsAtom({
-  isReadyAtom: workspaceConnections.isReadyAtom,
-  environmentsAtom: workspaceConnections.environmentsAtom,
-  settingsValueAtom: serverEnvironment.settingsValueAtom,
-  threadShellAtom: environmentThreadShells.threadShellAtom,
-});
 
 export const threadShellSyncAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);

@@ -5,66 +5,42 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { CaptainRouting, CaptainWorkerMode } from "@t3tools/contracts/captainRouting";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { HomeFailoverConfigureInput } from "@t3tools/contracts/homeFailover";
-import {
-  createHomeSetupAtom,
-  type HomeConnections,
-} from "@t3tools/client-runtime/state/home-shortcuts";
-import { useContext, useMemo, useState } from "react";
-
-import { rosterHostAtom, useCaptainRead } from "./captainClient.ts";
+import type { PhoneHome } from "../../state/phoneHome.ts";
+import { useContext, useState } from "react";
+import { useCaptainRead, sameThread } from "./captainClient.ts";
 import type { CaptainUI } from "./CaptainShelf.tsx";
 
-export function PhoneHomeSettings({
-  captains,
-  Row,
-  copy,
-  environmentsAtom,
-  isReadyAtom,
-  saved = null,
-  saveHost,
-}: CaptainUI &
-  HomeConnections & {
-    saved?: EnvironmentId | null;
-    saveHost?: (id: EnvironmentId | null) => void;
-  }) {
-  const registry = useContext(RegistryContext);
-  const choice = useMemo(
-    () =>
-      createHomeSetupAtom(
-        { environmentsAtom, isReadyAtom },
-        captains.configs,
-        rosterHostAtom,
-        captains.list.permissionAtom,
-        captains.enableHome.permissionAtom,
-        saved,
-      ),
-    [captains, environmentsAtom, isReadyAtom, saved],
+type HomeHistoryProps = CaptainUI & {
+  phoneHome: PhoneHome;
+  open: (ref: ScopedThreadRef, title: string) => void;
+};
+
+export function PhoneHomeSettings(props: HomeHistoryProps) {
+  return (
+    <>
+      <HomeHistory {...props} />
+      <HomeLifecycle {...props} />
+    </>
   );
-  const selection = useAtomValue(choice);
-  const current = selection?.current;
+}
+
+function HomeLifecycle({ captains, Row, copy, phoneHome }: CaptainUI & { phoneHome: PhoneHome }) {
+  const registry = useContext(RegistryContext);
+  const selection = useAtomValue(phoneHome.selection);
+  const configs = useAtomValue(captains.configs);
   const [confirm, setConfirm] = useState<ScopedThreadRef | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const alternatives = selection?.alternatives.map(({ id, label, connected }) => (
-    <Row
-      key={id}
-      title={"Home · " + label}
-      selected={id === selection.host}
-      detail={connected ? "" : copy.unavailable}
-      disabled={busy}
-      onPress={() => {
-        if (!registry.get(choice)?.alternatives.some((h) => h.id === id)) return;
-        setConfirm(null);
-        registry.set(rosterHostAtom, id);
-        saveHost?.(id);
-      }}
-    />
-  ));
-  if (!current) return <>{alternatives}</>;
-  const { id: environmentId, model, threadId, label } = current;
+  const environmentId = selection.home?.environmentId ?? selection.setup;
+  const config = environmentId && configs.get(environmentId);
+  const threadId = selection.home?.threadId;
+  const model =
+    !threadId && config?.providers?.length ? scheduledTaskDefaultModel(config, null) : null;
+  const writable = useAtomValue(captains.disableHome.permissionAtom(environmentId ?? null));
+  if (!environmentId || !config || (threadId ? !writable : !model)) return null;
   const confirmed = confirm?.environmentId === environmentId && confirm.threadId === threadId;
   async function change() {
-    if (busy || registry.get(choice)?.current !== current) return;
+    if (busy || !environmentId || registry.get(phoneHome.selection) !== selection) return;
     if (threadId && !confirmed) {
       setConfirm({ environmentId, threadId });
       return;
@@ -92,15 +68,12 @@ export function PhoneHomeSettings({
       return;
     }
     setError("");
-    registry.set(rosterHostAtom, threadId ? null : environmentId);
-    saveHost?.(threadId ? null : environmentId);
   }
   return (
     <>
-      {alternatives}
       <Row
         title={threadId ? (confirmed ? copy.confirmDisable : copy.disableHome) : copy.enableHome}
-        detail={[label, model?.model].filter(Boolean).join("  ")}
+        detail={model?.model}
         danger={confirmed}
         disabled={busy}
         onPress={() => void change()}
@@ -110,6 +83,70 @@ export function PhoneHomeSettings({
       ) : null}
       {error ? <Row title={error} danger /> : null}
     </>
+  );
+}
+
+export function HomeHistory({ phoneHome, captains, Row, copy, open }: HomeHistoryProps) {
+  const [expanded, toggle] = useState(false);
+  const registry = useContext(RegistryContext);
+  const { histories, claims, ready, conflict } = useAtomValue(phoneHome.selection);
+  if (!histories.length) return null;
+  return (
+    <>
+      <Row
+        title={conflict ? copy.reviewHomes : copy.homeHistory}
+        expanded={expanded}
+        detail={
+          !conflict
+            ? undefined
+            : !ready
+              ? copy.reconnectHome
+              : claims.length
+                ? copy.recoverHome
+                : copy.updateHome
+        }
+        onPress={() => toggle(!expanded)}
+      />
+      {expanded &&
+        histories.map((ref) => (
+          <HistoryRow
+            key={JSON.stringify(ref)}
+            captains={captains}
+            Row={Row}
+            copy={copy}
+            target={ref}
+            open={(title) => {
+              if (registry.get(phoneHome.selection).histories.some((h) => sameThread(h, ref)))
+                open(ref, title);
+            }}
+          />
+        ))}
+    </>
+  );
+}
+
+function HistoryRow({
+  captains,
+  Row,
+  copy,
+  target,
+  open,
+}: CaptainUI & { target: ScopedThreadRef; open: (title: string) => void }) {
+  const thread = useAtomValue(captains.shell(target));
+  const hostLabel = useAtomValue(
+    captains.configs,
+    (configs) => configs.get(target.environmentId)?.environment.label,
+  );
+  const title = thread?.title || copy.openThread;
+  const timestamp = thread?.updatedAt
+    ? new Date(thread.updatedAt).toLocaleString()
+    : target.threadId;
+  return (
+    <Row
+      title={title}
+      detail={[hostLabel, timestamp].filter(Boolean).join("  ")}
+      onPress={() => open(title)}
+    />
   );
 }
 

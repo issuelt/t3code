@@ -54,6 +54,7 @@ vi.mock("../connection/runtime", async () => {
     ),
   };
 });
+vi.mock("./home", () => ({ phoneHome: {} }));
 vi.mock("./server", async () => {
   const { Atom } = await import("effect/reactivity");
   const config = Atom.make({ environment: { capabilities: { threadPullRequests: true } } });

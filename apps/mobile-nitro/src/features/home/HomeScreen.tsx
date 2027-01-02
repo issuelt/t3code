@@ -1,5 +1,5 @@
 import { createCaptainRows, withoutCaptainRows } from "@t3tools/client-runtime/state/coordinators";
-import { personalHome } from "@t3tools/client-runtime/state/home-shortcuts";
+import { phoneHome } from "../../state/home.ts";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
@@ -140,7 +140,6 @@ import {
   threadShellSyncAtom,
   threadListEnvironmentsAtom,
   useDeadlinePassed,
-  homeShortcutsAtom,
   useThreadListNow,
   useThreadSearch,
   workspaceConnections,
@@ -187,7 +186,6 @@ import {
   threadJumpIndex,
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands.ts";
-import { useRosterEnvironment } from "../../../../mobile/src/features/home/captainClient.ts";
 import { HomeShortcutRow } from "./HomeShortcutRow.tsx";
 import { openPendingTask, PendingTaskRow } from "./PendingTaskRow.tsx";
 import { useScreenSize } from "../thread/embedWidth.ts";
@@ -413,13 +411,8 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
   shelfGap: () => true,
   chips: (left, right) => left.key === right.key,
   home: (left, right) =>
-    left.data.expanded === right.data.expanded &&
     left.data.selectedKey === right.data.selectedKey &&
-    left.data.current?.environmentId === right.data.current?.environmentId &&
-    left.data.current?.threadId === right.data.current?.threadId &&
-    left.data.current?.connectionState === right.data.current?.connectionState &&
     left.data.rows === right.data.rows &&
-    left.data.selected === right.data.selected &&
     left.data.sidebarPane === right.data.sidebarPane,
   group: (left, right) =>
     threadGroupHeadingsEqual(left.data.heading, right.data.heading) &&
@@ -690,7 +683,7 @@ function ChatsContent() {
     focused,
   );
   const launching = useAtomValueWhileVisible(launchingChatsAtom, focused);
-  const homeShortcuts = useAtomValueWhileVisible(homeShortcutsAtom, focused);
+  const hasHome = useAtomValueWhileVisible(phoneHome.visible, focused);
   const [captainRows] = useState(createCaptainRows);
   const mounted = useAtomValue(captainRows);
   const threads = useMemo(
@@ -1515,15 +1508,8 @@ function ChatsContent() {
     [rows, renderers, horizontalInsets.left, horizontalInsets.right, listBottomPadding],
   );
 
-  const expandedHome = useRosterEnvironment(
-    homeShortcuts,
-    preferences.homeHost,
-    selectedThreadKey,
-    focused && !searching,
-  );
-  const currentHome = personalHome(homeShortcuts, expandedHome);
   const hasAnyThreads =
-    homeShortcuts.length > 0 ||
+    hasHome ||
     threads.some((thread) => thread.archivedAt === null) ||
     allPendingTasks.length > 0 ||
     layout.settledCount > 0 ||
@@ -1561,27 +1547,11 @@ function ChatsContent() {
         : [];
     // Search lists matches only; Home is a destination, not a match.
     const homeRows: ListItem<Rows>[] = [];
-    if (!searching && homeShortcuts.length) {
-      const current = currentHome;
-      const key = current ? current.thread.environmentId + ":" + current.thread.id : "choose";
+    if (!searching && hasHome) {
       homeRows.push({
         type: "home",
         key: "personal-home",
-        data: {
-          rows: captainRows,
-          current: current
-            ? {
-                environmentId: current.thread.environmentId,
-                threadId: current.thread.id,
-                label: "Home",
-                connectionState: current.connectionState,
-              }
-            : null,
-          expanded: !!expandedHome,
-          selectedKey: selectedThreadKey,
-          selected: selectedThreadKey === key,
-          sidebarPane: inSidebar,
-        },
+        data: { rows: captainRows, selectedKey: selectedThreadKey, sidebarPane: inSidebar },
       });
     }
     const listRows: ListItem<Rows>[] = [];
@@ -1750,10 +1720,8 @@ function ChatsContent() {
     rowChips,
     gap,
     items,
-    currentHome,
-    homeShortcuts.length,
+    hasHome,
     captainRows,
-    expandedHome,
     searching,
     selectedThreadKey,
     jumpHintByKey,

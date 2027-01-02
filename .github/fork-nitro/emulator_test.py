@@ -1669,10 +1669,12 @@ def shared_home_checks():
         connected = sum(connects(since, ids, base=base) for base, ids in sessions.items())
         rows = shared_rows()
         counts = {title: len(nodes) for title, nodes in rows.items()}
+        private_activity = [n for n in dump().iter("node") if n.get("package") == NITRO
+                            and "Private activity" in (n.get("text") or "")]
         source = "signed .246 upgrade" if upgrade else "fresh PR below version code 246, no upgrade"
-        unique = all(n == 1 for n in counts.values())
+        unique = all(n == 1 for n in counts.values()) and not private_activity
         record("shared-home", "s1-shared-home", connected == 3 and unique,
-               f"{source}; candidate={candidate}; stale host=Amber; reconnected={connected}/3; rows={counts}")
+               f"{source}; candidate={candidate}; stale host=Amber; reconnected={connected}/3; rows={counts}; privateActivity={len(private_activity)}")
         if not unique:
             return
         for index, (label, marker) in enumerate(SHORTCUTS.items(), 2):
@@ -1685,6 +1687,31 @@ def shared_home_checks():
                 opened = opened_message(marker)
             record(f"shared-{index}", f"s{index}-shared-thread", opened,
                    f"{label} opened existing message {marker}={opened}")
+
+        # Stop Green to simulate an offline secondary peer and verify cold-start upgrade resolution.
+        server_command("stop", os.path.join(folder, "Green"), "13803")
+        adb("shell", "am", "force-stop", NITRO)
+        prefs = nitro_file("preferences.json")
+        prefs.pop("homeOwner", None)
+        prefs["homeHost"] = stale
+        write_root(f"{OLD_FILES}/preferences.json", json.dumps(prefs).encode())
+        since = utc_now()
+        launch()
+        online = sum(
+            connects(since, sessions[os.path.join(folder, m)], base=os.path.join(folder, m))
+            for m in ("Amber", "Blue")
+        )
+        rows = shared_rows()
+        counts = {title: len(nodes) for title, nodes in rows.items()}
+        private_activity = [n for n in dump().iter("node") if n.get("package") == NITRO
+                            and "Private activity" in (n.get("text") or "")]
+        opened = False
+        if len(rows["Home"]) == 1:
+            tap(rows["Home"][0])
+            opened = opened_message(SHORTCUTS["Home"])
+        record("shared-5", "s5-offline-peer",
+               online == 2 and all(n == 1 for n in counts.values()) and not private_activity and opened,
+               f"Green offline; reconnected={online}/2; rows={counts}; privateActivity={len(private_activity)}; opened={opened}")
 
 
 for step, checks in (("pairing", pairing_checks), ("upgrade", upgrade_checks), ("damaged database", damaged_database_check),

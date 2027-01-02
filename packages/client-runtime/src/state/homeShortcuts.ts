@@ -81,17 +81,22 @@ interface Candidate {
   claimable: boolean;
 }
 
-function uniqueOwner(candidates: Candidate[]) {
-  if (candidates.length === 1) return candidates[0];
+function strongOwner(candidates: Candidate[], connected: readonly Candidate[]) {
   const explicit = candidates.filter((c) => c.evidence?.explicit);
   if (explicit.length) return explicit.length === 1 ? explicit[0] : undefined;
-  if (candidates.some((c) => !c.evidence)) return;
+  // A live connected host without evidence still blocks ranking below explicit.
+  if (connected.some((c) => !c.evidence)) return;
   const routed = candidates.filter(
     (c) => c.evidence?.technicalDelivery && c.evidence.technicalThreadId,
   );
   if (routed.length) return routed.length === 1 ? routed[0] : undefined;
   const established = candidates.filter((c) => c.evidence?.established);
   return established.length === 1 ? established[0] : undefined;
+}
+
+function uniqueOwner(candidates: Candidate[]) {
+  if (candidates.length === 1) return candidates[0];
+  return strongOwner(candidates, candidates);
 }
 
 const sameRef = (a: ScopedThreadRef | null, b: ScopedThreadRef | null) =>
@@ -124,9 +129,11 @@ export function createPersonalHomeAtom(
     const configs = get(input.configs);
     const settings = new Map<EnvironmentId, ServerSettings["home"]>();
     const ids = new Set<EnvironmentId>();
+    const offlineIds = new Set<EnvironmentId>();
     const eligible: EnvironmentId[] = [];
     const initialized = get(input.isReadyAtom) && saved !== undefined;
-    let ready = initialized;
+    let allConnected = initialized;
+    let settled = initialized;
     const hidden: ScopedThreadRef[] = [];
     for (const env of get(input.environmentsAtom)) {
       const id = env.environmentId;
@@ -134,59 +141,79 @@ export function createPersonalHomeAtom(
       const config = configs.get(id);
       const hiddenId = config?.settings.home.threadId ?? config?.settings.home.backup?.threadId;
       if (hiddenId) hidden.push({ environmentId: id, threadId: hiddenId });
+      if (env.connectionState !== "connected") {
+        allConnected = false;
+        // Wait only through initial startup attempts, never forever for an offline or asleep peer.
+        if (env.connectionState === "available" || env.connectionState === "connecting") {
+          settled = false;
+        }
+        if (config && config.settings.home.threadId) {
+          settings.set(id, config.settings.home);
+          offlineIds.add(id);
+        }
+        continue;
+      }
       if (!config || !get(input.canRead(id))) {
-        ready = false;
+        allConnected = false;
+        settled = false;
         continue;
       }
       const home = config.settings.home;
       settings.set(id, home);
-      if (env.connectionState !== "connected") {
-        ready = false;
-        continue;
-      }
       const supported = config.environment.capabilities.captainHome || config.homeWorkspaceRoot;
       if (supported || home.threadId) ids.add(id);
       if (supported && !home.threadId && get(input.canOperate(id))) eligible.push(id);
     }
     // A missing registration is not proof of removal. Only the explicit removal action forgets it.
-    if (saved && !ids.has(saved.environmentId)) ready = false;
+    if (saved && !ids.has(saved.environmentId)) allConnected = false;
     const successors = promotedHomes(settings);
     const trusted = input.backup && get(input.backup);
     if (
       trusted &&
       saved?.environmentId === trusted.primary &&
       saved.threadId === trusted.thread &&
-      !settings.has(trusted.primary) &&
+      (!settings.has(trusted.primary) || offlineIds.has(trusted.primary)) &&
       settings.get(trusted.backup)?.promotedFrom === trusted.primary &&
       settings.get(trusted.backup)?.threadId === trusted.thread &&
+      ids.has(trusted.backup) &&
       !(input.denied && get(input.denied(trusted.primary)))
     ) {
       successors.set(trusted.backup, trusted.primary);
     }
     const retired = new Set(successors.values());
     const candidates: Candidate[] = [];
+    const offlineCandidates: Candidate[] = [];
     for (const [environmentId, home] of settings) {
       const threadId = home.threadId;
-      if (!threadId || retired.has(environmentId) || !ids.has(environmentId)) continue;
+      if (!threadId || retired.has(environmentId)) continue;
       const ref = { environmentId, threadId };
-      const caps = configs.get(environmentId)!.environment.capabilities;
+      const config = configs.get(environmentId);
+      const caps = config?.environment.capabilities;
       let evidence = home.ownership?.threadId === threadId ? home.ownership : undefined;
-      if (!caps.homeOwnership && caps.captainHome && input.legacy && isHomeThreadId(threadId)) {
+      if (offlineIds.has(environmentId)) {
+        offlineCandidates.push({ ref, evidence, claimable: false });
+        continue;
+      }
+      if (!ids.has(environmentId)) continue;
+      if (!caps?.homeOwnership && caps?.captainHome && input.legacy && isHomeThreadId(threadId)) {
         const roster = get(input.legacy(environmentId));
-        if (roster.waiting || AsyncResult.isInitial(roster)) ready = false;
-        else if (AsyncResult.isSuccess(roster)) evidence = legacyOwnership(ref, roster.value);
+        if (roster.waiting || AsyncResult.isInitial(roster)) {
+          allConnected = false;
+          settled = false;
+        } else if (AsyncResult.isSuccess(roster)) evidence = legacyOwnership(ref, roster.value);
       }
       candidates.push({
         ref,
         evidence,
         claimable:
-          !!caps.homeOwnership &&
+          !!caps?.homeOwnership &&
           !!evidence &&
           isHomeThreadId(threadId) &&
           get(input.canOperate(environmentId)),
       });
     }
     const previous = saved ?? null;
+    const denied = previous && input.denied && get(input.denied(previous.environmentId));
     const retained = candidates.find(
       (c) =>
         sameRef(c.ref, previous) ||
@@ -194,34 +221,81 @@ export function createPersonalHomeAtom(
           successors.get(c.ref.environmentId) === previous.environmentId &&
           c.ref.threadId === previous.threadId),
     );
-    const chosen = ready ? uniqueOwner(candidates) : initialized ? retained : undefined;
+    const previousPromoted =
+      previous !== null &&
+      retained !== undefined &&
+      successors.get(retained.ref.environmentId) === previous.environmentId &&
+      retained.ref.threadId === previous.threadId;
+    const previousOffline =
+      previous !== null && !denied && !previousPromoted && !ids.has(previous.environmentId);
+    const allCandidates = [...candidates, ...offlineCandidates];
+    const hasStrongEvidence = allCandidates.some(
+      (c) =>
+        c.evidence?.explicit ||
+        (c.evidence?.technicalDelivery && c.evidence.technicalThreadId) ||
+        c.evidence?.established,
+    );
+    let chosen: Candidate | undefined;
+    let offlineOwner: ScopedThreadRef | null = null;
+    if (!previousOffline && !denied) {
+      if (allConnected) {
+        chosen = uniqueOwner(candidates);
+      } else if (settled) {
+        const strong = strongOwner(allCandidates, candidates);
+        if (strong) {
+          if (ids.has(strong.ref.environmentId)) chosen = strong;
+          else offlineOwner = strong.ref;
+        } else if (retained && !hasStrongEvidence) {
+          chosen = retained;
+        }
+      } else if (initialized) {
+        chosen = retained;
+      }
+    }
     const home = chosen?.ref ?? null;
-    const denied = previous && input.denied && get(input.denied(previous.environmentId));
-    const owner = home ?? (ready || denied ? null : previous);
+    const previousDisabled =
+      previous !== null &&
+      ids.has(previous.environmentId) &&
+      settings.get(previous.environmentId)?.threadId === null;
+    const owner =
+      home ??
+      offlineOwner ??
+      (denied ||
+      previousDisabled ||
+      (allConnected && !previousOffline) ||
+      (settled && hasStrongEvidence && !previousOffline)
+        ? null
+        : previous);
     const technicalId = chosen?.evidence?.technicalThreadId;
     const technical =
       home && technicalId ? { environmentId: home.environmentId, threadId: technicalId } : null;
-    const conflict = initialized && !owner && candidates.length > 0;
+    const conflict = settled && !owner && candidates.length > 0;
     const local = input.local && get(input.local);
     const setup =
-      ready && !candidates.length
+      allConnected && !candidates.length
         ? local && eligible.includes(local)
           ? local
           : (eligible.sort()[0] ?? null)
         : null;
+    const shouldRemember =
+      !denied &&
+      !sameRef(owner, previous) &&
+      ((allConnected && !previousOffline) ||
+        chosen !== undefined ||
+        (previousDisabled && owner === null));
     return {
       home,
       owner,
       technical,
-      ready,
+      ready: settled,
       conflict,
       setup,
       ids,
       hidden,
       technicalReady: !!chosen?.evidence,
-      remember: denied || sameRef(owner, previous) ? undefined : owner,
+      remember: shouldRemember ? owner : undefined,
       claims:
-        ready && conflict && !candidates.some((c) => c.evidence?.explicit)
+        settled && conflict && !allCandidates.some((c) => c.evidence?.explicit)
           ? candidates.filter((c) => c.claimable).map((c) => c.ref)
           : [],
       histories: candidates.filter((c) => !sameRef(c.ref, owner)).map((c) => c.ref),

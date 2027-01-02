@@ -133,7 +133,9 @@ import {
   SYNCING_SHOW_DELAY_MS,
 } from "@t3tools/client-runtime/state/shell";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
-import { homeEnvironment } from "../../state/home";
+import { homeEnvironment, phoneHome } from "../../state/home";
+import { homeAction } from "../../state/phoneHome";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { threadEnvironment, unconfirmedEnvironmentAtom } from "../../state/threads";
 import { threadErrorText, type ThreadSyncError } from "@t3tools/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
@@ -964,6 +966,10 @@ function ThreadRouteContent(
       : selectedThread?.linkOrigin
         ? gt`From ${{ origin: selectedThread.linkOrigin.label }}`
         : null;
+  const action = useAtomValue(phoneHome.selection, (state) =>
+    homeAction(state, environmentId, selectedThread?.id),
+  );
+  const claimHome = useAtomCommand(homeEnvironment.enable, { reportFailure: false });
   const startFreshHome = useAtomCommand(homeEnvironment.startFresh, { reportFailure: false });
   const gitStatus = useEnvironmentQuery(
     selectedThread !== null && selectedThreadCwd !== null && !isActiveHomeThread
@@ -1518,7 +1524,13 @@ function ThreadRouteContent(
           m,
         );
   const handleStartFreshHome = async () => {
-    if (!selectedThread || !canOperateThread) return;
+    if (
+      !selectedThread ||
+      !canOperateThread ||
+      homeAction(appAtomRegistry.get(phoneHome.selection), environmentId, selectedThread.id) !==
+        "fresh"
+    )
+      return;
     const result = await startFreshHome({
       environmentId: selectedThread.environmentId,
       input: { expectedThreadId: selectedThread.id },
@@ -1540,23 +1552,47 @@ function ThreadRouteContent(
       }),
     );
   };
-  const homeHeaderMenu = isActiveHomeThread
-    ? {
-        title: gt`Home actions`,
-        icon: "ellipsis.circle" as const,
-        separateBackground: false,
-        items: [
-          {
-            id: "home-start-fresh",
-            title: gt`Start fresh`,
-            icon: "arrow.clockwise" as const,
-            subtitle: gt`New Home thread; current stays in history`,
-            disabled: !canOperateThread,
-            onPress: () => void handleStartFreshHome(),
-          },
-        ],
-      }
-    : null;
+  const confirmHome = () => {
+    if (!selectedThread) return;
+    const { environmentId, id } = selectedThread;
+    void Dialog.confirm({
+      title: gt`Use this conversation as Home?`,
+      message: gt`Your other conversations will stay in history.`,
+      confirmText: gt`Use as Home`,
+      onConfirm: async () => {
+        if (homeAction(appAtomRegistry.get(phoneHome.selection), environmentId, id) !== "claim")
+          return;
+        const result = await claimHome({ environmentId, input: { claimThreadId: id } });
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          Dialog.alert(
+            gt`Could not recover Home`,
+            errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+          );
+        }
+      },
+    });
+  };
+  const homeHeaderMenu =
+    isActiveHomeThread && action
+      ? {
+          title: gt`Home actions`,
+          icon: "ellipsis.circle" as const,
+          separateBackground: false,
+          items: [
+            {
+              id: action === "claim" ? "home-claim" : "home-start-fresh",
+              title: action === "claim" ? gt`Use as Home` : gt`Start fresh`,
+              icon: "arrow.clockwise" as const,
+              subtitle:
+                action === "claim"
+                  ? gt`Keep this conversation`
+                  : gt`New Home thread; current stays in history`,
+              disabled: !canOperateThread,
+              onPress: action === "claim" ? confirmHome : () => void handleStartFreshHome(),
+            },
+          ],
+        }
+      : null;
   const connectionRetrying =
     routeConnectionState === "connecting" || routeConnectionState === "reconnecting";
   // Connection failures survive retries and app suspension.

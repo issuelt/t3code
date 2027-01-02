@@ -404,6 +404,7 @@ export const make = Effect.gen(function* () {
         )
         .pipe(Effect.catchTags({ SqlError: () => Effect.fail(storage()) }));
       yield* home?.guard ? home.guard(current, undefined, save) : save;
+      yield* PubSub.publish(settings.homeChanges, undefined);
       return yield* snapshot(peers);
     }
     const byId = new Map(peers.map((peer) => [peer.environmentId, peer]));

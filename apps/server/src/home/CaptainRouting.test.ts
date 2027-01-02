@@ -293,6 +293,21 @@ it.effect("reports only local evidence tied to the current Home and its active T
     expect((yield* read).ownership?.established).toBe(false);
     yield* sql`UPDATE captain_routes SET delivery_run_id='delivery'`;
     expect((yield* read).ownership).toMatchObject({ established: true, technicalDelivery: true });
+    yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at='now' WHERE thread_id=${technical}`;
+    expect((yield* read).ownership).toMatchObject({
+      established: false,
+      technicalThreadId: null,
+      technicalDelivery: false,
+    });
+    yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=NULL WHERE thread_id=${technical}`;
+    yield* sql`UPDATE captain_routes SET delivery_run_id=NULL`;
+    yield* sql`INSERT INTO project_coordinators(home_id,project_key,route_json)
+      VALUES (${here},'k','{"enabled":false}')`;
+    expect((yield* read).ownership).toMatchObject({ established: false, technicalDelivery: false });
+    yield* sql`UPDATE project_coordinators SET route_json='{"enabled":true}' WHERE home_id=${here}`;
+    expect((yield* read).ownership).toMatchObject({ established: true, technicalDelivery: false });
+    yield* sql`DELETE FROM project_coordinators`;
+    yield* sql`UPDATE captain_routes SET delivery_run_id='delivery'`;
     yield* sql`UPDATE captains SET active=0`;
     expect((yield* read).ownership).toMatchObject({ established: false, technicalThreadId: null });
     const explicit = {

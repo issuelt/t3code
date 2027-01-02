@@ -1,8 +1,8 @@
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as Effect from "effect/Effect";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { createHomeEnvironmentAtoms } from "@t3tools/client-runtime/state/home";
 import { coordinatorCommand } from "@t3tools/client-runtime/state/coordinators";
-import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import {
   createEnvironmentRpcCommand,
@@ -23,7 +23,6 @@ import type { EnvironmentId, RunId, MessageId } from "@t3tools/contracts/baseSch
 import type { CaptainRouting } from "@t3tools/contracts/captainRouting";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  isHomeThreadId,
   type Captain,
   type CaptainActivityItem,
   type CaptainProfile,
@@ -72,75 +71,6 @@ export function appearanceInput(
     },
     ...(sameThread(profile, home) ? { homeAppearance: true as const } : {}),
   };
-}
-
-type Shortcut = {
-  soleHome?: boolean;
-  disabledHomes?: readonly EnvironmentId[];
-  previousHost?: EnvironmentId | undefined;
-  thread: { environmentId: EnvironmentId; id: string };
-  connectionState: string;
-};
-
-export const rosterHostAtom = Atom.make<EnvironmentId | null>(null).pipe(Atom.keepAlive);
-
-export function forgetRosterHost(
-  registry: AtomRegistry.AtomRegistry,
-  removed: EnvironmentId,
-  saved: EnvironmentId | null | undefined,
-  saveHost: (id: null) => void,
-) {
-  if (registry.get(rosterHostAtom) === removed) registry.set(rosterHostAtom, null);
-  if (saved === removed) saveHost(null);
-}
-
-function selectedHome(selectedKey: string | null) {
-  const ref = selectedKey ? parseScopedThreadKey(selectedKey) : null;
-  return ref && isHomeThreadId(ref.threadId) ? ref : null;
-}
-
-export function rosterEnvironment(
-  shortcuts: readonly Shortcut[],
-  saved: EnvironmentId | null,
-  selectedKey: string | null,
-  retained: EnvironmentId | null = null,
-) {
-  const sole = shortcuts.length === 1 && shortcuts[0]?.soleHome !== false;
-  const selected = selectedHome(selectedKey);
-  const chosen = saved ?? selected?.environmentId ?? retained;
-  const host = chosen && !shortcuts[0]?.disabledHomes?.includes(chosen) ? chosen : null;
-  return shortcuts.find(
-    ({ thread, connectionState, previousHost }) =>
-      connectionState === "connected" &&
-      ((host === null && sole) ||
-        thread.environmentId === host ||
-        (host !== null &&
-          previousHost === host &&
-          (saved || !selected || selected.threadId === thread.id))),
-  )?.thread.environmentId;
-}
-
-export function useRosterEnvironment(
-  shortcuts: readonly Shortcut[],
-  saved: EnvironmentId | null,
-  selectedKey: string | null,
-  visible: boolean,
-) {
-  const registry = useContext(RegistryContext);
-  const retained = useAtomValue(rosterHostAtom);
-  const expanded = rosterEnvironment(shortcuts, saved, selectedKey, retained);
-  const host = expanded ?? saved ?? selectedHome(selectedKey)?.environmentId ?? retained;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Phone navigation drops the selected row when Home is covered.
-  useEffect(() => {
-    if (visible && host && host !== retained) registry.set(rosterHostAtom, host);
-  }, [registry, visible, host, retained]);
-  // Cached offline Home stays readable, never substitute a peer.
-  return (
-    host ??
-    (shortcuts.length === 1 && shortcuts[0]?.soleHome
-      ? shortcuts[0].thread.environmentId
-      : undefined)
-  );
 }
 
 export function eligibleWorkers(
@@ -358,10 +288,34 @@ export function createCaptainClient<R, E>(
       .map((environmentId) => ({
         environmentId,
         label: get(configs).get(environmentId)?.environment.label,
+        generation: get(generation(environmentId)),
       })),
   );
   return {
     coordinator: coordinatorCommand(configure, ensure),
+    localCoordinators: {
+      label: "captain.localCoordinators",
+      run: Effect.fn("Captain.localCoordinators")(function* (
+        registry: AtomRegistry.AtomRegistry,
+        ids: readonly EnvironmentId[],
+      ) {
+        const results = yield* Effect.forEach(
+          ids,
+          (environmentId) =>
+            list
+              .run(registry, { environmentId, input: {} })
+              .pipe(
+                Effect.map((result) =>
+                  result.captains.filter(
+                    (c) => c.environmentId === environmentId && c.role === "coordinator",
+                  ),
+                ),
+              ),
+          { concurrency: "unbounded" },
+        );
+        return results.flat();
+      }),
+    },
     enableHome,
     disableHome,
     list,

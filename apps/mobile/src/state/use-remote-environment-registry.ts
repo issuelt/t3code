@@ -1,5 +1,4 @@
-import { forgetRosterHost } from "../features/home/captainClient";
-import { mobilePreferencesAtom, saveMobilePreferences } from "./preferences";
+import { phoneHome } from "./home";
 import * as Dialog from "../components/ui/Dialog";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
@@ -209,13 +208,7 @@ export function useRemoteConnections() {
       onPress: () => {
         void controller.removeEnvironment(environmentId).then((result) => {
           if (result._tag !== "Success") return;
-          const preferences = appAtomRegistry.get(mobilePreferencesAtom);
-          forgetRosterHost(
-            appAtomRegistry,
-            environmentId,
-            AsyncResult.isSuccess(preferences) ? preferences.value.homeHost : null,
-            (homeHost) => void runAtomCommand(appAtomRegistry, saveMobilePreferences, { homeHost }),
-          );
+          phoneHome.forget(appAtomRegistry, environmentId);
           onRemoved?.();
         });
       },

@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 
 import {
@@ -93,13 +94,18 @@ const FakePtyAdapterLayer = Layer.succeed(
   }),
 );
 
-const ServerSettingsMock = Layer.mock(ServerSettingsService)({
-  getSettings: Effect.sync(() => settingsOverride),
-  updateSettings: () => Effect.die("updateSettings not used in ProviderLoginManager tests"),
-  streamChanges: Stream.empty,
-  start: Effect.void,
-  ready: Effect.void,
-});
+const ServerSettingsMock = Layer.unwrap(
+  Effect.map(PubSub.sliding<void>(1), (homeChanges) =>
+    Layer.mock(ServerSettingsService)({
+      homeChanges,
+      getSettings: Effect.sync(() => settingsOverride),
+      updateSettings: () => Effect.die("updateSettings not used in ProviderLoginManager tests"),
+      streamChanges: Stream.empty,
+      start: Effect.void,
+      ready: Effect.void,
+    }),
+  ),
+);
 
 const ProviderRegistryMock = Layer.mock(ProviderRegistry)({
   getProviders: Effect.succeed([]),

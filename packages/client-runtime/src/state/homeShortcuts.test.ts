@@ -175,7 +175,7 @@ it("holds the exact proven owner through startup and a missing connection until 
   h.registry.set(h.saved, null);
   h.registry.set(h.environmentsAtom, [
     environment(remote),
-    { ...environment(mac), connectionState: "offline" },
+    { ...environment(mac), connectionState: "connecting" },
   ]);
   expect(h.read()).toMatchObject({ home: null, ready: false });
   h.registry.set(h.saved, ref(remote));
@@ -241,28 +241,120 @@ it("offers fresh setup only after complete discovery of disabled Homes and only 
   expect(h.read().setup).toBe(mac);
 });
 
-it("opens reachable histories without electing or creating a Home while a fresh phone is missing a secondary", () => {
+it("resolves a uniquely established connected Home while secondary peers are offline, without electing bare Homes or offering setup", () => {
   using h = discovery();
-  h.set(
-    remote,
-    machine(remote, { established: true, technicalDelivery: true, technicalThreadId: technicalId }),
-  );
+  const delivery = { established: true, technicalDelivery: true, technicalThreadId: technicalId };
+  h.set(remote, machine(remote, delivery));
+  h.set(mac, machine(mac, { established: false }));
+  // Initial transient startup still waits before choosing.
   h.registry.set(h.environmentsAtom, [
     environment(remote),
-    { ...environment(mac), connectionState: "offline" },
+    { ...environment(mac), connectionState: "connecting" },
   ]);
   expect(h.read()).toMatchObject({
     ready: false,
-    conflict: true,
-    histories: [ref(remote)],
     home: null,
-    technical: null,
+    conflict: false,
     setup: null,
+    remember: undefined,
+  });
+  // Settled offline/reconnecting/error peers never lock out the real Home.
+  for (const state of ["offline", "reconnecting", "error"] as const) {
+    h.registry.set(h.saved, null);
+    h.registry.set(h.environmentsAtom, [
+      environment(remote),
+      { ...environment(mac), connectionState: state },
+    ]);
+    expect(h.read()).toMatchObject({
+      ready: true,
+      home: ref(remote),
+      technical: { environmentId: remote, threadId: technicalId },
+      conflict: false,
+      setup: null,
+      remember: ref(remote),
+    });
+  }
+  // A stale saved choice on another connected bare Home still converges on the real owner.
+  h.registry.set(h.saved, ref(worker));
+  h.registry.set(h.environmentsAtom, [
+    environment(remote),
+    environment(worker),
+    { ...environment(mac), connectionState: "offline" },
+  ]);
+  expect(h.read()).toMatchObject({
+    home: ref(remote),
+    technical: { environmentId: remote, threadId: technicalId },
+    remember: ref(remote),
+    conflict: false,
+  });
+  // An uncached offline legacy peer must not veto a unique connected delivered Home.
+  h.registry.update(h.configs, (m) => {
+    const next = new Map(m);
+    next.delete(mac);
+    return next;
+  });
+  h.registry.set(h.saved, null);
+  expect(h.read()).toMatchObject({
+    ready: true,
+    home: ref(remote),
+    conflict: false,
+    remember: ref(remote),
+  });
+  // Bare Homes never auto-elect while a peer is offline, and ties still expose claims.
+  h.set(remote, machine(remote, { established: false }));
+  expect(h.read()).toMatchObject({
+    ready: true,
+    home: null,
+    owner: null,
+    conflict: true,
+    setup: null,
+    claims: [ref(remote), ref(worker)],
+    remember: undefined,
+  });
+  // A stale saved bare Home must not win when two other online Homes tie at a higher tier.
+  h.set(remote, machine(remote, delivery));
+  h.set(bare, machine(bare, delivery));
+  h.registry.set(h.saved, ref(worker));
+  h.registry.set(h.environmentsAtom, [
+    environment(remote),
+    environment(worker),
+    environment(bare),
+    { ...environment(mac), connectionState: "offline" },
+  ]);
+  expect(h.read()).toMatchObject({
+    ready: true,
+    home: null,
+    owner: null,
+    conflict: true,
+    setup: null,
+    remember: undefined,
+  });
+  h.set(remote, machine(remote, { established: false }));
+  h.set(bare, machine(bare, { established: false }));
+  h.registry.set(h.saved, null);
+  h.registry.set(h.environmentsAtom, [
+    environment(remote),
+    environment(worker),
+    { ...environment(mac), connectionState: "offline" },
+  ]);
+  // Cached offline strong owner blocks switching to an online peer.
+  h.set(mac, machine(mac, { explicit: true }));
+  expect(h.read()).toMatchObject({
+    home: null,
+    owner: ref(mac),
+    conflict: false,
     claims: [],
     remember: undefined,
   });
-  h.registry.set(h.environmentsAtom, [environment(remote), environment(mac)]);
-  expect(h.read().home).toEqual(ref(remote));
+  // Zero connected Homes with an offline peer still never offers fresh setup.
+  h.set(remote, machine(remote, {}, { threadId: null }));
+  h.set(worker, machine(worker, {}, { threadId: null }));
+  h.registry.update(h.configs, (m) => {
+    const next = new Map(m);
+    next.delete(mac);
+    return next;
+  });
+  expect(h.read()).toMatchObject({ home: null, setup: null, conflict: false });
 });
 
 it("keeps a single Home shortcut, separates identical IDs and preserves other conversations in history and search", () => {
