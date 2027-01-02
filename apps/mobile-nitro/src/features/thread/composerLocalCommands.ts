@@ -1,4 +1,6 @@
+import { canStartCaptain } from "@t3tools/client-runtime/state/projects";
 import { useAtomValue } from "@effect/atom-react";
+import { captainMenuState, composerQuestions } from "@t3tools/client-runtime/state/captain";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -39,9 +41,11 @@ import { msg } from "gt-i18n";
 
 import { confirm, showAlert } from "../../ui/uikit.ts";
 import { useForkFromRun } from "./ForkButton.tsx";
+import { setThreadCaptain } from "./threadCaptainActions.ts";
 import { useThreadPicks } from "../modelPicker/ModelPicker.tsx";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { randomUUID, t3Platform } from "../../platform/native.ts";
+import { newChatDraftAtom, updateNewChat } from "../../state/newChat.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import {
@@ -50,6 +54,7 @@ import {
   useQueuedRunEdit,
 } from "../../state/threadRun.ts";
 import {
+  environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
   threadEnvironment,
@@ -88,11 +93,15 @@ export function useComposerLocalCommands(
     : NO_SHELL;
   const pending = useAtomValue(pendingAtom);
   const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
-  const handlesFork =
-    canOperate &&
-    !editingQueuedMessage &&
-    !pending?.approvals.length &&
-    !pending?.userInputs.length;
+  // A question the captain does not wait for leaves its composer, and its commands, alone.
+  const isBlocked = (requests: typeof pending) => {
+    const questions = requests?.userInputs ?? [];
+    return (
+      Boolean(requests?.approvals.length) ||
+      (shell?.captain ? composerQuestions(questions) : questions).length > 0
+    );
+  };
+  const handlesFork = canOperate && !editingQueuedMessage && !isBlocked(pending);
   const forkTargetAtom = environmentThreadDetails.latestForkTargetAtom(
     hasThread && handlesFork ? threadRef : null,
   );
@@ -106,8 +115,7 @@ export function useComposerLocalCommands(
       threadEnvironment.loadEarlierHistory,
     );
     if (!navigation.isFocused() || !isCurrentQueuedRunEdit(threadRef, null)) return;
-    const current = appAtomRegistry.get(pendingAtom);
-    if (current?.approvals.length || current?.userInputs.length) return;
+    if (isBlocked(appAtomRegistry.get(pendingAtom))) return;
     if (!target) void showAlert(m(FORK_UNAVAILABLE), "");
     else if (consumeCommand()) await fork(target);
   };
@@ -129,7 +137,29 @@ export function useComposerLocalCommands(
             : worktreePending
               ? m(msg("Available once the thread's worktree is set up."))
               : null;
+  const newChat = useAtomValue(newChatDraftAtom, (draft) =>
+    !hasThread && draft?.threadId === threadRef.threadId ? draft : null,
+  );
+  const projectId = shell?.projectId ?? newChat?.projectId;
+  const project = useAtomValue(
+    projectId
+      ? environmentProjects.projectAtom({ environmentId: threadRef.environmentId, projectId })
+      : NO_SHELL,
+  );
+  const captainsEnabled = canStartCaptain(project, config);
+  const startsAsCaptain = captainsEnabled && newChat?.captain === true;
+  const offersCaptain = hasThread
+    ? handlesFork && shell !== null && captainMenuState(shell, captainsEnabled) === false
+    : captainsEnabled && newChat !== null && !startsAsCaptain;
+  const becomeCaptain = async () => {
+    if (hasThread) return setThreadCaptain(threadRef, true);
+    updateNewChat({ captain: true });
+    return true;
+  };
   return {
+    startsAsCaptain,
+    /** What `/captain` does here; undefined where it is unavailable. False if it was refused. */
+    becomeCaptain: offersCaptain ? becomeCaptain : undefined,
     provider,
     modelSelection: picks.selection,
     runtimeMode: picks.runtimeMode,

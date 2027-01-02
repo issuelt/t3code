@@ -69,6 +69,10 @@ export { HomeSettings, HomeWatch, HomeWatchReason } from "./homeSettings.ts";
  */
 export const HOME_THREAD_ID_PREFIX = "home:";
 
+/** Home and its private advisors have their own lifecycle outside Labs Captains. */
+export const isPrivateHomeThreadId = (id: string) =>
+  isHomeThreadId(id) || id.startsWith("captain:");
+
 export const isHomeThreadId = (threadId: string): boolean =>
   threadId.startsWith(HOME_THREAD_ID_PREFIX);
 
@@ -148,7 +152,11 @@ export type HomeThreadResult = typeof HomeThreadResult.Type;
 
 export class HomeUnavailableError extends Schema.TaggedError<HomeUnavailableError>()(
   "HomeUnavailableError",
-  { message: Schema.String },
+  {
+    message: Schema.String,
+    deletedCoordinator: Schema.optionalKey(ThreadId),
+    offlineConfirmation: Schema.optionalKey(Schema.NonEmptyString),
+  },
 ) {}
 
 // Fleet operations: what Home can do in any environment.
@@ -461,6 +469,8 @@ export const Captain = Schema.Struct({
   threadId: ThreadId,
   environmentId: EnvironmentId,
   privateAttention: Schema.optionalKey(Schema.Boolean),
+  // .245 privateAttention also covered internal consultation failures.
+  privateDecision: Schema.optionalKey(Schema.Boolean),
   status: Schema.Literals(["idle", "working", "attention", "unavailable"]),
 });
 export type Captain = typeof Captain.Type;
@@ -483,7 +493,15 @@ export const CaptainListResult = Schema.Struct({
 });
 export type CaptainListResult = typeof CaptainListResult.Type;
 const CaptainRole = Schema.Literals(["technical", "coordinator"]);
+export const CaptainEnsureResult = Schema.Struct({
+  ...Captain.fields,
+  replacesThreadId: Schema.optionalKey(ThreadId),
+});
+export type CaptainEnsureResult = typeof CaptainEnsureResult.Type;
 export const CaptainEnsureInput = Schema.Struct({
+  replaceDeleted: Schema.optionalKey(Schema.Literal(true)),
+  optIn: Schema.optionalKey(Schema.Literal(true)),
+  expectedThreadId: Schema.optionalKey(ThreadId),
   role: CaptainRole,
   projectId: Schema.optional(ProjectId),
 });

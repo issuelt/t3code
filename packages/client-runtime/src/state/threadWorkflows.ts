@@ -232,6 +232,14 @@ export function threadSupportsProviderHandoff(
   );
 }
 
+/** The provider lock is temporary here: it lifts once the worktree is ready and the agent starts. */
+export function threadProviderSwitchAwaitsWorktree(
+  projection: Pick<Projection, "runs"> | null | undefined,
+): boolean {
+  const activeRun = projection ? resolveActiveThreadRun(projection) : null;
+  return activeRun?.status === "preparing" && activeRun.workspacePreparation?.type === "worktree";
+}
+
 /** The runs with a queue card. A message that waits without having been queued shows as sent. */
 export function getUserQueuedThreadRuns(
   projection: Pick<Projection, "thread" | "runs" | "messages">,

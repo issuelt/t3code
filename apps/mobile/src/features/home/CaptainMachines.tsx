@@ -5,10 +5,113 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { CaptainRouting, CaptainWorkerMode } from "@t3tools/contracts/captainRouting";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { HomeFailoverConfigureInput } from "@t3tools/contracts/homeFailover";
-import { useContext, useState } from "react";
+import {
+  createHomeSetupAtom,
+  type HomeConnections,
+} from "@t3tools/client-runtime/state/home-shortcuts";
+import { useContext, useMemo, useState } from "react";
 
-import { useCaptainRead } from "./captainClient.ts";
+import { rosterHostAtom, useCaptainRead } from "./captainClient.ts";
 import type { CaptainUI } from "./CaptainShelf.tsx";
+
+export function PhoneHomeSettings({
+  captains,
+  Row,
+  copy,
+  environmentsAtom,
+  isReadyAtom,
+  saved = null,
+  saveHost,
+}: CaptainUI &
+  HomeConnections & {
+    saved?: EnvironmentId | null;
+    saveHost?: (id: EnvironmentId | null) => void;
+  }) {
+  const registry = useContext(RegistryContext);
+  const choice = useMemo(
+    () =>
+      createHomeSetupAtom(
+        { environmentsAtom, isReadyAtom },
+        captains.configs,
+        rosterHostAtom,
+        captains.list.permissionAtom,
+        captains.enableHome.permissionAtom,
+        saved,
+      ),
+    [captains, environmentsAtom, isReadyAtom, saved],
+  );
+  const selection = useAtomValue(choice);
+  const current = selection?.current;
+  const [confirm, setConfirm] = useState<ScopedThreadRef | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const alternatives = selection?.alternatives.map(({ id, label, connected }) => (
+    <Row
+      key={id}
+      title={"Home · " + label}
+      selected={id === selection.host}
+      detail={connected ? "" : copy.unavailable}
+      disabled={busy}
+      onPress={() => {
+        if (!registry.get(choice)?.alternatives.some((h) => h.id === id)) return;
+        setConfirm(null);
+        registry.set(rosterHostAtom, id);
+        saveHost?.(id);
+      }}
+    />
+  ));
+  if (!current) return <>{alternatives}</>;
+  const { id: environmentId, model, threadId, label } = current;
+  const confirmed = confirm?.environmentId === environmentId && confirm.threadId === threadId;
+  async function change() {
+    if (busy || registry.get(choice)?.current !== current) return;
+    if (threadId && !confirmed) {
+      setConfirm({ environmentId, threadId });
+      return;
+    }
+    if (!threadId && !model) return;
+    setBusy(true);
+    const result = threadId
+      ? await runAtomCommand(
+          registry,
+          captains.disableHome,
+          { environmentId, input: {} },
+          { reportFailure: false },
+        )
+      : await runAtomCommand(
+          registry,
+          captains.enableHome,
+          { environmentId, input: { modelSelection: model! } },
+          { reportFailure: false },
+        );
+    setBusy(false);
+    setConfirm(null);
+    if (result._tag === "Failure") {
+      const cause = squashAtomCommandFailure(result);
+      setError(cause instanceof Error ? cause.message : copy.failure);
+      return;
+    }
+    setError("");
+    registry.set(rosterHostAtom, threadId ? null : environmentId);
+    saveHost?.(threadId ? null : environmentId);
+  }
+  return (
+    <>
+      {alternatives}
+      <Row
+        title={threadId ? (confirmed ? copy.confirmDisable : copy.disableHome) : copy.enableHome}
+        detail={[label, model?.model].filter(Boolean).join("  ")}
+        danger={confirmed}
+        disabled={busy}
+        onPress={() => void change()}
+      />
+      {confirmed ? (
+        <Row title={copy.cancel} disabled={busy} onPress={() => setConfirm(null)} />
+      ) : null}
+      {error ? <Row title={error} danger /> : null}
+    </>
+  );
+}
 
 type Props = CaptainUI & { home: ScopedThreadRef; canPair: boolean };
 

@@ -55,7 +55,7 @@ const ThemeReadTool = Tool.make("t3_theme_read", {
 const ThemeSetTool = Tool.make("t3_theme_set", {
   ...shared,
   description:
-    "Restyle T3 Code itself, only when the user asks. `theme` publishes as `themeId` (same id updates it) and switches this server's web app and this machine's desktop app to it, not remote desktop apps; without it, switch to a built-in or published `themeId`. `appearance`: light, dark or system. `sidebarRowLayout` arranges thread rows in the sidebar and mobile list; see `t3_theme_read`'s guide. Live full-access or default caller thread only.",
+    "Restyle T3 only on request, live full-access/default only. Switch themeId (theme publishes/updates it) on server web and local desktop only. appearance: light/dark/system. sidebarRowLayout covers mobile too (t3_theme_read guide).",
   parameters: Schema.Struct({
     themeId: Schema.optionalKey(EnvironmentThemeId),
     theme: Schema.optionalKey(EnvironmentThemeFile),

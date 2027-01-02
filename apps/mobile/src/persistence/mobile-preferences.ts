@@ -141,6 +141,7 @@ const ThreadProject = Schema.Struct({
   projectId: Schema.NonEmptyString,
 });
 const isThreadProject = Schema.is(ThreadProject);
+const isHomeHost = Schema.is(Schema.NullOr(EnvironmentId));
 
 export interface Preferences {
   readonly readAloud?: ReadAloudSettings;
@@ -178,6 +179,7 @@ export interface Preferences {
   readonly diffFilesCollapsed?: boolean;
   readonly diffColorScheme?: DiffColorScheme;
   readonly usageLimitsShowUsed?: boolean;
+  readonly usageLimitsShowOtherModels?: boolean;
   readonly mathRenderingEnabled?: boolean;
   /** Unset means on: crash reports are sent unless the user turns them off. */
   readonly crashReportsEnabled?: boolean;
@@ -216,6 +218,7 @@ export interface Preferences {
   /** When `threadRowLayout` was last set here or by an agent; only newer agent sets apply. */
   readonly threadRowLayoutSetAt?: string;
   readonly workingShelfEnabled?: boolean;
+  readonly homeHost?: EnvironmentId | null;
   readonly boringSidebarEnabled?: boolean;
   readonly foldBackgroundUpdates?: boolean;
   /** Set once the Labs page's experimental-features notice is dismissed. */
@@ -324,6 +327,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     diffFilesCollapsed?: boolean;
     diffColorScheme?: DiffColorScheme;
     usageLimitsShowUsed?: boolean;
+    usageLimitsShowOtherModels?: boolean;
     mathRenderingEnabled?: boolean;
     crashReportsEnabled?: boolean;
     connectionTracesEnabled?: boolean;
@@ -351,6 +355,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadRowLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
     threadRowLayoutSetAt?: string;
     workingShelfEnabled?: boolean;
+    homeHost?: EnvironmentId | null;
     boringSidebarEnabled?: boolean;
     foldBackgroundUpdates?: boolean;
     labsWarningAccepted?: boolean;
@@ -460,6 +465,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.diffColorScheme = parsed.diffColorScheme;
   if (typeof parsed.usageLimitsShowUsed === "boolean")
     preferences.usageLimitsShowUsed = parsed.usageLimitsShowUsed;
+  if (typeof parsed.usageLimitsShowOtherModels === "boolean")
+    preferences.usageLimitsShowOtherModels = parsed.usageLimitsShowOtherModels;
   if (typeof parsed.mathRenderingEnabled === "boolean")
     preferences.mathRenderingEnabled = parsed.mathRenderingEnabled;
   if (typeof parsed.crashReportsEnabled === "boolean") {
@@ -568,6 +575,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.workingShelfEnabled === "boolean") {
     preferences.workingShelfEnabled = parsed.workingShelfEnabled;
   }
+  if (isHomeHost(parsed.homeHost)) preferences.homeHost = parsed.homeHost;
   if (typeof parsed.boringSidebarEnabled === "boolean") {
     preferences.boringSidebarEnabled = parsed.boringSidebarEnabled;
   }

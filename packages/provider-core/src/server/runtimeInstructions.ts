@@ -13,7 +13,7 @@ export const AGENT_FEEDBACK_INSTRUCTIONS = {
 export const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
 User wants no PR links or thread open after merge? Never link, unlink_pull_request each opened PR (CLI too), watch only on request. To stay open, t3_thread_organize unsettle before merge.
 Else next call: link_pull_request each PR created, taken over or pushed (link_pull_requests for several), full URLs, all layers. Only pull_request_create links. Report link failures. Skip reads, reviews, mentions.
-watch_pull_request if asked to monitor or work (e.g. merge) awaits checks/reviews, even after unwatch. Push updates first, watch, end turn. Delegates never watch, even if asked; end PR work with: PR <full URL>, head <SHA>, checks and reviews <state>. Links/watches survive pushes. PR waits: no loops, sleep, gh --watch, Monitor or ScheduleWakeup. unwatch_pull_request before handback. Prefer listed pull_request_*, ci_logs, ci_rerun over CLIs unless asked.
+watch_pull_request if asked to monitor or work (e.g. merge) awaits checks/reviews, even after unwatch. Push updates first, watch, end turn. Delegates watch only if available; end PR work with: PR <full URL>, head <SHA>, checks and reviews <state>. Links/watches survive pushes. PR waits: no loops, sleep, gh --watch, Monitor or ScheduleWakeup. unwatch_pull_request before handback. Prefer listed pull_request_*, ci_logs, ci_rerun over CLIs unless asked.
 link_issue if available: taken or filed, even CLI.
 </pull_request_linking>`;
 

@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
@@ -40,6 +41,7 @@ import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ServerConfig from "../config.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -105,6 +107,8 @@ function makeExecutorLayer(input: {
       Layer.provide(ProviderTurnControlService.layer),
       Layer.provide(McpAppModelContext.layer.pipe(Layer.provide(layerDatabase))),
       Layer.provide(baseRuntime),
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-effect-worker-" })),
+      Layer.provide(NodeServices.layer),
     ),
     Layer.succeed(
       ProviderTurnStartService.ProviderTurnStartServiceV2,

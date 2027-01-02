@@ -114,6 +114,7 @@ export const newThreadProjectsAtom = Atom.make((get) =>
 
 /** Each machine's Home, which the thread list shows above its rows instead of among them. */
 export const homeShortcutsAtom = createHomeShortcutsAtom({
+  isReadyAtom: workspaceConnections.isReadyAtom,
   environmentsAtom: workspaceConnections.environmentsAtom,
   settingsValueAtom: serverEnvironment.settingsValueAtom,
   threadShellAtom: environmentThreadShells.threadShellAtom,

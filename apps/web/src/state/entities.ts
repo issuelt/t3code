@@ -1,3 +1,4 @@
+import { canStartCaptain } from "@t3tools/client-runtime/state/projects";
 import type * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
@@ -695,6 +696,22 @@ export function readEnvironmentThreadGroupsEnabled(environmentId: EnvironmentId)
   return (
     appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings
       .threadGroupsEnabled === true
+  );
+}
+
+/** Whether the environment's Labs → T3 Captains setting is on. */
+export function readEnvironmentCaptainsEnabled(
+  environmentId: EnvironmentId,
+  projectId?: ScopedProjectRef["projectId"],
+): boolean {
+  if (projectId !== undefined)
+    return canStartCaptain(
+      readProject({ environmentId, projectId }),
+      appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId),
+    );
+  return (
+    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings
+      .captainsEnabled === true
   );
 }
 

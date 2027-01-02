@@ -1,3 +1,4 @@
+import { mountCaptainRow } from "@t3tools/client-runtime/state/coordinators";
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
@@ -164,6 +165,33 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
   );
   expect(seen.at(-1)!.layout).not.toBe(search.layout);
   expect(seen.at(-1)!.layout.items.map((item) => item.thread.title)).toEqual(["Updated title"]);
+
+  const working = [environmentId, otherEnvironmentId].map((environmentId) => ({
+    ...threads[0]!,
+    environmentId,
+    remoteWorking: true,
+    title: "Engineering",
+  }));
+  const rosterInput = { ...input, threads: working, workingShelfExpanded: true };
+  await act(async () => root.render(<Probe input={rosterInput} tab="chats" />));
+  expect(seen.at(-1)!.layout.workingCount).toBe(2);
+  let unmount: () => void;
+  await act(async () => {
+    unmount = mountCaptainRow(registry, initial.captainRows, environmentId, working[0]!.id);
+  });
+  expect(seen.at(-1)!.layout.workingCount).toBe(1);
+  expect(seen.at(-1)!.layout.items.map((row) => row.thread.environmentId)).toEqual([
+    otherEnvironmentId,
+  ]);
+  await act(async () =>
+    root.render(<Probe input={{ ...rosterInput, searchQuery: "Engineering" }} tab="chats" />),
+  );
+  expect(seen.at(-1)!.layout.items).toHaveLength(2);
+  await act(async () => {
+    unmount();
+    root.render(<Probe input={rosterInput} tab="chats" />);
+  });
+  expect(seen.at(-1)!.layout.workingCount).toBe(2);
 
   const clockThreads = threads.map((thread) =>
     thread.id === "thread-0" ? { ...thread, snoozedUntil: "2026-01-02T00:00:30.000Z" } : thread,

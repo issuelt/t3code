@@ -511,7 +511,7 @@ const WatchPullRequestInput = Schema.Struct({
 
 const WatchPullRequestTool = Tool.make("watch_pull_request", {
   description:
-    "Watch an open PR for this thread, linking it if needed. T3 wakes you on failed checks, passed required checks, new comments or reviews, conflicts, and once on merge or close unless you did it via CLI. Handle old comments first; only new ones wake you. Then end your turn. The watch stays on; don't call this again on a wake. A wake is not a merge decision; check readiness yourself.",
+    "Link/watch open PR, then end turn. Handle existing comments first. Wakes on new comments/reviews, failed checks, required checks passing, conflicts and merge/close (except your CLI). Stays on; verify readiness yourself.",
   parameters: WatchPullRequestInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,

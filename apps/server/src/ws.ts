@@ -190,6 +190,7 @@ import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
+import * as RuntimePolicy from "./orchestration-v2/RuntimePolicy.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
@@ -3494,6 +3495,7 @@ const layerWsRpc = (
         const threadSearch = yield* ThreadSearch.ThreadSearch;
 
         const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
         const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
         const mcpSignIn = yield* McpSignIn.McpSignIn;
         const agentMcpServers = yield* AgentMcpServers.AgentMcpServers;
@@ -3938,6 +3940,7 @@ const layerWsRpc = (
                         interactionMode: input.interactionMode,
                         workspaceStrategy,
                         ...(input.group === undefined ? {} : { group: input.group }),
+                        ...(input.captain === true ? { captain: true } : {}),
                         ...(input.initialMessage === undefined
                           ? {}
                           : {
@@ -4330,17 +4333,29 @@ const layerWsRpc = (
                     cause: "No provider session has run in this thread yet.",
                   });
                 }
-                const runtime = Option.getOrNull(yield* providerSessionsV2.get(providerSessionId));
-                if (runtime === null) {
+                // The thread may have switched accounts since its last turn.
+                const modelSelection = {
+                  ...projection.thread.modelSelection,
+                  instanceId: providerThread.providerInstanceId,
+                };
+                // Idle release and restarts end the process; Codex can upload without a new turn.
+                const runtime =
+                  providerThread.driver === ProviderDriverKind.make("codex")
+                    ? yield* providerSessionsV2.getOrReopen({
+                        threadId: input.threadId,
+                        providerSessionId,
+                        modelSelection,
+                        runtimePolicy: runtimePolicy.resolve({
+                          thread: projection.thread,
+                          modelSelection,
+                        }),
+                        expectedDriver: providerThread.driver,
+                      })
+                    : null;
+                if (runtime?.uploadFeedback === undefined) {
                   return yield* new ProviderUploadFeedbackError({
                     threadId: input.threadId,
-                    cause: "The provider session is no longer running. Send a message first.",
-                  });
-                }
-                if (runtime.uploadFeedback === undefined) {
-                  return yield* new ProviderUploadFeedbackError({
-                    threadId: input.threadId,
-                    cause: `Provider '${runtime.driver}' does not support feedback uploads.`,
+                    cause: `Provider '${providerThread.driver}' does not support feedback uploads.`,
                   });
                 }
                 return yield* runtime.uploadFeedback({
@@ -4350,6 +4365,7 @@ const layerWsRpc = (
               },
               (effect, input) =>
                 effect.pipe(
+                  Effect.scoped,
                   Effect.mapError((cause) =>
                     isProviderUploadFeedbackError(cause)
                       ? cause
@@ -5144,7 +5160,16 @@ const layerWsRpc = (
           [WS_METHODS.captainList]: (input) => captains.list(input),
           [WS_METHODS.captainEnsure]: (input) => captains.ensure(input),
           [WS_METHODS.captainRouting]: () => captainRouting.read(),
-          [WS_METHODS.captainConfigure]: (input) => captainRouting.configure(input),
+          [WS_METHODS.captainConfigure]: (input) =>
+            captainRouting.configure(
+              input,
+              "coordinator" in input
+                ? {
+                    guard: failover.guard,
+                    resolveKey: (host) => captains.resolveProjectKey(input.homeThreadId, host),
+                  }
+                : undefined,
+            ),
           [WS_METHODS.homeFailover]: () => failover.status,
           [WS_METHODS.homeFailoverConfigure]: (input) => failover.configure(input),
           [WS_METHODS.captainReceipts]: (input) => captainRouting.receipts(input),

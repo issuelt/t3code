@@ -24,7 +24,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
-import { gitVersionAtLeast } from "../vcs/GitVcsDriverCore.ts";
+import { gitVersionAtLeast, isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
 import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -75,7 +75,7 @@ export class RepositoryIdentityResolver extends Context.Service<
       cwd: string,
       // Post-turn discovery can wait for the TTL on included Git files and SSH aliases.
       // Use true before saving a PR or settling a thread, since the stamp misses those changes.
-      options?: { readonly refresh?: boolean | "if-changed" },
+      options?: { readonly refresh?: boolean | "if-changed"; readonly requireDirectory?: boolean },
     ) => Effect.Effect<RepositoryIdentity | null, RepositoryIdentityUnavailableError>;
   }
 >()("t3/project/RepositoryIdentityResolver") {}
@@ -317,6 +317,7 @@ const gitEnv = (platform: NodeJS.Platform): NodeJS.ProcessEnv => {
     ...explicitBareRepositoryEnv(process.env, platform),
     // `git config` alone reads only the file `GIT_CONFIG` names, and `git remote` reads all of them.
     GIT_CONFIG: undefined,
+    LC_ALL: "C",
   };
   if (platform === "win32") {
     for (const key of Object.keys(process.env)) {
@@ -334,7 +335,7 @@ const runGitProbe = (
   processRunner.run({ ...input, timeoutBehavior: "timedOutResult" }).pipe(
     Effect.mapError((cause) => new RepositoryIdentityUnavailableError({ cwd, cause })),
     Effect.filterOrFail(
-      (result) => !result.timedOut,
+      (result) => !result.timedOut && !result.stdoutTruncated && !result.stdoutInvalidUtf8,
       () => new RepositoryIdentityUnavailableError({ cwd }),
     ),
   );
@@ -404,9 +405,8 @@ const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.
     if (topLevelResult.code === 0) {
       // Git appends LF on every platform; a preceding CR belongs to the path.
       const rootPath = topLevelResult.stdout.replace(/\n$/, "");
-      return rootPath.length > 0
-        ? new RepositoryIdentityCacheKey({ rootPath, isBare: false })
-        : null;
+      if (!rootPath) return yield* new RepositoryIdentityUnavailableError({ cwd });
+      return new RepositoryIdentityCacheKey({ rootPath, isBare: false });
     }
 
     // Explicit Git directories preserve safe.bareRepository=explicit for both layouts.
@@ -450,6 +450,8 @@ const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.
         ? new RepositoryIdentityCacheKey({ rootPath, isBare: true })
         : null;
     }
+    if (!isNonRepositoryGitStderr(topLevelResult.stderr))
+      return yield* new RepositoryIdentityUnavailableError({ cwd });
     return null;
   },
 );
@@ -476,17 +478,19 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
   const [remoteResult, configResult] = yield* Effect.all(
     [
       runGitProbe(processRunner, cacheKey.rootPath, gitInput(["remote", "-v"])),
-      runGit(["config", "--get-regexp", REMOTE_CONFIG_PATTERN]),
+      runGitProbe(
+        processRunner,
+        cacheKey.rootPath,
+        gitInput(["config", "--get-regexp", REMOTE_CONFIG_PATTERN]),
+      ),
     ],
     { concurrency: "unbounded" },
   );
-  if (remoteResult.code !== 0) {
-    return { identity: null, stamp: undefined };
-  }
+  // git config exits 1 when no key matches.
+  if (remoteResult.code !== 0 || (configResult.code !== 0 && configResult.code !== 1))
+    return yield* new RepositoryIdentityUnavailableError({ cwd: cacheKey.rootPath });
 
-  // Exits 1 when no key matches.
-  const resolved =
-    configResult._tag === "Some" && configResult.value.code === 0 ? configResult.value.stdout : "";
+  const resolved = configResult.stdout;
   const version = resolved.split("\n").some((line) => /^remote\.[^ ]+\.url ?$/u.test(line))
     ? yield* runGit(["version"])
     : Option.none();
@@ -497,12 +501,9 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
   );
   const remote = pickPrimaryRemote(remotes, resolved);
   // The stamp cannot see a file that an include pulls in, so a config with one keeps retrying.
-  const stamp =
-    configResult._tag === "Some" &&
-    (configResult.value.code === 0 || configResult.value.code === 1) &&
-    !resolved.split("\n").some((line) => INCLUDE_CONFIG_LINE.test(line))
-      ? configStamp
-      : undefined;
+  const stamp = !resolved.split("\n").some((line) => INCLUDE_CONFIG_LINE.test(line))
+    ? configStamp
+    : undefined;
   if (!remote) return { identity: null, stamp };
   const originUrl = remotes.get("origin");
   const keyUrl = yield* sshResolvedRemoteUrl(remote.remoteUrl);
@@ -684,7 +685,18 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
         yield* Cache.invalidate(repositoryRootCache, cwd);
       }
       const cacheKey = yield* Cache.get(repositoryRootCache, cwd);
-      if (cacheKey === null) return null;
+      if (cacheKey === null) {
+        if (options?.requireDirectory) {
+          const stat = yield* fileSystem
+            .stat(cwd)
+            .pipe(
+              Effect.mapError((cause) => new RepositoryIdentityUnavailableError({ cwd, cause })),
+            );
+          if (stat.type !== "Directory")
+            return yield* new RepositoryIdentityUnavailableError({ cwd });
+        }
+        return null;
+      }
       if (options?.refresh) yield* Cache.invalidate(repositoryIdentityCache, cacheKey);
       const cached = Option.getOrUndefined(
         yield* Cache.getOption(repositoryIdentityCache, cacheKey),

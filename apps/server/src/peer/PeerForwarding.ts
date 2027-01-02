@@ -9,6 +9,7 @@ import {
   OrchestratorMcpThreadWaitResult,
   type OrchestratorMcpEnvironmentLinksResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import * as ProjectService from "../project/ProjectService.ts";
 import type { PeerLinkError } from "@t3tools/contracts/peerLink";
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
@@ -45,6 +46,7 @@ import * as ServerSettings from "../serverSettings.ts";
 type Scope = McpInvocationContext.McpInvocationScope;
 
 interface CaptainTarget {
+  readonly coordinator?: Pick<Required<CaptainConsultInput>, "threadId" | "projectId"> | undefined;
   readonly environmentId: EnvironmentId;
   readonly accept: (result: unknown) => Effect.Effect<void, OrchestratorMcpFailure>;
 }
@@ -435,6 +437,7 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const projects = yield* Effect.serviceOption(ProjectService.ProjectService);
   const routing = Option.isSome(sql)
     ? yield* CaptainRouting.make.pipe(Effect.provideService(SqlClient.SqlClient, sql.value))
     : undefined;
@@ -465,12 +468,21 @@ const make = Effect.gen(function* () {
       .select(
         { environmentId: scope.environmentId, threadId: caller.id },
         input,
-        scope.linkedEnvironments !== false,
+        scope.linkedEnvironments !== false && links.disabled === undefined,
         caller.activeRunId,
+        (ref) =>
+          CaptainRouting.resolveProjectKey(
+            Option.getOrUndefined(projects),
+            peers,
+            { environmentId: scope.environmentId, threadId: caller.id, title: caller.title },
+            limits,
+            ref,
+          ),
       )
       .pipe(Effect.mapError(routingDenied));
     return {
       environmentId: route.environmentId,
+      coordinator: route.coordinator,
       accept: (result: unknown) => route.accept(result).pipe(Effect.mapError(routingDenied)),
     };
   });

@@ -1,4 +1,7 @@
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { createHomeEnvironmentAtoms } from "@t3tools/client-runtime/state/home";
+import { coordinatorCommand } from "@t3tools/client-runtime/state/coordinators";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import {
@@ -72,6 +75,8 @@ export function appearanceInput(
 }
 
 type Shortcut = {
+  soleHome?: boolean;
+  disabledHomes?: readonly EnvironmentId[];
   previousHost?: EnvironmentId | undefined;
   thread: { environmentId: EnvironmentId; id: string };
   connectionState: string;
@@ -79,46 +84,63 @@ type Shortcut = {
 
 export const rosterHostAtom = Atom.make<EnvironmentId | null>(null).pipe(Atom.keepAlive);
 
-function selectedHome(filter: EnvironmentId | null, selectedKey: string | null) {
+export function forgetRosterHost(
+  registry: AtomRegistry.AtomRegistry,
+  removed: EnvironmentId,
+  saved: EnvironmentId | null | undefined,
+  saveHost: (id: null) => void,
+) {
+  if (registry.get(rosterHostAtom) === removed) registry.set(rosterHostAtom, null);
+  if (saved === removed) saveHost(null);
+}
+
+function selectedHome(selectedKey: string | null) {
   const ref = selectedKey ? parseScopedThreadKey(selectedKey) : null;
-  return filter ?? (ref && isHomeThreadId(ref.threadId) ? ref.environmentId : null);
+  return ref && isHomeThreadId(ref.threadId) ? ref : null;
 }
 
 export function rosterEnvironment(
   shortcuts: readonly Shortcut[],
-  filter: EnvironmentId | null,
+  saved: EnvironmentId | null,
   selectedKey: string | null,
   retained: EnvironmentId | null = null,
 ) {
-  const host = selectedHome(filter, selectedKey) ?? retained;
+  const sole = shortcuts.length === 1 && shortcuts[0]?.soleHome !== false;
+  const selected = selectedHome(selectedKey);
+  const chosen = saved ?? selected?.environmentId ?? retained;
+  const host = chosen && !shortcuts[0]?.disabledHomes?.includes(chosen) ? chosen : null;
   return shortcuts.find(
     ({ thread, connectionState, previousHost }) =>
       connectionState === "connected" &&
-      (host === null ||
+      ((host === null && sole) ||
         thread.environmentId === host ||
-        (filter === null &&
+        (host !== null &&
           previousHost === host &&
-          (!selectedKey ||
-            !selectedHome(null, selectedKey) ||
-            parseScopedThreadKey(selectedKey)?.threadId === thread.id))),
+          (saved || !selected || selected.threadId === thread.id))),
   )?.thread.environmentId;
 }
 
 export function useRosterEnvironment(
   shortcuts: readonly Shortcut[],
-  filter: EnvironmentId | null,
+  saved: EnvironmentId | null,
   selectedKey: string | null,
   visible: boolean,
 ) {
   const registry = useContext(RegistryContext);
   const retained = useAtomValue(rosterHostAtom);
-  const expanded = rosterEnvironment(shortcuts, filter, selectedKey, retained);
-  const host = expanded ?? selectedHome(filter, selectedKey);
+  const expanded = rosterEnvironment(shortcuts, saved, selectedKey, retained);
+  const host = expanded ?? saved ?? selectedHome(selectedKey)?.environmentId ?? retained;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Phone navigation drops the selected row when Home is covered.
   useEffect(() => {
-    if (visible && host) registry.set(rosterHostAtom, host);
-  }, [registry, visible, host]);
-  return expanded;
+    if (visible && host && host !== retained) registry.set(rosterHostAtom, host);
+  }, [registry, visible, host, retained]);
+  // Cached offline Home stays readable, never substitute a peer.
+  return (
+    host ??
+    (shortcuts.length === 1 && shortcuts[0]?.soleHome
+      ? shortcuts[0].thread.environmentId
+      : undefined)
+  );
 }
 
 export function eligibleWorkers(
@@ -199,6 +221,7 @@ export function importedReceiptBatches(rows: ThreadStructure["visibleTurnItems"]
 export function createCaptainCommands<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, E>,
 ) {
+  const home = createHomeEnvironmentAtoms(runtime);
   const list = createEnvironmentRpcCommand(runtime, {
     label: "captain.list",
     tag: WS_METHODS.captainList,
@@ -237,6 +260,8 @@ export function createCaptainCommands<R, E>(
   });
 
   return {
+    enableHome: home.enable,
+    disableHome: home.disable,
     list,
     ensure,
     set,
@@ -252,6 +277,8 @@ export function createCaptainCommands<R, E>(
 
 export function createCaptainClient<R, E>(
   {
+    enableHome,
+    disableHome,
     list,
     ensure,
     set,
@@ -334,6 +361,9 @@ export function createCaptainClient<R, E>(
       })),
   );
   return {
+    coordinator: coordinatorCommand(configure, ensure),
+    enableHome,
+    disableHome,
     list,
     ensure,
     set,
@@ -363,28 +393,46 @@ export function useCaptainRead<I, A, E>(
   command: AtomCommand<I, A, E>,
   target: I | null,
   revision: string | number = 0,
+  retainGeneration?: number,
+  refreshMs?: number,
 ) {
   const registry = useContext(RegistryContext);
   const [retry, setRetry] = useState(0);
-  const key = target === null ? null : JSON.stringify([target, revision, retry]);
+  const scope =
+    target === null || retainGeneration === undefined
+      ? null
+      : JSON.stringify([target, retainGeneration]);
+  const key = target === null ? null : JSON.stringify([target, revision, retry, retainGeneration]);
   const request = useEffectEvent(() => target);
-  const [answer, setAnswer] = useState<{ key: string; result: AtomCommandResult<A, E> } | null>(
-    null,
-  );
+  const [answer, setAnswer] = useState<{
+    key: string;
+    scope: string | null;
+    result: AtomCommandResult<A, E>;
+  } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Interrupt the guarded RPC on blur, disconnect, permission change or a different pair.
   useEffect(() => {
     const input = request();
     if (key === null || input === null) return;
     const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     void runAtomCommand(registry, command, input, {
       signal: controller.signal,
       reportFailure: false,
     }).then((result) => {
-      if (!controller.signal.aborted) setAnswer({ key, result });
+      if (controller.signal.aborted) return;
+      setAnswer({ key, scope, result });
+      if (refreshMs !== undefined && result._tag === "Success") {
+        timer = setTimeout(() => setRetry((n) => n + 1), refreshMs);
+      }
     });
-    return () => controller.abort();
-  }, [command, key, registry]);
-  const result = answer?.key === key ? answer.result : null;
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [command, key, scope, registry, refreshMs]);
+  // Refreshes of the same authorized roster keep their rows. Never retain a
+  // private transcript, a different pair, or a previous connection generation.
+  const result = answer?.key === key || (scope && answer?.scope === scope) ? answer.result : null;
   return {
     data: result?._tag === "Success" ? result.value : null,
     failed: result?._tag === "Failure",

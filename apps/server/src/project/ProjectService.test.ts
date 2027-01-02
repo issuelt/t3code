@@ -114,6 +114,67 @@ const layerTestFor = (
 
 const layerTest = layerTestFor(layerMetadata);
 
+it.effect.each(["timeout", "repoint", "plain"] as const)(
+  "verifies the current project identity for a coordinator (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      let repointed = false;
+      const metadata = Layer.merge(
+        Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+          resolve: (cwd, options) =>
+            Effect.suspend(() => {
+              if (scenario === "timeout")
+                return Effect.fail(
+                  new RepositoryIdentityResolver.RepositoryIdentityUnavailableError({ cwd }),
+                );
+              if (scenario === "plain") return Effect.succeed(null);
+              return Effect.succeed({
+                canonicalKey:
+                  repointed && options?.refresh === true ? "example.test/new" : "example.test/old",
+                rootPath: cwd,
+                locator: {
+                  source: "git-remote" as const,
+                  remoteName: "origin",
+                  remoteUrl: "https://example.test/app.git",
+                },
+              });
+            }),
+        }),
+        Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+          invalidate: () => Effect.void,
+          resolvePath: () => Effect.succeed(null),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const service = yield* ProjectService.ProjectService;
+        const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+        yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at,auto_pull)
+          VALUES ('clone','App','/work/clone','[]','2026-10-01T00:00:00.000Z','2026-10-01T00:00:00.000Z',0)`;
+        const verify = service.getById(ProjectId.make("clone"), { resolveRepository: true });
+        if (scenario === "timeout") {
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(verify)));
+        } else if (scenario === "plain") {
+          assert.isNull(Option.getOrThrow(yield* verify).repositoryIdentity);
+        } else {
+          assert.equal(
+            (yield* enrichment.readRepositoryIdentity("/work/clone"))?.canonicalKey,
+            "example.test/old",
+          );
+          repointed = true;
+          assert.equal(
+            Option.getOrThrow(yield* verify).repositoryIdentity?.canonicalKey,
+            "example.test/new",
+          );
+          assert.equal(
+            (yield* enrichment.peek("/work/clone")).repositoryIdentity?.canonicalKey,
+            "example.test/new",
+          );
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerTestFor(metadata)));
+    }),
+);
+
 it.effect("resolves only the requested active project page in creation order", () =>
   Effect.gen(function* () {
     const inspected = yield* Ref.make<ReadonlySet<string>>(new Set());
@@ -186,6 +247,11 @@ it.effect("resolves only the requested active project page in creation order", (
       assert.deepEqual(
         new Set(yield* Ref.get(inspected)),
         new Set(["/work/page-0", "/work/page-2", "/work/page-sentinel"]),
+      );
+      const late = yield* service.getById(ProjectId.make("page:5"), { resolveRepository: true });
+      assert.equal(
+        Option.getOrThrow(late).repositoryIdentity?.canonicalKey,
+        "example.test/work/page-5",
       );
       const second = yield* service.listPage({ cursor: first.nextCursor!, limit: 2 });
       assert.deepEqual(

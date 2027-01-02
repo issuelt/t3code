@@ -14,6 +14,9 @@ import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/prefer
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
+import { workspaceConnections } from "../../state/workspace";
+import { PhoneHomeSettings } from "../home/CaptainMachines";
+import { useCaptainUI } from "../home/CaptainControls";
 import { LanguageSettingsSection } from "./SettingsLanguageRouteScreen";
 import { NewThreadSettingsSection, SidebarSettings } from "./ThreadSettingsSections";
 
@@ -43,6 +46,7 @@ export function SettingsProjectGroupingRouteScreen() {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
+  const ui = useCaptainUI();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const preferencesReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
@@ -60,6 +64,14 @@ export function SettingsProjectGroupingRouteScreen() {
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
         <LanguageSettingsSection />
+        {preferencesReady && (
+          <PhoneHomeSettings
+            {...ui}
+            {...workspaceConnections}
+            saved={preferencesResult.value.homeHost ?? null}
+            saveHost={(homeHost) => void savePreferences({ homeHost })}
+          />
+        )}
         <SettingsSection title={gt`Project grouping`}>
           {GROUPING_OPTIONS.map((option, index) => (
             <SettingsChoiceRow

@@ -24,7 +24,7 @@ const shared = {
 const PreviewListTool = Tool.make("t3_preview_list", {
   ...shared,
   description:
-    "List this thread's preview tabs. Only `runtime:'server'` entries can be automated here; others are in the user's local desktop app. Never pass a non-server `tabId` to `preview_*`; tell the user that tab is on their local desktop, out of this environment's reach.",
+    "Thread tabs. Automate runtime:server only. Never pass local desktop tabId to preview_*; tell user it's unreachable here.",
   parameters: Schema.Struct({
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(50)),

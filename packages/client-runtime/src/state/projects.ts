@@ -27,7 +27,7 @@ function getAbsolutePathKind(value: string): "unix" | "windows" | null {
   return null;
 }
 
-export function preferredPathSeparator(value: string): "/" | "\\" {
+function preferredPathSeparator(value: string): "/" | "\\" {
   const absolutePathKind = getAbsolutePathKind(value);
   if (absolutePathKind === "windows") return "\\";
   if (absolutePathKind === "unix") return "/";
@@ -205,6 +205,25 @@ export function isScratchProject(
     project.isScratch === true ||
     (scratchWorkspaceRoot != null &&
       findProjectByPath([project], scratchWorkspaceRoot) !== undefined)
+  );
+}
+
+export function canStartCaptain(
+  project: { readonly workspaceRoot: string; readonly isScratch?: true } | null | undefined,
+  config:
+    | {
+        readonly settings: { readonly captainsEnabled?: boolean };
+        readonly scratchWorkspaceRoot?: string | null;
+        readonly homeWorkspaceRoot?: string | null;
+      }
+    | null
+    | undefined,
+): boolean {
+  return (
+    project != null &&
+    config?.settings.captainsEnabled === true &&
+    !isScratchProject(project, config.scratchWorkspaceRoot) &&
+    !isHomeProject(project, config.homeWorkspaceRoot)
   );
 }
 

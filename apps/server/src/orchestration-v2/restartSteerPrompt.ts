@@ -15,7 +15,7 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
 import { hasClaudeSkillMention } from "../provider/Drivers/ClaudeSkillDispatch.ts";
-import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
+import { isNativeMaintenanceCommand } from "@t3tools/contracts/orchestrationV2";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";

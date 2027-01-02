@@ -306,6 +306,7 @@ const Preferences = Schema.Struct({
   pullRequestSavedViews: Schema.Array(PullRequestSavedView),
   issueSavedViews: Schema.Array(IssueSavedView),
   workingShelfEnabled: Schema.Boolean,
+  homeHost: Schema.NullOr(EnvironmentId),
   boringSidebarEnabled: Schema.Boolean,
   foldBackgroundUpdates: Schema.Boolean,
   /** Set once the Labs page's experimental-features notice is dismissed. */
@@ -357,6 +358,8 @@ const Preferences = Schema.Struct({
   openThreadsAtLastUserMessage: Schema.Boolean,
   /** Fill usage limit bars from 0% to 100% used instead of draining remaining allowance. */
   usageLimitsShowUsed: Schema.Boolean,
+  /** List untouched Antigravity quotas for Claude and GPT models too. */
+  usageLimitsShowOtherModels: Schema.Boolean,
 });
 export type Preferences = typeof Preferences.Type;
 
@@ -397,6 +400,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   pullRequestSavedViews: [],
   issueSavedViews: [],
   workingShelfEnabled: true,
+  homeHost: null,
   boringSidebarEnabled: false,
   foldBackgroundUpdates: false,
   labsWarningAccepted: false,
@@ -432,6 +436,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   resizeImageAttachments: true,
   openThreadsAtLastUserMessage: false,
   usageLimitsShowUsed: false,
+  usageLimitsShowOtherModels: false,
 };
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -592,6 +597,7 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.workingShelfEnabled,
       DEFAULT_PREFERENCES.workingShelfEnabled,
     ),
+    homeHost: fieldOr(Schema.NullOr(EnvironmentId), record.homeHost, null),
     boringSidebarEnabled: boolOr(
       record.boringSidebarEnabled,
       DEFAULT_PREFERENCES.boringSidebarEnabled,
@@ -736,6 +742,10 @@ export function decodePreferences(raw: string | undefined): Preferences {
     usageLimitsShowUsed: boolOr(
       record.usageLimitsShowUsed,
       DEFAULT_PREFERENCES.usageLimitsShowUsed,
+    ),
+    usageLimitsShowOtherModels: boolOr(
+      record.usageLimitsShowOtherModels,
+      DEFAULT_PREFERENCES.usageLimitsShowOtherModels,
     ),
   };
 }

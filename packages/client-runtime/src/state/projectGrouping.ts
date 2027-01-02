@@ -6,14 +6,11 @@ import {
   type ScopedProjectRef,
 } from "@t3tools/contracts/environment";
 import type { SidebarProjectGroupingMode, ClientSettings } from "@t3tools/contracts/settings";
-import {
-  isUncPath,
-  isWindowsAbsolutePath,
-  normalizeProjectPathForDispatch,
-} from "@t3tools/shared/path";
+import { isWindowsAbsolutePath, normalizeProjectPathForDispatch } from "@t3tools/shared/path";
 
+import { deriveRepositoryRelativeProjectPath } from "@t3tools/shared/repositoryProjects";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
-import { normalizeProjectPathForComparison, preferredPathSeparator } from "./projects.ts";
+import { normalizeProjectPathForComparison } from "./projects.ts";
 import { scratchProjectDefaultLabel } from "./scratchProjectTitle.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -46,43 +43,6 @@ function uniqueNonEmptyValues(values: ReadonlyArray<string | null | undefined>):
     unique.push(trimmed);
   }
   return unique;
-}
-
-function deriveRepositoryRelativeProjectPath(
-  project: Pick<EnvironmentProject, "workspaceRoot" | "repositoryIdentity">,
-): string | null {
-  const rootPath = project.repositoryIdentity?.rootPath?.trim();
-  if (!rootPath) {
-    return null;
-  }
-
-  const normalizedProjectPath = normalizeProjectPathForComparison(project.workspaceRoot);
-  // Git for Windows reports UNC roots as `//server/share`; fold that to the backslash form only
-  // for a UNC project path, so POSIX `//` roots and incomplete `//host` roots stay as-is.
-  const normalizedRootPath = normalizeProjectPathForComparison(
-    isUncPath(normalizedProjectPath) && /^\/\/[^/\\]+\/[^/\\]+/.test(rootPath)
-      ? `\\\\${rootPath.slice(2)}`
-      : rootPath,
-  );
-  if (normalizedProjectPath.length === 0 || normalizedRootPath.length === 0) {
-    return null;
-  }
-
-  if (normalizedProjectPath === normalizedRootPath) {
-    return "";
-  }
-
-  const separator = preferredPathSeparator(normalizedRootPath);
-  // A volume root such as `/` or `d:\` already ends with its separator.
-  const rootPrefix = normalizedRootPath.endsWith(separator)
-    ? normalizedRootPath
-    : `${normalizedRootPath}${separator}`;
-  if (!normalizedProjectPath.startsWith(rootPrefix)) {
-    return null;
-  }
-
-  const relativePath = normalizedProjectPath.slice(rootPrefix.length);
-  return separator === "\\" ? relativePath.replaceAll("\\", "/") : relativePath;
 }
 
 /** The project's workspace root is its repository's git top-level, not a sub-folder. */
@@ -511,6 +471,8 @@ export interface ProjectGroup<TProject extends EnvironmentProject = EnvironmentP
   /** Clients write every member together. When members still disagree, the project stays visible. */
   readonly pinned: boolean;
   readonly archived: boolean;
+  /** No checkout the group can open is on a machine that can be reached. */
+  readonly offline: boolean;
 }
 
 /** The groups a project picker offers: archived groups left out, pinned ones first. */
@@ -707,6 +669,7 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
       memberProjectRefs: projectRefsByLogicalKey.get(key) ?? [],
       pinned: members.some((member) => member.project.pinnedAt != null),
       archived: pickableProjects.length === 0,
+      offline: candidates.every((project) => project.offline),
     };
   });
 }

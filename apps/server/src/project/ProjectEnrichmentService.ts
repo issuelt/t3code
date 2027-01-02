@@ -52,6 +52,12 @@ export class ProjectEnrichmentService extends Context.Service<
     readonly readRepositoryIdentity: (
       workspaceRoot: string,
     ) => Effect.Effect<RepositoryIdentity | null>;
+    readonly verifyRepositoryIdentity: (
+      workspaceRoot: string,
+    ) => Effect.Effect<
+      RepositoryIdentity | null,
+      RepositoryIdentityResolver.RepositoryIdentityUnavailableError
+    >;
     readonly invalidate: (workspaceRoots: Iterable<string>) => Effect.Effect<void>;
     /** Re-resolves past both identity caches and publishes a found identity, leaving the favicon alone. */
     readonly refreshRepositoryIdentity: (workspaceRoot: string) => Effect.Effect<void>;
@@ -345,6 +351,29 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       return Exit.isSuccess(resolved) ? resolved.value : null;
     });
 
+  // Coordinator routing must never use the last known identity after a failed refresh.
+  const verifyRepositoryIdentity = Effect.fn("ProjectEnrichmentService.verifyRepositoryIdentity")(
+    function* (workspaceRoot: string) {
+      const identity = yield* repositoryIdentityResolver.resolve(workspaceRoot, {
+        refresh: true,
+        requireDirectory: true,
+      });
+      const current = yield* peek(workspaceRoot);
+      if (
+        !current.repositoryIdentityResolved ||
+        current.repositoryIdentity?.canonicalKey !== identity?.canonicalKey ||
+        current.repositoryIdentity?.origin?.canonicalKey !== identity?.origin?.canonicalKey ||
+        current.repositoryIdentity?.rootPath !== identity?.rootPath
+      ) {
+        lookupsInFlight.delete(workspaceRoot);
+        rememberRepositoryIdentity(workspaceRoot, identity);
+        yield* Cache.set(repositoryIdentityCache, workspaceRoot, Exit.succeed(identity));
+        yield* resolveRepositoryIdentity(workspaceRoot);
+      }
+      return identity;
+    },
+  );
+
   const invalidate: ProjectEnrichmentService["Service"]["invalidate"] = Effect.fn(
     "ProjectEnrichmentService.invalidate",
   )(function* (workspaceRoots) {
@@ -387,6 +416,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
     request,
     getAvailable,
     readRepositoryIdentity,
+    verifyRepositoryIdentity,
     invalidate,
     refreshRepositoryIdentity,
     subscribeChanges: PubSub.subscribe(changes),

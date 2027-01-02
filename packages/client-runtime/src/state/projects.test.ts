@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  canStartCaptain,
   hasUnrepresentableProjectPathWhitespace,
   inferProjectTitleFromPath,
   isHomeProject,
@@ -10,6 +11,19 @@ import {
 } from "./projects.ts";
 
 describe("isHomeProject and withoutHomeProjects", () => {
+  it("only offers a new Labs captain in a loaded, ordinary project", () => {
+    const config = {
+      settings: { captainsEnabled: true },
+      scratchWorkspaceRoot: "/data/scratch",
+      homeWorkspaceRoot: "/data/home",
+    };
+    expect(canStartCaptain({ workspaceRoot: "/work/app" }, config)).toBe(true);
+    expect(canStartCaptain({ workspaceRoot: "/data/home" }, config)).toBe(false);
+    expect(canStartCaptain({ workspaceRoot: "/data/scratch" }, config)).toBe(false);
+    expect(canStartCaptain({ workspaceRoot: "/legacy", isScratch: true }, config)).toBe(false);
+    expect(canStartCaptain(null, config)).toBe(false);
+  });
+
   it("matches only Home's folder and keeps scratch projects available for new threads", () => {
     const home = { environmentId: "env-1", workspaceRoot: "/data/home" };
     const scratch = {

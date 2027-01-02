@@ -53,6 +53,7 @@ export class PeerMcpClient extends Context.Service<
       readonly arguments: Record<string, unknown>;
       readonly limits: PeerCallLimits;
       readonly questionCursor?: string | undefined;
+      readonly coordinatorLookup?: boolean;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
       readonly success: S;
@@ -325,6 +326,16 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       const resolved = yield* links.resolve(input.environmentId);
+      if (
+        input.coordinatorLookup &&
+        (resolved.capabilities.sharedCoordinators !== true ||
+          resolved.link.access !== "full-access")
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "Coordinator project verification requires an updated peer and a full-access link.",
+        });
       if (input.tool === "t3_thread_launch") {
         const expected = yield* expectedLaunchLink;
         if (expected !== undefined && expected !== DateTime.formatIso(resolved.link.linkedAt))
@@ -335,7 +346,9 @@ const make = Effect.gen(function* () {
       }
       const answering = input.tool === "t3_pending_request" && input.arguments.action === "respond";
       const task = input.tool === "t3_captain" && input.arguments.task !== undefined;
-      if (task && (resolved.capabilities.captainRouting !== true || Option.isNone(sql)))
+      const routedCaptain =
+        task || (input.tool === "t3_captain" && input.arguments.role === "coordinator");
+      if (routedCaptain && (resolved.capabilities.captainRouting !== true || Option.isNone(sql)))
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message: "Captain task routing requires updated servers on both machines.",
@@ -343,6 +356,8 @@ const make = Effect.gen(function* () {
       if (
         (input.tool === "t3_captain" || input.tool === "t3_captain_answer") &&
         (resolved.capabilities.captains !== true ||
+          (input.arguments.role === "coordinator" &&
+            resolved.capabilities.sharedCoordinators !== true) ||
           resolved.link.access !== "full-access" ||
           ((input.arguments.role !== undefined ||
             input.arguments.task !== undefined ||
@@ -385,7 +400,7 @@ const make = Effect.gen(function* () {
       };
       const sessionKey = `${input.environmentId} ${resolved.url}`;
       const checkWorker =
-        task && Option.isSome(sql)
+        routedCaptain && Option.isSome(sql)
           ? CaptainRouting.requireLink(yield* environment.getEnvironmentId, resolved.link).pipe(
               Effect.provideService(SqlClient.SqlClient, sql.value),
               Effect.mapError(

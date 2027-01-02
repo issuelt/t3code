@@ -8,7 +8,7 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import { forkParked } from "../serverActivation.ts";
-import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
+import { isNativeMaintenanceCommand } from "@t3tools/contracts/orchestrationV2";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { latestSteerableRun } from "../orchestration-v2/ThreadManagementService.ts";
 

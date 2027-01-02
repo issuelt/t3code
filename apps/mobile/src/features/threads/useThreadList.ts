@@ -1,3 +1,5 @@
+import { createCaptainRows, withoutCaptainRows } from "@t3tools/client-runtime/state/coordinators";
+import { useAtomValue } from "@effect/atom-react";
 import { foldSearchText } from "@t3tools/shared/path";
 import {
   buildBoringProjectFolderScopes,
@@ -189,7 +191,13 @@ export function useThreadList(input: {
 }) {
   // Rows hold resolved text, so two builds of an unchanged row compare equal; a language switch rebuilds them.
   const messages = useMessages();
-  const { threads, workingShelfEnabled, projectFolders = null } = input;
+  const { workingShelfEnabled, projectFolders = null } = input;
+  const [captainRows] = useState(createCaptainRows);
+  const mounted = useAtomValue(captainRows);
+  const threads = useMemo(
+    () => withoutCaptainRows(input.threads, mounted, !!input.searchQuery.trim()),
+    [input.threads, mounted, input.searchQuery],
+  );
   const activeReorderDisabled = workingShelfEnabled || projectFolders !== null;
   const layoutTime = useMemo(
     () => threadListLayoutTime({ threads, now: input.now, searchQuery: input.searchQuery }),
@@ -421,7 +429,14 @@ export function useThreadList(input: {
     input.shelfPreferencesLoaded,
     messages,
   ]);
-  return { layout, items, contentOnlyThreadKeys, olderSettledShelf, olderSettledFailed };
+  return {
+    captainRows,
+    layout,
+    items,
+    contentOnlyThreadKeys,
+    olderSettledShelf,
+    olderSettledFailed,
+  };
 }
 
 const EMPTY_PROJECT_SCOPES: ReadonlyMap<string, HomeProjectScope> = new Map();

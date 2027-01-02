@@ -1,6 +1,7 @@
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ServerProvider } from "@t3tools/contracts/server";
+import { coordinatorProjects, partitionCaptains } from "./coordinators.ts";
+import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { mSource, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
@@ -567,4 +568,220 @@ describe("a new chat moving between machines", () => {
       }),
     ).toEqual([macApp, serverRoot]);
   });
+});
+
+it("excludes three No project roots and Home, and only shares a coordinator across matching repository folders", () => {
+  const ids = [environmentId, EnvironmentId.make("peer"), EnvironmentId.make("third")];
+  const configs = new Map(
+    ids.map((id) => [
+      id,
+      {
+        environment: { capabilities: { sharedCoordinators: true } },
+        scratchWorkspaceRoot: "/scratch",
+        homeWorkspaceRoot: "/home",
+      } as ServerConfig,
+    ]),
+  );
+  const routing = {
+    coordinationOnly: false,
+    workers: ids.map((id) => ({
+      environmentId: id,
+      label: id,
+      eligible: true,
+      online: true,
+      mode: "enabled" as const,
+    })),
+  };
+  const all = ids.flatMap((id, i) => [
+    makeProject("scratch", "/scratch", { environmentId: id, title: "No project" }),
+    makeProject("scratch-flag", "/alias", { environmentId: id, isScratch: true }),
+    makeProject("home", "/home", { environmentId: id }),
+    makeProject("app", "/repo/app", {
+      environmentId: id,
+      repositoryIdentity: {
+        ...repositoryIdentity,
+        rootPath: "/repo",
+        canonicalKey: i === 2 ? "github.com/other/app" : repositoryIdentity.canonicalKey,
+      },
+    }),
+  ]);
+  const groups = coordinatorProjects(
+    [
+      ...all,
+      makeProject("sub", "/repo/other", {
+        title: "app",
+        repositoryIdentity: { ...repositoryIdentity, rootPath: "/repo" },
+      }),
+    ],
+    configs,
+    routing,
+    new Set(ids),
+  );
+  expect(groups.map((g) => g.hosts.length)).toEqual([2, 1, 1]);
+  const first = groups[0]!;
+  const host = first.hosts[1]!;
+  const saved = {
+    ...routing,
+    coordinators: [
+      {
+        key: first.key,
+        host,
+        // Only the host existed at opt-in. A later read-only clone still opens the saved chat.
+        members: [host],
+        enabled: true,
+        threadId: ThreadId.make("captain:shared"),
+      },
+    ],
+  };
+  const prior = {
+    ...routing,
+    coordinators: [{ ...saved.coordinators[0]!, members: first.members }],
+  };
+  // Two forks sharing the upstream and subdirectory are still separate conversations.
+  const forks = (changed: boolean) =>
+    all.map((p) => {
+      if (p.id !== "app") return p;
+      const owner =
+        p.environmentId === ids[2] || (changed && p.environmentId === host.environmentId)
+          ? "second"
+          : "first";
+      return {
+        ...p,
+        repositoryIdentity: {
+          ...repositoryIdentity,
+          rootPath: "/repo",
+          origin: { canonicalKey: "github.com/" + owner + "/app", displayName: owner + "/app" },
+        },
+      };
+    });
+  const forkGroups = coordinatorProjects(forks(false), configs, routing, new Set(ids));
+  expect(forkGroups.map((g) => g.hosts.length)).toEqual([2, 1]);
+  const forkRoute = {
+    ...routing,
+    coordinators: [{ ...prior.coordinators[0]!, key: forkGroups[0]!.key }],
+  };
+  const changed = coordinatorProjects(forks(true), configs, forkRoute, new Set(ids));
+  expect(changed.find((g) => g.route)).toMatchObject({
+    hostPresent: false,
+    members: [{ environmentId, projectId: host.projectId }],
+  });
+  expect(changed.find((g) => !g.route)?.hosts.map((h) => h.environmentId)).toEqual([ids[2]]);
+  const repointed = all.map((p) =>
+    p.id === "app" && p.environmentId === environmentId
+      ? {
+          ...p,
+          repositoryIdentity: {
+            ...repositoryIdentity,
+            rootPath: "/repo",
+            canonicalKey: "github.com/other/app",
+          },
+        }
+      : p,
+  );
+  const moved = coordinatorProjects(repointed, configs, prior, new Set(ids));
+  expect(moved.find((g) => g.route)?.members).toEqual([host]);
+  expect(moved.find((g) => !g.route)?.members).toHaveLength(2);
+  const movedHost = coordinatorProjects(
+    all.map((p) =>
+      p.id === "app" && p.environmentId === host.environmentId
+        ? {
+            ...p,
+            repositoryIdentity: {
+              ...repositoryIdentity,
+              rootPath: "/repo",
+              canonicalKey: "github.com/other/app",
+            },
+          }
+        : p,
+    ),
+    configs,
+    prior,
+    new Set(ids),
+  );
+  expect(movedHost.find((g) => g.route)).toMatchObject({ hosts: [], hostPresent: false });
+  expect(movedHost.find((g) => !g.route)?.hosts.map((h) => h.environmentId)).toEqual([ids[2]]);
+  const cold = {
+    ...saved,
+    coordinators: [
+      {
+        ...saved.coordinators[0]!,
+        key: JSON.stringify(["project", host.environmentId, host.projectId]),
+      },
+    ],
+  };
+  // A clone can be listed before the host which now has its Git identity.
+  const enriched = coordinatorProjects(all, configs, cold, new Set(ids));
+  expect(enriched).toHaveLength(2);
+  expect(enriched[0]).toMatchObject({
+    route: { host, threadId: "captain:shared" },
+    members: first.members,
+    hosts: [host],
+  });
+  const verified = coordinatorProjects(
+    all,
+    configs,
+    {
+      ...cold,
+      coordinators: [{ ...cold.coordinators[0]!, verifiedFolder: true }],
+    },
+    new Set(ids),
+  );
+  expect(verified).toHaveLength(2);
+  expect(verified[0]).toMatchObject({
+    route: { host, threadId: "captain:shared" },
+    members: first.members,
+    hosts: [host],
+  });
+  const chosen = {
+    ...host,
+    threadId: saved.coordinators[0]!.threadId,
+    name: "Chosen",
+    job: "Coordinate",
+    color: "blue",
+    shape: "disk",
+    face: "pixel",
+    role: "coordinator" as const,
+    status: "attention" as const,
+    privateDecision: true,
+  };
+  const old = { ...chosen, environmentId };
+  expect(partitionCaptains([old, chosen], enriched)).toEqual({
+    profiles: [],
+    history: [old],
+    elected: [chosen],
+  });
+  expect(
+    partitionCaptains([{ ...old, pinned: false, status: "idle", privateDecision: false }], []),
+  ).toMatchObject({ profiles: [], history: [{ threadId: old.threadId }], elected: [] });
+  const separate = {
+    ...saved.coordinators[0]!,
+    host: first.hosts[0]!,
+    members: [first.hosts[0]!],
+    threadId: ThreadId.make("captain:separate"),
+  };
+  const conflict = coordinatorProjects(
+    all,
+    configs,
+    { ...saved, coordinators: [{ ...cold.coordinators[0]!, verifiedFolder: true }, separate] },
+    new Set(ids),
+  );
+  expect(conflict.find((g) => g.route?.threadId === separate.threadId)?.members).toEqual([
+    separate.host,
+  ]);
+  expect(conflict.find((g) => g.route?.threadId === chosen.threadId)).toMatchObject({
+    hostPresent: false,
+    hosts: [],
+  });
+  expect(partitionCaptains([chosen], conflict)).toEqual({
+    profiles: [],
+    history: [chosen],
+    elected: [],
+  });
+  const disconnected = coordinatorProjects(
+    all.filter((p) => p.environmentId === environmentId),
+    configs,
+    saved,
+    new Set(),
+  );
+  expect(disconnected).toMatchObject([{ hosts: [], route: { host, threadId: "captain:shared" } }]);
 });

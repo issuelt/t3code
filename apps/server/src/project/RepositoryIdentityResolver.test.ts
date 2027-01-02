@@ -214,6 +214,16 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
           runs.filter((args) => args.some((arg) => arg.startsWith("--git-dir=")));
 
         expect(yield* resolver.resolve(path.join(nonGitDir, "deleted"))).toBeNull();
+        expect(
+          Exit.isFailure(
+            yield* Effect.exit(
+              resolver.resolve(path.join(nonGitDir, "deleted"), {
+                refresh: true,
+                requireDirectory: true,
+              }),
+            ),
+          ),
+        ).toBe(true);
         expect(runs).toEqual([]);
 
         const child = path.join(nonGitDir, "child");
@@ -558,9 +568,32 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
+  it.effect.each(["rev-parse", "remote", "config"])("rejects a failed git %s probe", (command) =>
+    Effect.gen(function* () {
+      const cwd = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      yield* git(cwd, ["init"]);
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const resolver = yield* RepositoryIdentityResolver.make().pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, {
+          run: (input) =>
+            runner
+              .run(input)
+              .pipe(
+                Effect.map((result) =>
+                  input.args.includes(command)
+                    ? { ...result, code: 128, stdout: "", stderr: "fatal: permission denied" }
+                    : result,
+                ),
+              ),
+        }),
+      );
+      expect(Exit.isFailure(yield* Effect.exit(resolver.resolve(cwd)))).toBe(true);
+    }).pipe(Effect.provide(ProcessRunner.layer)),
+  );
+
   // A stalled filesystem (a FUSE mount, a slow disk) makes Git time out. That says nothing about
   // the repository, so it must not read as a confirmed "no identity" that splits a project group.
-  it.effect.each([["rev-parse"], ["remote"]] as const)(
+  it.effect.each([["rev-parse"], ["remote"], ["config"]] as const)(
     "does not report a timed-out git %s as a resolved folder without a repository",
     ([stalledCommand]) =>
       Effect.gen(function* () {

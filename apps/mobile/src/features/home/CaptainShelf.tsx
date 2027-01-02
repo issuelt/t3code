@@ -1,11 +1,25 @@
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
-import { withoutHomeProjects } from "@t3tools/client-runtime/state/projects";
+import * as Atom from "effect/reactivity/Atom";
+import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
+import {
+  captainRowStatus,
+  captainNeedsAction,
+  mountCaptainRow,
+  type CaptainRows,
+  coordinatorProjects,
+  partitionCaptains,
+  visibleCaptain,
+  coordinatorRecovery,
+  type CoordinatorRecovery,
+  type CoordinatorProject,
+} from "@t3tools/client-runtime/state/coordinators";
+import type { CaptainRouting } from "@t3tools/contracts/captainRouting";
+import { isScratchProject, withoutHomeProjects } from "@t3tools/client-runtime/state/projects";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ScopedThreadRef, ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { Captain, CaptainEnsureInput } from "@t3tools/contracts/home";
 import {
+  createContext,
   Fragment,
   type ComponentType,
   type ReactNode,
@@ -36,6 +50,7 @@ export interface CaptainRowProps {
   selected?: boolean;
   expanded?: boolean;
   danger?: boolean;
+  activityAttention?: boolean;
   disabled?: boolean;
   onPress?: () => void;
   edit?: () => void;
@@ -46,7 +61,12 @@ export interface CaptainUI {
   captains: CaptainClient;
   Row: ComponentType<CaptainRowProps>;
   copy: Record<
+    | "enableHome"
+    | "disableHome"
+    | "confirmDisable"
+    | "cancel"
     | "technical"
+    | "settings"
     | "machines"
     | "preferred"
     | "enabled"
@@ -67,12 +87,20 @@ export interface CaptainUI {
     | "warning"
     | "provider"
     | "projects"
+    | "replaceCoordinator"
+    | "confirmSeparate"
+    | "enableCoordinator"
+    | "disableCoordinator"
     | "more"
     | "retry"
     | "failure"
     | "unavailable"
+    | "input"
+    | "failed"
+    | "approval"
     | "attention"
     | "working"
+    | "openThread"
     | "activity"
     | "appearance"
     | "save"
@@ -92,7 +120,9 @@ export interface CaptainUI {
   > & { handed: (name: string) => string };
 }
 
+const RowsContext = createContext<CaptainRows | null>(null);
 interface ShelfProps extends CaptainUI {
+  rows: CaptainRows;
   home: ScopedThreadRef;
   label: string;
   selectedKey: string | null;
@@ -105,10 +135,24 @@ export function CaptainShelf(props: ShelfProps) {
   const { captains, home } = props;
   const access = useCurrentHome(captains, home);
   if (!access) return props.fallback;
-  return <Roster key={access.generation} {...props} routing={access.routing} />;
+  return (
+    <RowsContext value={props.rows}>
+      <Roster
+        key={JSON.stringify([home.environmentId, home.threadId, access.generation])}
+        {...props}
+        routing={access.routing}
+        generation={access.generation}
+      />
+    </RowsContext>
+  );
 }
 
-function Roster(props: ShelfProps & { routing: boolean | null }) {
+function createCoordinatorProfiles() {
+  return Atom.make<ReadonlyMap<EnvironmentId, readonly Captain[]>>(new Map());
+}
+type CoordinatorProfiles = ReturnType<typeof createCoordinatorProfiles>;
+
+function Roster(props: ShelfProps & { routing: boolean | null; generation: number }) {
   const { captains, home, Row, copy } = props;
   const workers = useAtomValue(captains.workers);
   const readable = useAtomValue(captains.historyHosts);
@@ -117,7 +161,13 @@ function Roster(props: ShelfProps & { routing: boolean | null }) {
     captains.routing,
     props.routing ? { environmentId: home.environmentId, input: {} } : null,
     JSON.stringify([revision, ...workers]),
+    props.generation,
   );
+  const projects = useAtomValue(captains.projects);
+  const configs = useAtomValue(captains.configs);
+  const groups = routing.data?.coordinators
+    ? coordinatorProjects(projects, configs, routing.data, workers)
+    : [];
   const route =
     routing.data && !routing.failed
       ? eligibleWorkers(home.environmentId, routing.data, workers)
@@ -134,12 +184,26 @@ function Roster(props: ShelfProps & { routing: boolean | null }) {
       !active.has(environmentId) &&
       (props.routing === false || routed.has(environmentId)),
   );
+  const [limit, setLimit] = useState(0);
+  const [coordinatorProfiles] = useState(createCoordinatorProfiles);
+  useAtomMount(coordinatorProfiles);
+  const shared = {
+    coordinatorProfiles,
+    ...props,
+    groups,
+    limit,
+    setLimit,
+    showProjects: useAtomValue(captains.access(home.environmentId))?.projects === true,
+    loadingRouting: props.routing === true && !routing.data && !routing.failed,
+  };
   const preferred = remote.find((worker) => worker.environmentId === technicalId);
   return (
     <>
       <Host
-        {...props}
+        {...shared}
         id={home.environmentId}
+        projectRouting={routing.data}
+        refreshProjects={workers.size ? routing.refresh : undefined}
         technical={technicalId === home.environmentId}
         historyOnly={
           props.routing !== null && !eligible.some((w) => w.environmentId === home.environmentId)
@@ -147,7 +211,7 @@ function Roster(props: ShelfProps & { routing: boolean | null }) {
       >
         {preferred ? (
           <Host
-            {...props}
+            {...shared}
             key={preferred.environmentId}
             id={preferred.environmentId}
             hostLabel={preferred.label}
@@ -162,7 +226,7 @@ function Roster(props: ShelfProps & { routing: boolean | null }) {
         .filter((worker) => worker !== preferred)
         .map((worker) => (
           <Host
-            {...props}
+            {...shared}
             key={worker.environmentId}
             id={worker.environmentId}
             hostLabel={worker.label}
@@ -171,7 +235,7 @@ function Roster(props: ShelfProps & { routing: boolean | null }) {
         ))}
       {history.map((worker) => (
         <Host
-          {...props}
+          {...shared}
           key={worker.environmentId}
           id={worker.environmentId}
           hostLabel={routed.get(worker.environmentId) ?? worker.label}
@@ -185,9 +249,17 @@ function Roster(props: ShelfProps & { routing: boolean | null }) {
 
 function Host(
   props: ShelfProps & {
+    coordinatorProfiles: CoordinatorProfiles;
     id: EnvironmentId;
     technical: boolean;
+    showProjects: boolean;
+    loadingRouting: boolean;
+    limit: number;
+    setLimit: (n: number) => void;
     historyOnly?: boolean;
+    groups: readonly CoordinatorProject[];
+    projectRouting?: CaptainRouting | null;
+    refreshProjects?: (() => void) | undefined;
     hostLabel?: string;
     children?: ReactNode;
   },
@@ -198,25 +270,57 @@ function Host(
   const roster = useCaptainRead(
     captains.list,
     access ? { environmentId: id, input: pairScope(home) } : null,
-    JSON.stringify([revision, access?.generation]),
+    revision,
+    access?.generation,
+    // Private decisions emit no shell events. Both phone clients unmount the shelf on blur.
+    access?.activity ? 30_000 : undefined,
   );
   const registry = useContext(RegistryContext);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [limit, setLimit] = useState(0);
+  const { limit, setLimit } = props;
+  const [recovery, setRecovery] = useState<CoordinatorRecovery | null>(null);
+  const projects = useAtomValue(captains.projects);
+  const config = useAtomValue(captains.configs).get(id);
   const pending = useRef<AbortController | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A late launch must not navigate after the list disappears.
   useEffect(() => () => pending.current?.abort(), []);
+  const { coordinatorProfiles } = props;
+  const rosterCaptains = access?.activity ? roster.data?.captains : undefined;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Share each authorized roster with the Home project rows without a second RPC.
+  useEffect(() => {
+    if (!rosterCaptains) return;
+    const coordinators = rosterCaptains.filter(
+      (c) => c.environmentId === id && c.role === "coordinator",
+    );
+    if (!coordinators.length) return;
+    registry.update(coordinatorProfiles, (prev) => new Map(prev).set(id, coordinators));
+    return () =>
+      registry.update(coordinatorProfiles, (prev) => {
+        if (prev.get(id) !== coordinators) return prev;
+        const next = new Map(prev);
+        next.delete(id);
+        return next;
+      });
+  }, [registry, coordinatorProfiles, id, rosterCaptains]);
   if (!access) return null;
   const local = id === home.environmentId;
   const leader =
     local && roster.data?.home && sameThread(home, roster.data.home) ? roster.data.home : null;
-  const profiles = roster.data?.captains.filter((c) => c.environmentId === id) ?? [];
-  const technical = profiles.find((c) => c.role === "technical");
   const isSelected = (c: Captain) => props.selectedKey === id + ":" + c.threadId;
+  const { profiles, history } = partitionCaptains(
+    roster.data?.captains.filter(
+      (c) => c.environmentId === id && visibleCaptain(c, projects, config),
+    ) ?? [],
+    props.groups,
+    (captain) => isSelected(captain) || captain.status === "attention" || !!captain.privateDecision,
+  );
+  const technical = profiles.find((c) => c.role === "technical");
   const projectProfiles = profiles.filter((c) => c.role !== "technical");
   const unpinned = projectProfiles.filter((c) => !c.pinned);
-  const attention = unpinned.find((c) => c.status === "attention");
+  const attention = unpinned.find(
+    (c) => c.privateDecision || (c.status === "attention" && !c.privateAttention),
+  );
   const selected = unpinned.find(isSelected);
   const ensure = async (input: CaptainEnsureInput) => {
     if (props.historyOnly || pending.current || !registry.get(captains.access(id))?.ensure) return;
@@ -253,6 +357,48 @@ function Host(
     registry.update(captains.revision(id), (n) => n + 1);
     open({ environmentId: id, threadId: captain.threadId }, captain.name);
   };
+  const change = async (
+    project: CoordinatorProject,
+    host: ScopedProjectRef,
+    enabled: boolean,
+    confirmation?: CoordinatorRecovery,
+  ) => {
+    setRecovery(null);
+    if (pending.current || !registry.get(captains.access(home.environmentId))?.configure) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    setError(null);
+    const result = await runAtomCommand(
+      registry,
+      captains.coordinator,
+      {
+        ...confirmation,
+        home,
+        project,
+        host,
+        enabled,
+      },
+      { signal: controller.signal, reportFailure: false },
+    );
+    pending.current = null;
+    if (controller.signal.aborted) return;
+    setBusy(false);
+    registry.update(captains.revision(home.environmentId), (n) => n + 1);
+    if (result._tag === "Failure") {
+      const cause = squashAtomCommandFailure(result);
+      setError(cause instanceof Error ? cause.message : copy.failure);
+      if (enabled) setRecovery(coordinatorRecovery(project, host, cause));
+    } else if (
+      result.value &&
+      registry.get(captains.access(home.environmentId))?.home === home.threadId &&
+      registry.get(captains.access(host.environmentId))?.ensure
+    ) {
+      if (host.environmentId !== home.environmentId)
+        registry.update(captains.revision(host.environmentId), (n) => n + 1);
+      open(result.value, project.title);
+    }
+  };
   const row = (captain: Captain, title?: string) => {
     const isHome = sameThread(home, captain);
     const target = { environmentId: id, threadId: captain.threadId };
@@ -264,6 +410,7 @@ function Host(
         Row={Row}
         copy={copy}
         captain={captain}
+        portrait={captain}
         title={name}
         selected={isSelected(captain)}
         hostLabel={props.hostLabel}
@@ -303,18 +450,18 @@ function Host(
           />
         ) : null
       ) : null}
-      {!props.technical && technical && access.activity ? (
+      {!props.technical &&
+      !props.loadingRouting &&
+      technical &&
+      access.activity &&
+      (limit || isSelected(technical) || technical.privateDecision || !props.showProjects) ? (
         <Row
           title={copy.activity}
-          detail={[
-            technical.name,
-            props.hostLabel,
-            technical.status === "attention" && copy.attention,
-          ]
+          detail={[technical.name, props.hostLabel, technical.privateDecision && copy.decision]
             .filter(Boolean)
             .join("  ")}
           selected={isSelected(technical)}
-          danger={technical.status === "attention"}
+          danger={technical.privateDecision}
           onPress={() =>
             panel({
               target: { environmentId: id, threadId: technical.threadId },
@@ -326,31 +473,79 @@ function Host(
         />
       ) : null}
       {projectProfiles.filter((c) => c.pinned).map((c) => row(c))}
-      {error ? <Row title={error} danger /> : null}
-      {access.projects && roster.data && (local || !props.historyOnly || unpinned.length > 0) ? (
-        <>
-          <Row
-            title={copy.projects}
-            detail={props.hostLabel}
-            danger={!!attention}
-            expanded={limit > 0}
-            onPress={() => setLimit(limit ? 0 : 8)}
-          />
-          {limit > 0 || attention || selected ? (
-            <Projects
-              {...props}
-              limit={limit}
-              more={(shown) => setLimit(shown + 8)}
-              profiles={projectProfiles}
-              attention={attention}
-              selected={selected}
-              row={row}
-              busy={busy}
-              ensure={!props.historyOnly && access.ensure ? ensure : undefined}
+      {history
+        .filter((c) => limit || !props.showProjects || isSelected(c) || c.privateDecision)
+        .map((c) => {
+          const target = { environmentId: id, threadId: c.threadId };
+          return (
+            <Profile
+              key={c.threadId}
+              captains={captains}
+              copy={copy}
+              Row={Row}
+              captain={c}
+              title={copy.openThread}
+              hostLabel={[c.name, props.hostLabel].filter(Boolean).join("  ")}
+              selected={isSelected(c)}
+              onPress={() => open(target, c.name)}
+              activity={
+                access.activity
+                  ? () => panel({ home, target, name: c.name, mode: "activity" })
+                  : undefined
+              }
             />
-          ) : null}
-        </>
+          );
+        })}
+      {error ? <Row title={error} danger /> : null}
+      {recovery && access.configure ? (
+        <Row
+          title={recovery.offlineConfirmation ? copy.confirmSeparate : copy.replaceCoordinator}
+          detail={[
+            recovery.project.title,
+            props.projectRouting?.workers.find(
+              (w) => w.environmentId === recovery.host.environmentId,
+            )?.label,
+          ]
+            .filter(Boolean)
+            .join("  ")}
+          disabled={busy}
+          onPress={() => void change(recovery.project, recovery.host, true, recovery)}
+        />
       ) : null}
+      {local && access.projects && (
+        <Row
+          title={copy.projects}
+          danger={!!attention?.privateDecision}
+          expanded={limit > 0}
+          onPress={() => {
+            if (!limit) props.refreshProjects?.();
+            setLimit(limit ? 0 : 8);
+          }}
+        />
+      )}
+      {access.projects &&
+        roster.data &&
+        (local || unpinned.length > 0) &&
+        (limit > 0 ||
+        attention ||
+        selected ||
+        (local && props.groups.some((g) => g.route?.enabled)) ? (
+          <Projects
+            {...props}
+            limit={limit}
+            more={(shown) => setLimit(shown + 8)}
+            profiles={projectProfiles}
+            attention={attention}
+            selected={selected}
+            row={row}
+            busy={busy}
+            routing={props.projectRouting}
+            groups={local ? props.groups : []}
+            canConfigure={access.configure}
+            change={change}
+            open={open}
+          />
+        ) : null)}
     </>
   );
 }
@@ -362,31 +557,50 @@ function Profile({
   captain,
   hostLabel,
   ...props
-}: CaptainUI & CaptainRowProps & { captain: Captain; hostLabel?: string }) {
-  const status = useAtomValue(captains.shell(captain), (thread) => {
-    if (captain.status === "unavailable" || thread?.archivedAt) return "unavailable";
-    if (!thread) return captain.status;
-    if (
-      captain.status === "attention" ||
-      thread.hasPendingApprovals ||
-      thread.hasPendingUserInput ||
-      thread.latestRun?.status === "failed"
-    )
-      return "attention";
-    return threadRuntimeIsActive(thread.runtime) ? "working" : "idle";
-  });
+}: CaptainUI &
+  CaptainRowProps & {
+    captain: ScopedThreadRef &
+      Partial<Pick<Captain, "status" | "privateAttention" | "privateDecision">>;
+    hostLabel?: string | undefined;
+  }) {
+  const status = useAtomValue(captains.shell(captain), (thread) =>
+    captainRowStatus(thread, captain),
+  );
+  const disabled = props.disabled || status === "unavailable";
+  const registry = useContext(RegistryContext);
+  const rows = useContext(RowsContext);
+  const { environmentId, threadId } = captain;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Only a mounted, directly openable row replaces a thread list entry.
+  useEffect(
+    () =>
+      rows && !disabled ? mountCaptainRow(registry, rows, environmentId, threadId) : undefined,
+    [registry, rows, disabled, environmentId, threadId],
+  );
   return (
     <Row
       {...props}
-      portrait={captain}
-      disabled={status === "unavailable"}
-      danger={status === "attention" || status === "unavailable"}
-      detail={[status === "idle" ? undefined : copy[status], hostLabel].filter(Boolean).join("  ")}
+      disabled={disabled}
+      danger={captainNeedsAction(status)}
+      activityAttention={captain.privateDecision === true}
+      detail={[
+        status === "idle"
+          ? undefined
+          : status === "decision"
+            ? copy.activity + "  " + copy.decision
+            : copy[status],
+        hostLabel,
+      ]
+        .filter(Boolean)
+        .join("  ")}
     />
   );
 }
 
 function Projects({
+  coordinatorProfiles,
+  home,
+  selectedKey,
+  panel,
   captains,
   Row,
   copy,
@@ -398,83 +612,133 @@ function Projects({
   more,
   row,
   busy,
-  ensure,
-}: CaptainUI & {
-  id: EnvironmentId;
-  profiles: readonly Captain[];
-  attention?: Captain;
-  selected?: Captain;
-  limit: number;
-  more: (shown: number) => void;
-  row: (captain: Captain, title?: string) => ReactNode;
-  busy: boolean;
-  ensure?: (input: CaptainEnsureInput) => Promise<void>;
-}) {
+  routing,
+  groups,
+  canConfigure,
+  change,
+  open,
+}: CaptainUI &
+  Pick<ShelfProps, "home" | "panel" | "selectedKey"> & {
+    id: EnvironmentId;
+    coordinatorProfiles: CoordinatorProfiles;
+    profiles: readonly Captain[];
+    attention?: Captain;
+    selected?: Captain;
+    limit: number;
+    more: (shown: number) => void;
+    row: (captain: Captain, title?: string) => ReactNode;
+    busy: boolean;
+    routing?: CaptainRouting | null | undefined;
+    groups: readonly CoordinatorProject[];
+    canConfigure: boolean;
+    change: (
+      project: CoordinatorProject,
+      host: ScopedProjectRef,
+      enabled: boolean,
+    ) => Promise<void>;
+    open: ShelfProps["open"];
+  }) {
+  const byHost = useAtomValue(coordinatorProfiles);
   const all = useAtomValue(captains.projects);
   const configs = useAtomValue(captains.configs);
+  const readable = useAtomValue(captains.historyHosts);
   const projects = withoutHomeProjects(all, configs).filter(
-    (project) => project.environmentId === id && !project.isScratch && !project.archivedAt,
+    (project) =>
+      project.environmentId === id &&
+      !isScratchProject(project, configs.get(id)?.scratchWorkspaceRoot) &&
+      !project.archivedAt,
   );
-  if (limit === 0) {
-    return profiles
-      .filter((c) => c === attention || c === selected)
-      .map((c) =>
+  const label = (ref: ScopedProjectRef) =>
+    routing?.workers.find((w) => w.environmentId === ref.environmentId)?.label ?? ref.environmentId;
+  const page = groups.filter((g, i) => g.route?.enabled || (canConfigure && i < limit));
+  const history = profiles.filter(
+    (c) =>
+      !c.pinned &&
+      (c === selected ||
+        c === attention ||
+        (limit > 0 && (c.role !== "coordinator" || c.status === "attention"))),
+  );
+  return (
+    <>
+      {page.map((project) => {
+        const route = project.route;
+        const host = route?.host;
+        const threadId = route?.threadId;
+        const canRead =
+          project.hostPresent &&
+          host &&
+          readable.some((r) => r.environmentId === host.environmentId);
+        const elected =
+          canRead &&
+          byHost
+            .get(host.environmentId)
+            ?.find((c) => c.threadId === threadId && c.projectId === host.projectId);
+        return (
+          <Fragment key={project.key}>
+            {route?.enabled && host && threadId ? (
+              <>
+                <Profile
+                  captains={captains}
+                  Row={Row}
+                  copy={copy}
+                  captain={elected || { environmentId: host.environmentId, threadId }}
+                  selected={selectedKey === host.environmentId + ":" + threadId}
+                  title={project.title}
+                  hostLabel={label(host)}
+                  disabled={!canRead}
+                  activity={
+                    canRead
+                      ? () =>
+                          panel({
+                            home,
+                            target: { environmentId: host.environmentId, threadId },
+                            name: project.title,
+                            mode: "activity",
+                          })
+                      : undefined
+                  }
+                  onPress={() =>
+                    open({ environmentId: host.environmentId, threadId }, project.title)
+                  }
+                />
+                {limit > 0 && canConfigure && (
+                  <Row
+                    title={copy.disableCoordinator}
+                    disabled={busy}
+                    onPress={() => void change(project, host, false)}
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                {host && !project.hosts.length ? (
+                  <Row title={project.title} detail={copy.unavailable} disabled />
+                ) : null}
+                {project.hosts.map((h) => (
+                  <Row
+                    key={JSON.stringify(h)}
+                    title={project.title}
+                    detail={copy.enableCoordinator + " " + label(h)}
+                    disabled={busy}
+                    onPress={() => void change(project, h, true)}
+                  />
+                ))}
+              </>
+            )}
+          </Fragment>
+        );
+      })}
+      {history.map((c) =>
         row(
           c,
           c.role === "coordinator" ? projects.find((p) => p.id === c.projectId)?.title : undefined,
         ),
-      );
-  }
-  const coordinators = new Map(
-    profiles.filter((c) => c.role === "coordinator").map((c) => [c.projectId, c]),
-  );
-  const specialists = profiles.filter((c) => c.role === "specialist" && !c.pinned);
-  const byProject = new Map<Captain["projectId"], Captain[]>();
-  for (const captain of specialists) {
-    const group = byProject.get(captain.projectId);
-    if (group) group.push(captain);
-    else byProject.set(captain.projectId, [captain]);
-  }
-  const visible = projects.filter((p) => ensure || coordinators.has(p.id) || byProject.has(p.id));
-  const projectIds = new Set(projects.map((p) => p.id));
-  const ungrouped = profiles.filter(
-    (c) => !c.pinned && (!c.projectId || !projectIds.has(c.projectId)),
-  );
-  const priority = new Set(
-    profiles
-      .filter((c) => c === selected || (!c.pinned && c.status === "attention"))
-      .map((c) => c.projectId),
-  );
-  const page = visible.filter((p, index) => index < limit || priority.has(p.id));
-  return (
-    <>
-      {page.map((project) => {
-        const captain = coordinators.get(project.id);
-        return (
-          <Fragment key={project.id}>
-            {captain ? (
-              row(captain, project.title)
-            ) : (
-              <Row
-                title={project.title}
-                disabled={busy || !ensure}
-                portrait={{ shape: "disk", face: "pixel", color: "#91d8b2" }}
-                size={26}
-                onPress={
-                  ensure
-                    ? () => void ensure({ role: "coordinator", projectId: project.id })
-                    : undefined
-                }
-              />
-            )}
-            {byProject.get(project.id)?.map((specialist) => row(specialist))}
-          </Fragment>
-        );
-      })}
-      {ungrouped.map((captain) => row(captain))}
-      {visible.length === 0 && !ungrouped.length ? <Row title={copy.empty} /> : null}
-      {visible.length > page.length ? (
-        <Row title={copy.more} onPress={() => more(page.length)} />
+      )}
+      {limit > 0 && id === home.environmentId && groups.length === 0 && !history.length ? (
+        <Row title={copy.empty} />
+      ) : null}
+      {limit > 0 && canConfigure && groups.length > page.length ? (
+        <Row title={copy.more} onPress={() => more(limit)} />
       ) : null}
     </>
   );

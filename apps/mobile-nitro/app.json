@@ -6,6 +6,10 @@
     "scheme": "ReactNitro"
   },
   "bundler": {
-    "plugins": ["./bundler/stripImportMetaEnv.ts", "./bundler/buildCommit.ts"]
+    "plugins": [
+      "./bundler/stripImportMetaEnv.ts",
+      "./bundler/buildCommit.ts",
+      "./bundler/sharedMobile.ts"
+    ]
   }
 }

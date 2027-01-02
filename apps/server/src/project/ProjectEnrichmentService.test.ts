@@ -149,6 +149,48 @@ it.effect("deduplicates requests, bounds pending work, and reloads invalidated r
   }),
 );
 
+it.effect("publishes and caches a verified fork change with the same upstream and root", () =>
+  Effect.gen(function* () {
+    const service = yield* ProjectEnrichment.ProjectEnrichmentService;
+    yield* service.verifyRepositoryIdentity("/widgets");
+    const changes = yield* service.subscribeChanges;
+    const second = yield* service.verifyRepositoryIdentity("/widgets");
+    assert.equal(second?.origin?.canonicalKey, "example.test/two/widgets");
+    assert.deepEqual((yield* service.peek("/widgets")).repositoryIdentity, second);
+    assert.deepEqual(yield* service.readRepositoryIdentity("/widgets"), second);
+    assert.deepEqual((yield* PubSub.take(changes)).enrichment.repositoryIdentity, second);
+  }).pipe(
+    Effect.provide(
+      layer(
+        Layer.merge(
+          Layer.effect(
+            RepositoryIdentityResolver.RepositoryIdentityResolver,
+            Effect.gen(function* () {
+              const count = yield* Ref.make(0);
+              return {
+                resolve: (root: string) =>
+                  Ref.updateAndGet(count, (n) => n + 1).pipe(
+                    Effect.map((n) => ({
+                      ...identity(root),
+                      origin: {
+                        canonicalKey:
+                          n === 1 ? "example.test/one/widgets" : "example.test/two/widgets",
+                      },
+                    })),
+                  ),
+              };
+            }),
+          ),
+          Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+            invalidate: () => Effect.void,
+            resolvePath: () => Effect.succeed(null),
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+
 it.effect("keeps the last repository identity when Git times out on a later lookup", () =>
   Effect.gen(function* () {
     const resolveCalls = yield* Ref.make(0);

@@ -12,7 +12,7 @@ import { mSource, msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { useOpenInPreferredEditor } from "../../editorPreferences";
-import { usePrimarySettings } from "../../hooks/useSettings";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import {
   getCustomModelOptionsByInstance,
   resolveAppModelSelectionForInstance,
@@ -23,9 +23,12 @@ import {
   providerModelLabel,
 } from "../../providerInstances";
 import { useThreadShell } from "../../state/entities";
-import { usePrimaryEnvironmentId } from "../../state/environments";
+import { useEnvironment, useEnvironments } from "../../state/environments";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { homeSelectionAtom, chooseHome } from "../../state/homeSelection";
+import { HomeControls, useHomeTarget } from "../captains/HomeControls";
 import { homeEnvironment } from "../../state/home";
-import { primaryServerConfigAtom, primaryServerProvidersAtom } from "../../state/server";
+import { serverEnvironment, EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -43,28 +46,64 @@ const HOME_DESCRIPTION = msg(
   "An agent that can act across all your projects and linked machines. It can answer questions and approve requests for you.",
 );
 
-/** Settings page for Home on the primary environment's server. */
+function ResolveHome() {
+  const target = useHomeTarget();
+  return <HomeControls target={target} />;
+}
+
 export function HomeSettings() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
-  const environmentId = usePrimaryEnvironmentId();
-  const homeWorkspaceRoot = useAtomValue(
-    primaryServerConfigAtom,
-    (config) => config?.homeWorkspaceRoot ?? null,
+  const {
+    host: environmentId,
+    home,
+    canSetup,
+    conflict,
+    ids,
+    successors,
+  } = useAtomValue(homeSelectionAtom);
+  const { environments } = useEnvironments();
+  const retired = new Set(successors.values());
+  const alternatives = environments.filter(
+    (e) =>
+      ids.has(e.environmentId) &&
+      e.serverConfig?.settings.home.threadId &&
+      !retired.has(e.environmentId),
   );
-  const homeThreadId = usePrimarySettings((settings) => settings.home.threadId);
+  const homeWorkspaceRoot = useEnvironment(environmentId)?.serverConfig?.homeWorkspaceRoot ?? null;
+  const homeThreadId = home?.threadId ?? null;
   return (
     <SettingsPageContainer>
       <SettingsSection title={gt({ context: "Home settings section" })`Home`}>
-        {environmentId === null || homeWorkspaceRoot === null ? (
-          <SettingsRow
-            {...searchableSetting("home")}
-            description={gt`Update this server to run Home.`}
-          />
+        {conflict && alternatives.some((e) => !e.serverConfig?.environment.capabilities.captainHome)
+          ? alternatives.map((e) => (
+              <SettingsRow
+                key={e.environmentId}
+                title={gt`Home host`}
+                control={
+                  <Button
+                    variant="ghost"
+                    disabled={environmentId === e.environmentId}
+                    onClick={() => chooseHome(e.environmentId)}
+                  >
+                    {e.label}
+                  </Button>
+                }
+              />
+            ))
+          : conflict && <SettingsRow title={gt`Home host`} control={<ResolveHome />} />}
+        {environmentId === null ||
+        !ids.has(environmentId) ||
+        homeWorkspaceRoot === null ||
+        (!homeThreadId && !canSetup) ? (
+          conflict ? null : (
+            <SettingsRow {...searchableSetting("home")} description={gt`Unavailable`} />
+          )
         ) : homeThreadId === null ? (
-          <HomeOffRows environmentId={environmentId} />
+          <HomeOffRows key={environmentId} environmentId={environmentId} />
         ) : (
           <HomeOnRows
+            key={environmentId}
             environmentId={environmentId}
             threadId={homeThreadId}
             homeWorkspaceRoot={homeWorkspaceRoot}
@@ -96,8 +135,9 @@ function HomeOffRows({ environmentId }: { environmentId: EnvironmentId }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const messages = useMessages();
-  const settings = usePrimarySettings();
-  const providers = useAtomValue(primaryServerProvidersAtom);
+  const settings = useEnvironmentSettings(environmentId);
+  const providers =
+    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const enable = useAtomCommand(homeEnvironment.enable, { reportFailure: false });
   const navigateToThread = useNavigateToThread();
   const [picked, setPicked] = useState<ModelSelection | null>(null);
@@ -120,7 +160,8 @@ function HomeOffRows({ environmentId }: { environmentId: EnvironmentId }) {
         : null);
 
   const turnOn = async () => {
-    if (selection === null) return;
+    const current = appAtomRegistry.get(homeSelectionAtom);
+    if (selection === null || !current.canSetup || current.host !== environmentId) return;
     setPending(true);
     const result = await enable({ environmentId, input: { modelSelection: selection } });
     setPending(false);
@@ -130,6 +171,7 @@ function HomeOffRows({ environmentId }: { environmentId: EnvironmentId }) {
       }
       return;
     }
+    chooseHome(environmentId);
     await navigateToThread(environmentId, result.value.threadId);
   };
 
@@ -181,12 +223,14 @@ function HomeOnRows(props: {
   const messages = useMessages();
   const { environmentId, threadId, homeWorkspaceRoot } = props;
   const thread = useThreadShell(scopeThreadRef(environmentId, threadId));
-  const providers = useAtomValue(primaryServerProvidersAtom);
+  const providers =
+    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const availableEditors = useAtomValue(
-    primaryServerConfigAtom,
+    serverEnvironment.configValueAtom(environmentId),
     (config) => config?.availableEditors ?? [],
   );
   const startFresh = useAtomCommand(homeEnvironment.startFresh, { reportFailure: false });
+  const canOperate = useAtomValue(homeEnvironment.disable.permissionAtom(environmentId));
   const disable = useAtomCommand(homeEnvironment.disable, { reportFailure: false });
   const openInEditor = useOpenInPreferredEditor(environmentId, availableEditors);
   const navigateToThread = useNavigateToThread();
@@ -218,6 +262,7 @@ function HomeOnRows(props: {
     setPending(true);
     const result = await disable({ environmentId, input: {} });
     setPending(false);
+    if (result._tag === "Success") chooseHome(null);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       reportHomeFailure(gt`Could not turn off Home`, squashAtomCommandFailure(result));
     }
@@ -262,7 +307,7 @@ function HomeOnRows(props: {
           <Button
             size="sm"
             variant="outline"
-            disabled={pending}
+            disabled={pending || !canOperate}
             onClick={() => void runStartFresh()}
           >
             <T>Start fresh</T>
@@ -285,7 +330,7 @@ function HomeOnRows(props: {
           <Button
             size="sm"
             variant="destructive-outline"
-            disabled={pending}
+            disabled={pending || !canOperate}
             onClick={() => void turnOff()}
           >
             <T>Turn off</T>

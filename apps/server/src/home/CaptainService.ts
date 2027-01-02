@@ -1,3 +1,4 @@
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import {
   CommandId,
   MessageId,
@@ -9,6 +10,7 @@ import {
 import {
   type Captain,
   type CaptainEnsureInput,
+  type CaptainEnsureResult,
   type CaptainProfile,
   type CaptainActivityInput,
   type CaptainActivityItem,
@@ -43,6 +45,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import { reusedRequestIdConflicts } from "../mcp/OrchestratorMcpService.ts";
@@ -70,10 +73,16 @@ export const LinkedConsultation = Schema.Struct({
 export class CaptainService extends Context.Service<
   CaptainService,
   {
+    readonly resolveProjectKey: (
+      homeThreadId: ThreadId,
+      host: ScopedProjectRef,
+    ) => Effect.Effect<string | undefined, HomeUnavailableError>;
     readonly list: (
       input?: CaptainListInput,
     ) => Effect.Effect<CaptainListResult, HomeUnavailableError>;
-    readonly ensure: (input: CaptainEnsureInput) => Effect.Effect<Captain, HomeUnavailableError>;
+    readonly ensure: (
+      input: CaptainEnsureInput,
+    ) => Effect.Effect<CaptainEnsureResult, HomeUnavailableError>;
     readonly set: (
       input: CaptainSetInput,
     ) => Effect.Effect<CaptainListResult, HomeUnavailableError>;
@@ -115,9 +124,8 @@ const eligible = (shell: OrchestrationV2ThreadShell | null): shell is Orchestrat
 const statusOf = (shell: OrchestrationV2ThreadShell, attention = false): Captain["status"] => {
   if (
     attention ||
-    shell.pendingRuntimeRequest !== null ||
-    shell.status === "failed" ||
-    shell.status === "waiting"
+    (shell.pendingRuntimeRequest !== null && shell.pendingRuntimeRequest.kind !== "auth_refresh") ||
+    shell.status === "failed"
   )
     return "attention";
   return shell.activeRunId !== null || shell.status === "queued" || shell.runningSubagentCount
@@ -142,6 +150,7 @@ const make = Effect.gen(function* () {
       .digest(Digest.sha256, new TextEncoder().encode(text))
       .pipe(Effect.map(Hex.encode), Effect.orDie);
   const projects = yield* ProjectService.ProjectService;
+  const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   const workspace = yield* HomeWorkspace.HomeWorkspace;
   const failover = yield* HomeFailover.HomeFailover;
@@ -219,6 +228,8 @@ const make = Effect.gen(function* () {
     const shell = yield* shellOf(threadId);
     if (role !== "specialist" && (!shell || shell.deletedAt !== null)) return null;
     const project = projectId ?? shell?.projectId;
+    if (role === "coordinator" && project && (yield* folders.isScratchProject(project)))
+      return null;
     const status =
       eligible(shell) && shell.projectId === project
         ? statusOf(shell, attention === 1)
@@ -233,7 +244,7 @@ const make = Effect.gen(function* () {
       face,
       status,
       role,
-      ...(attention === 1 ? { privateAttention: true } : {}),
+      ...(attention === 1 ? { privateAttention: true, privateDecision: true } : {}),
       pinned: pinned === 1,
       ...(project ? { projectId: project } : {}),
     };
@@ -247,11 +258,11 @@ const make = Effect.gen(function* () {
       EXISTS (
         SELECT 1 FROM captain_messages m WHERE m.thread_id=c.thread_id AND m.environment_id=${environmentId}
           AND m.home_environment_id=${home.environmentId} AND m.home_thread_id=${home.threadId}
-          AND m.kind IN ('decision','blocker')
+          AND m.kind='decision'
           AND NOT EXISTS (
             SELECT 1 FROM captain_messages n WHERE n.thread_id=m.thread_id AND n.environment_id=m.environment_id
               AND n.home_thread_id=m.home_thread_id AND n.home_environment_id=m.home_environment_id
-              AND n.id>m.id AND (n.kind='result' OR (m.part='failure' AND n.request_id=m.request_id AND n.part='reply'))
+              AND n.id>m.id AND n.kind='result'
           )
       ) AS attention
       FROM captains c WHERE active=1 ORDER BY c.rowid`.pipe(Effect.mapError(storage));
@@ -284,9 +295,17 @@ const make = Effect.gen(function* () {
   });
 
   const ensureRole = Effect.fn("CaptainService.ensure")(function* (
-    { role, projectId: requested }: CaptainEnsureInput,
+    {
+      role,
+      projectId: requested,
+      optIn,
+      expectedThreadId: expected,
+      replaceDeleted,
+    }: CaptainEnsureInput,
     explicit = true,
   ) {
+    if (role === "coordinator" && explicit && !optIn)
+      return yield* fail("Choose the coordinator host in Home first.");
     if ((role === "coordinator") !== (requested !== undefined))
       return yield* fail("Supply projectId only for a project coordinator.");
     const lock = yield* RcMap.get(locks, encodeActivity(["role", role, requested]));
@@ -296,7 +315,8 @@ const make = Effect.gen(function* () {
           role === "technical"
             ? sql`role='technical'`
             : sql`role='coordinator' AND project_id=${requested!}`;
-        const read = sql<ProfileRow>`SELECT ${fields} FROM captains WHERE ${key}`.pipe(
+        const read = sql<ProfileRow & { replacesThreadId: ThreadId | null }>`SELECT ${fields},
+          replaces_thread_id AS replacesThreadId FROM captains WHERE ${key}`.pipe(
           Effect.map((rows) => rows[0]),
           Effect.mapError(storage),
         );
@@ -320,11 +340,35 @@ const make = Effect.gen(function* () {
         )
           return yield* fail("Choose an active project.");
         const project = found.value;
+        if (role === "coordinator" && (yield* folders.isScratchProject(projectId)))
+          return yield* fail("Choose a project outside Scratch.");
+        // Only an explicit recovery may resume a replacement after a lost launch or Home reply.
+        const replacing = explicit && role === "coordinator" && !!expected && replaceDeleted;
+        const resumed = replacing && existing?.replacesThreadId === expected;
+        if (
+          explicit &&
+          role === "coordinator" &&
+          expected &&
+          existing?.replacesThreadId === expected &&
+          !resumed
+        )
+          return yield* new HomeUnavailableError({
+            message: "The coordinator was deleted. Resume its replacement on the same host?",
+            deletedCoordinator: expected,
+          });
+        if (
+          role === "coordinator" &&
+          (!explicit || expected || replaceDeleted) &&
+          !resumed &&
+          (!expected || !existing || existing.threadId !== expected || existing.active !== 1)
+        )
+          return yield* fail("Open the enabled coordinator in Home first.");
         if (role === "coordinator" && (yield* workspace.contains(project.workspaceRoot)))
           return yield* fail("Choose a project outside Home.");
         if (existing?.active === 1) {
           const captain = yield* describe(existing);
-          if (captain && captain.status !== "unavailable") return captain;
+          if (captain && captain.status !== "unavailable")
+            return resumed ? { ...captain, replacesThreadId: expected } : captain;
         }
         const deleted =
           existing &&
@@ -334,8 +378,13 @@ const make = Effect.gen(function* () {
           ))[0];
         if (existing?.active === 1 && !deleted)
           return yield* fail("The original captain thread is unavailable.");
-        if (deleted && !explicit)
+        if (deleted && (!explicit || resumed))
           return yield* fail("Open the role to replace the deleted captain thread.");
+        if (deleted && role === "coordinator" && !replacing)
+          return yield* new HomeUnavailableError({
+            message: "The coordinator was deleted. Create a new conversation on the same host?",
+            deletedCoordinator: existing.threadId,
+          });
         const defaults = resolveProjectSettings(current, projectId, project).settings;
         const homeModel = available(home) ? home.modelSelection : null;
         const modelSelection =
@@ -384,7 +433,8 @@ const make = Effect.gen(function* () {
           const replacement = ThreadId.make(
             "captain:" + (yield* random.uuidV4().pipe(Effect.orDie)),
           );
-          yield* sql`UPDATE captains SET thread_id=${replacement}, active=0,revision=revision+1
+          yield* sql`UPDATE captains SET thread_id=${replacement}, replaces_thread_id=${existing.threadId},
+            active=0,revision=revision+1
             WHERE thread_id=${existing.threadId} AND revision=${existing.revision}`.pipe(
             Effect.mapError(storage),
           );
@@ -414,7 +464,9 @@ const make = Effect.gen(function* () {
         yield* sql`UPDATE captains SET active=1 WHERE thread_id=${threadId}`.pipe(
           Effect.mapError(storage),
         );
-        return captain;
+        return replacing && reserved.replacesThreadId === expected
+          ? { ...captain, replacesThreadId: expected }
+          : captain;
       }),
     );
   }, Effect.scoped);
@@ -457,9 +509,11 @@ const make = Effect.gen(function* () {
         Effect.mapError(storage),
       );
     } else {
-      if (!eligible(yield* shellOf(threadId)))
-        return yield* fail("Choose an active independent thread.");
+      const shell = yield* shellOf(threadId);
+      if (!eligible(shell)) return yield* fail("Choose an active independent thread.");
       const existing = yield* profile(threadId);
+      if (!existing && (yield* folders.isScratchProject(shell.projectId)))
+        return yield* fail("Choose a project outside Scratch.");
       if (existing?.role === "technical" && pinned === false)
         return yield* fail("Technical CoS stays pinned.");
       const { name, job, shape, color, face } = captain;
@@ -647,7 +701,7 @@ const make = Effect.gen(function* () {
     if (input.role !== undefined) {
       if (
         !fromHome ||
-        target ||
+        (target && input.role !== "coordinator") ||
         !input.clientRequestId ||
         Boolean(input.message) === Boolean(input.task)
       )
@@ -655,7 +709,14 @@ const make = Effect.gen(function* () {
           "Home must supply a role, clientRequestId and either a task or a private message.",
         );
       if (input.task) yield* requireWorker(actor);
-      const captain = yield* ensureRole({ role: input.role, projectId: input.projectId }, false);
+      const captain = yield* ensureRole(
+        {
+          role: input.role,
+          projectId: input.projectId,
+          ...(target ? { expectedThreadId: target } : {}),
+        },
+        false,
+      );
       if (input.task) return yield* dispatchTask(actor, captain, input.task, input.clientRequestId);
       target = captain.threadId;
     } else if (input.task !== undefined || input.projectId !== undefined) {
@@ -775,6 +836,15 @@ const make = Effect.gen(function* () {
   }, Effect.scoped);
 
   return CaptainService.of({
+    resolveProjectKey: Effect.fn("CaptainService.resolveProjectKey")((threadId, host) =>
+      CaptainRouting.resolveProjectKey(
+        projects,
+        peers,
+        { environmentId, threadId, title: "Home" },
+        { runtimeMode: "full-access", interactionMode: "default" },
+        host,
+      ),
+    ),
     list,
     ensure: ensureRole,
     set,

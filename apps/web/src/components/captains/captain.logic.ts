@@ -34,17 +34,6 @@ export function privateMessages(
   );
 }
 
-export function selectHomeHost(
-  preference: EnvironmentId | null,
-  local: EnvironmentId | null,
-  hosts: readonly { id: EnvironmentId; enabled: boolean }[],
-) {
-  if (preference) return preference;
-  if (local) return local;
-  const enabled = hosts.filter((h) => h.enabled);
-  return enabled.length === 1 ? enabled[0]!.id : hosts.length === 1 ? hosts[0]!.id : null;
-}
-
 export function technicalHost(
   config: CaptainRouting | null,
   host: EnvironmentId | null,

@@ -8,6 +8,7 @@ import {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as DateTime from "effect/DateTime";
@@ -465,6 +466,7 @@ it.effect(
     const home = threadCaller(homeThreadId);
     const runId = RunId.make("run:mcp-test");
     const seen: unknown[] = [];
+    const forwarded: unknown[] = [];
     let online = true;
     let lost = true;
     const delivered = (environmentId: EnvironmentId) => ({
@@ -476,7 +478,33 @@ it.effect(
       delivery: "started" as const,
       link: "thread",
     });
+    let repointed: ProjectId | null = null;
+    const clone = (id: ProjectId) => ({
+      id,
+      title: "App",
+      createdAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+      archivedAt: null,
+      deletedAt: null,
+      defaultModelSelection: null,
+      scripts: [],
+      workspaceRoot: id === "nested" ? "/clone/nested" : "/clone",
+      repositoryIdentity: {
+        canonicalKey:
+          id === "other" || id === repointed ? "github.com/other/app" : "github.com/example/app",
+        rootPath: "/clone",
+        locator: {
+          source: "git-remote" as const,
+          remoteName: "origin",
+          remoteUrl: "https://github.com/example/app.git",
+        },
+      },
+    });
     const dependencies = Layer.mergeAll(
+      Layer.mock(ProjectService.ProjectService)({
+        getById: (id, options) =>
+          options?.resolveRepository ? Effect.succeedSome(clone(id)) : Effect.succeedNone,
+      }),
       NodeCrypto.layer,
       Sqlite.layerMemory,
       ServerSettings.layerTest({ home: { threadId: homeThreadId } }),
@@ -516,7 +544,10 @@ it.effect(
       }),
       Layer.succeed(PeerMcpClient.PeerMcpClient, {
         call: (input) => {
+          if (input.tool === "t3_project_read")
+            return Effect.succeed(clone(ProjectId.make(String(input.arguments.projectId))));
           seen.push([input.environmentId, input.arguments.clientRequestId]);
+          forwarded.push(input.arguments);
           if (lost) {
             lost = false;
             return Effect.fail(
@@ -579,6 +610,63 @@ it.effect(
         here,
         box,
       ]);
+      const local = { environmentId: here, projectId: ProjectId.make("different-local-id") };
+      const host = { environmentId: box, projectId: delivered(box).projectId };
+      const request = {
+        ...task,
+        role: "coordinator",
+        projectId: local.projectId,
+        clientRequestId: "coordinator",
+      };
+      const choice = {
+        key: JSON.stringify(["repo", "github.com/example/app", ""]),
+        members: [local, host],
+        host,
+        enabled: false,
+        threadId: null,
+      };
+      expect((yield* send(request)).isError).toBe(true);
+      yield* service.configure({ homeThreadId, coordinator: choice });
+      const coordinator = { ...choice, enabled: true, threadId: delivered(box).threadId };
+      yield* service.configure({ homeThreadId, coordinator });
+      expect((yield* send(request)).structuredContent).toEqual(delivered(box));
+      expect(forwarded.at(-1)).toMatchObject({
+        role: "coordinator",
+        projectId: host.projectId,
+        threadId: coordinator.threadId,
+      });
+      expect((yield* service.receipts(receipts)).items.at(-1)).toMatchObject({
+        environmentId: box,
+        threadId: coordinator.threadId,
+      });
+      const later = {
+        ...request,
+        environmentId: box,
+        projectId: "later",
+        clientRequestId: "later",
+      };
+      expect((yield* send({ ...later, projectId: "nested" })).isError).toBe(true);
+      expect((yield* send({ ...request, projectId: "other" })).isError).toBe(true);
+      expect(
+        (yield* send({ ...request, projectId: "local-later", clientRequestId: "local-later" }))
+          .structuredContent,
+      ).toEqual(delivered(box));
+      expect((yield* send(later)).structuredContent).toEqual(delivered(box));
+      expect(forwarded.at(-1)).toMatchObject({
+        projectId: host.projectId,
+        threadId: coordinator.threadId,
+      });
+      for (const id of [local.projectId, host.projectId]) {
+        repointed = id;
+        const stale = { ...request, clientRequestId: "repointed:" + id };
+        expect((yield* send(stale)).isError).toBe(true);
+        expect(forwarded).toHaveLength(5);
+      }
+      repointed = null;
+      expect((yield* service.read()).coordinators).toEqual([coordinator]);
+      yield* service.configure({ homeThreadId, coordinator: { ...coordinator, enabled: false } });
+      expect((yield* send({ ...request, clientRequestId: "disabled" })).isError).toBe(true);
+      expect(forwarded).toHaveLength(5);
     }).pipe(Effect.provide(services));
   },
 );

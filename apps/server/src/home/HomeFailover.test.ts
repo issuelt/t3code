@@ -1154,6 +1154,35 @@ it.effect("a linked private refusal returns the ID over the authenticated MCP so
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("checkpoints opt-out before acknowledging it even without another primary tick", () =>
+  Effect.gen(function* () {
+    const { a, b, link } = yield* setup;
+    const routing = yield* CaptainRouting.make.pipe(Effect.provide(a.ctx));
+    const host = { environmentId: primary, projectId: ProjectId.make("checkout") };
+    const choice = { key: "app", members: [host], host, enabled: false, threadId: null };
+    const enabled = { ...choice, enabled: true, threadId: ThreadId.make("captain:app") };
+    yield* routing.configure({ homeThreadId, coordinator: choice });
+    yield* routing.configure({ homeThreadId, coordinator: enabled });
+    yield* a.service.tick;
+    const disable = routing.configure(
+      { homeThreadId, coordinator: { ...enabled, enabled: false } },
+      { guard: a.service.guard },
+    );
+    link.online = false;
+    yield* disable.pipe(Effect.flip);
+    expect((yield* routing.read()).coordinators).toMatchObject([{ enabled: true }]);
+    link.online = true;
+    yield* disable;
+    link.online = false;
+    yield* TestClock.adjust("35 seconds");
+    yield* b.service.tick;
+    const promoted = yield* CaptainRouting.make.pipe(Effect.provide(b.ctx));
+    expect((yield* promoted.read()).coordinators).toMatchObject([
+      { host, enabled: false, threadId: enabled.threadId, revision: 1 },
+    ]);
+  }),
+);
+
 it.effect.each([false, true])(
   "a setup refusal leaves no pin to block a retry after promotion (pre-arm %s)",
   (before) =>
@@ -1168,8 +1197,15 @@ it.effect.each([false, true])(
         clientRequestId: "setup",
         task: "Inspect",
       } as const;
+      const host = { environmentId: primary, projectId: task.projectId };
+      const choice = { key: "missing", members: [host], host, enabled: false, threadId: null };
+      yield* routing.configure({ homeThreadId, coordinator: choice });
+      yield* routing.configure({
+        homeThreadId,
+        coordinator: { ...choice, enabled: true, threadId: ThreadId.make("captain:missing") },
+      });
       const dispatch = Effect.gen(function* () {
-        yield* routing.select(actor, task, true, null);
+        yield* routing.select(actor, task, true, null, () => Effect.succeed(choice.key));
         return yield* service.consult(actor, task);
       });
       const key = encodeActivity(["t3_captain", task.clientRequestId]);
@@ -1179,6 +1215,20 @@ it.effect.each([false, true])(
       expect(error.message).toContain("active project");
       yield* a.sql`INSERT INTO captain_routes(home_id,thread_id,request_id,worker_id,role,delivery_run_id)
       VALUES(${primary},${homeThreadId},'delivered',${backup},'technical','original-run')`;
+      yield* routing.configure({
+        homeThreadId,
+        coordinator: {
+          ...choice,
+          enabled: false,
+          threadId: ThreadId.make("captain:missing"),
+        },
+      });
+      // A previous promotion can leave both a stale opt-in and an overlapping host.
+      for (const key of [choice.key, "old-key"]) {
+        const stale = { ...choice, key, enabled: true, threadId: "captain:stale" };
+        yield* b.sql`INSERT INTO project_coordinators(home_id,project_key,route_json)
+          VALUES(${backup},${key},${JSON.stringify(stale)})`;
+      }
       if (before) {
         yield* a.service.configure(offer);
         yield* b.service.configure({ ...incoming, sessionId: b.caller.sessionId });
@@ -1199,7 +1249,18 @@ it.effect.each([false, true])(
       expect(
         (yield* promoted.select(next, replay, false, null).pipe(Effect.flip)).message,
       ).toContain("previous Home");
-      expect((yield* promoted.select(next, task, false, null)).environmentId).toBe(backup);
+      expect((yield* promoted.read()).coordinators).toMatchObject([
+        { host, enabled: false, threadId: "captain:missing" },
+      ]);
+      yield* promoted.select(next, task, false, null).pipe(Effect.flip);
+      expect(
+        (yield* promoted.select(
+          next,
+          { ...replay, clientRequestId: task.clientRequestId },
+          false,
+          null,
+        )).environmentId,
+      ).toBe(backup);
     }),
 );
 

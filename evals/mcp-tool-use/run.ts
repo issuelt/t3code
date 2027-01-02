@@ -95,6 +95,7 @@ import {
 } from "../../apps/server/src/feedback/FeedbackReport.ts";
 import { scrubFeedback } from "@t3tools/shared/telemetryScrub";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
+import { SVG_TEXT_STRETCH_WARNING } from "../../apps/server/src/htmlRender/headlessChrome.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
 import { HomeToolkit } from "../../apps/server/src/mcp/toolkits/home/tools.ts";
 import { formatWatchReport } from "../../apps/server/src/home/HomeService.ts";
@@ -1490,6 +1491,16 @@ export const buildMessages = (sample: Sample) => {
     const calls = (turn.toolCalls ?? []).map((call) => {
       const tool = findTool(base, call.tool);
       if (tool === undefined) throw new Error(`${testCase.id}: unknown prior tool ${call.tool}.`);
+      if (
+        call.tool === "html_preview" &&
+        isRecord(call.result) &&
+        call.result.consoleMessages === "svg-text-warning"
+      ) {
+        sample.priorResults.set(
+          call,
+          valueText({ ...call.result, consoleMessages: [SVG_TEXT_STRETCH_WARNING] }),
+        );
+      }
       const builder = isDeviceTool(call.tool)
         ? "withDevices"
         : call.tool === "t3_background_wait"

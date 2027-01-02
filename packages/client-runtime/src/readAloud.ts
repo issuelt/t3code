@@ -509,6 +509,8 @@ export interface ReadAloudHost {
 export type ReadAloudState = {
   readonly id: string | null;
   readonly status: "idle" | "loading" | "playing" | "paused" | "error";
+  /** A reply can still be waiting for its words while another one plays. */
+  readonly preparingId?: string | undefined;
   readonly error?: string;
 };
 
@@ -517,10 +519,13 @@ export type ReadAloudState = {
  * speech still being made for it.
  */
 export function readAloudButtonAction(state: ReadAloudState, id: string) {
-  if (state.id !== id) return "read" as const;
-  if (state.status === "loading") return "cancel" as const;
-  if (state.status === "playing") return "stop" as const;
-  return state.status === "paused" ? ("resume" as const) : ("read" as const);
+  // A seek or speed change may be preparing the active reply again. Keep its playback controls.
+  if (state.id === id) {
+    if (state.status === "loading") return "cancel" as const;
+    if (state.status === "playing") return "stop" as const;
+    if (state.status === "paused") return "resume" as const;
+  }
+  return state.preparingId === id ? ("cancel" as const) : ("read" as const);
 }
 
 export function createReadAloudController(
@@ -576,8 +581,17 @@ export function createReadAloudController(
       });
   };
   const listeners = new Set<() => void>();
+  let preparing: { id: string } | null = null;
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  const publishPreparation = () => {
+    if (state.preparingId === preparing?.id) return;
+    state = { ...state, preparingId: preparing?.id };
+    notify();
+  };
   const publish = (next: ReadAloudState) => {
-    state = next;
+    state = { ...next, preparingId: preparing?.id };
     // An environment makes the next part of a long reply only while it is connected.
     const speaker =
       (next.status === "loading" || next.status === "playing") &&
@@ -586,7 +600,7 @@ export function createReadAloudController(
         ? reading.settings.environmentId
         : null;
     setBackgroundUse("read-aloud", speaker === null ? [] : [speaker]);
-    for (const listener of listeners) listener();
+    notify();
   };
   // Separate from `state` so a new word re-renders only the message being read.
   let highlight: ReadAloudHighlight | null = null;
@@ -625,8 +639,6 @@ export function createReadAloudController(
     readonly speech: ReadAloudSpeech;
     readonly offset: number;
   } | null = null;
-  // A reply can still be waiting for its words while another one plays.
-  let preparing: { id: string } | null = null;
   const release = () => {
     reading = null;
     stopFollowing();
@@ -641,8 +653,10 @@ export function createReadAloudController(
     publish({ id: null, status: "idle" });
   };
   const stopMatching = (matches: (id: string) => boolean) => {
-    if (preparing && matches(preparing.id)) preparing = null;
+    const cancel = preparing && matches(preparing.id);
+    if (cancel) preparing = null;
     if (state.id !== null && matches(state.id)) release();
+    else if (cancel) publishPreparation();
   };
   const stop = () => stopMatching(() => true);
   /**
@@ -670,6 +684,11 @@ export function createReadAloudController(
     // Only replies with formulas or emoji wait for their words, so others start in the same turn.
     const pendingMath = prepareMath(markdown);
     const pendingEmoji = prepareReadAloudEmoji(markdown);
+    if (pendingMath instanceof Promise || pendingEmoji) {
+      // Cancelling this retry must not report the previous failure again.
+      if (state.id === id && state.status === "error") state = { id: null, status: "idle" };
+      publishPreparation();
+    }
     const words: ReadAloudWords = {
       math: pendingMath instanceof Promise ? await pendingMath.catch(() => undefined) : pendingMath,
       emoji: pendingEmoji && (await pendingEmoji.catch(() => undefined)),
@@ -694,7 +713,7 @@ export function createReadAloudController(
         : readAloudBlockFrom(speech, from)?.spokenStart;
     }
     // Nothing is read after `from`, such as in a skipped closing code block: keep reading.
-    if (offset === undefined) return;
+    if (offset === undefined) return publishPreparation();
     // Read after the wait, so a pause or resume made meanwhile is kept.
     const startPaused = resumeAt !== undefined && paused;
     release();
@@ -872,7 +891,7 @@ export function createReadAloudController(
     /** What message `id`'s read-aloud button does; see `readAloudButtonAction`. */
     async toggle(id: string, markdown: string, settings: ReadAloudSettings, host?: ReadAloudHost) {
       const action = readAloudButtonAction(state, id);
-      if (action === "stop" || action === "cancel") stop();
+      if (action === "stop" || action === "cancel") stopMatching((current) => current === id);
       else if (action === "resume") await controller.resume();
       else await start(id, markdown, settings, undefined, false, undefined, host);
     },

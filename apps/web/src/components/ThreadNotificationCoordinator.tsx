@@ -69,7 +69,7 @@ import { useUiStateStore } from "../uiStateStore";
 import { environmentProjects } from "../state/projects";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { isHomeLaunchedThreadId } from "@t3tools/contracts/home";
-import { primaryServerSettingsAtom } from "../state/server";
+import { homeSelectionAtom } from "../state/homeSelection";
 
 interface NotificationState extends ThreadNotificationObservation {
   readonly raw: OrchestrationV2ThreadShell;
@@ -402,8 +402,7 @@ export function startThreadNotifications(
     const { thread, status } = state;
     // Home answers for the threads it launched; it reaches the user through its own thread.
     if (
-      (registry.get(primaryServerSettingsAtom).home.threadId !== null &&
-        isHomeLaunchedThreadId(thread.id)) ||
+      (registry.get(homeSelectionAtom).home !== null && isHomeLaunchedThreadId(thread.id)) ||
       !inSidebarScope(environmentId, thread) ||
       registry
         .get(environmentThreadShells.hiddenThreadKeysAtom)

@@ -193,6 +193,7 @@ export function ProviderInstanceDetail({
   instance,
   driverOption,
   provider,
+  badgeText,
   readOnly,
   canWriteSettings,
   projectOverride,
@@ -221,6 +222,7 @@ export function ProviderInstanceDetail({
   /** Undefined for a driver this build does not know: its configuration is only preserved. */
   readonly driverOption: ProviderClientDefinition | undefined;
   readonly provider: ServerProvider | undefined;
+  readonly badgeText: string | undefined;
   readonly readOnly: boolean;
   readonly canWriteSettings: boolean;
   readonly projectOverride: ProjectOverrideControl | undefined;
@@ -350,7 +352,11 @@ export function ProviderInstanceDetail({
   return (
     <>
       <header className="flex items-center gap-3 px-3 sm:px-4">
-        <ProviderTitleIcon instance={instance} iconDriver={provider?.iconDriver} />
+        <ProviderTitleIcon
+          instance={instance}
+          iconDriver={provider?.iconDriver}
+          badgeText={badgeText}
+        />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
             <h2 dir="auto" className="truncate text-base font-semibold text-foreground">

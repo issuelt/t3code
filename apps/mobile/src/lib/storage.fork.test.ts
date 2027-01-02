@@ -124,6 +124,24 @@ describe("mobile connection storage (fork preferences)", () => {
     vi.clearAllMocks();
   });
 
+  effectIt.effect("keeps a removed Home host cleared after saving project grouping", () =>
+    Effect.gen(function* () {
+      mocks.setPreferencesJson(JSON.stringify({ homeHost: "previous" }), 10);
+      expect((yield* loadPreferences).homeHost).toBe("previous");
+      yield* savePreferencesPatch({ homeHost: null });
+      const saved = yield* savePreferencesPatch({ projectGroupingMode: "separate" });
+      expect(saved).toEqual({ homeHost: null, projectGroupingMode: "separate" });
+      expect(yield* loadPreferences).toEqual(saved);
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
+
+  effectIt.effect("ignores an invalid saved Home host", () =>
+    Effect.gen(function* () {
+      mocks.setPreferencesJson(JSON.stringify({ homeHost: false }), 10);
+      expect(yield* loadPreferences).toEqual({});
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
+
   effectIt.effect("persists independent light and dark theme choices", () =>
     Effect.gen(function* () {
       mocks.setPreferencesJson(

@@ -13,6 +13,9 @@ import {
   savePreferences,
 } from "../../state/preferences.ts";
 import type { ComposerEnterBehavior, FollowUpBehavior } from "../../state/preferences.logic.ts";
+import { workspaceConnections } from "../../state/threadList.ts";
+import { PhoneHomeSettings } from "../../../../mobile/src/features/home/CaptainMachines.tsx";
+import { useCaptainUI } from "../home/CaptainControls.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { openCommandPalette } from "../keyboard/CommandPalette.tsx";
 import { ActionRow, ChoiceMenuRow, ChoiceRow, Note, SettingsPage, ToggleRow } from "./controls.tsx";
@@ -103,6 +106,7 @@ const GROUPING_OPTIONS: ReadonlyArray<{
 ];
 
 export function GeneralScreen() {
+  const ui = useCaptainUI();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const preferences = useAtomValue(preferencesAtom);
@@ -121,6 +125,12 @@ export function GeneralScreen() {
           onPress={() => navigation.navigate("Language")}
         />
       </GroupedSection>
+      <PhoneHomeSettings
+        {...ui}
+        {...workspaceConnections}
+        saved={preferences.homeHost}
+        saveHost={(homeHost) => void savePreferences({ homeHost })}
+      />
       <GroupedSection footer={m(msg("Used by Settings → Projects."))}>
         <ChoiceMenuRow
           label={m(msg("Project grouping"))}

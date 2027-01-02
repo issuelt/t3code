@@ -562,6 +562,7 @@ export function HomeScreen(props: HomeScreenProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
     olderSettledFailed,
+    captainRows,
   } = useThreadList({
     threads: props.threads,
     pendingTasks: props.pendingTasks,
@@ -653,13 +654,7 @@ export function HomeScreen(props: HomeScreenProps) {
         ? workspace.bottomClearance
         : Math.max(insets.bottom, 16, (fabTop ?? 0) + 12),
   );
-  const hasShortcut = useAtomValue(homeShortcutsAtom, (shortcuts) =>
-    shortcuts.some(
-      ({ thread }) =>
-        props.selectedEnvironmentId === null ||
-        props.selectedEnvironmentId === thread.environmentId,
-    ),
-  );
+  const hasShortcut = useAtomValue(homeShortcutsAtom, (shortcuts) => shortcuts.length > 0);
   const listState = homeListState({
     hasThreads: hasAnyThreads,
     hasShortcut,
@@ -877,6 +872,7 @@ export function HomeScreen(props: HomeScreenProps) {
         groupEnd={item.item.groupEnd}
         groupActive={item.item.groupActive}
         canGroupThreads={rowPermissions.canGroupThreads}
+        captainsEnabled={rowPermissions.captainsEnabled}
         threadGroups={listedThreadGroups}
         hasQueuedMessages={item.hasQueuedMessages}
         snoozed={item.item.snoozed}
@@ -1045,7 +1041,7 @@ export function HomeScreen(props: HomeScreenProps) {
     <>
       {topSpacer}
       <HomeShortcuts
-        selectedEnvironmentId={props.selectedEnvironmentId}
+        rows={captainRows}
         selectedThreadKey={selectedThreadKey}
         onSelectThread={onSelectThread}
       />
@@ -1063,6 +1059,7 @@ export function HomeScreen(props: HomeScreenProps) {
           ).map((scope) => ({
             key: scope.key,
             label: scope.title,
+            offline: scope.offline,
           }))}
           selectedEnvironmentId={props.selectedEnvironmentId}
           selectedProjectKey={props.selectedProjectKey}

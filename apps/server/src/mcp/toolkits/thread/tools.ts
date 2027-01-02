@@ -50,7 +50,7 @@ import { homeRoutingDependencies } from "../../homeRouting.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    "Pin, snooze (omit `snoozedUntil` to never wake), settle, archive or mark unread. Defaults to this thread, which settles or archives at turn end; a failed turn or queued message cancels it. Home can organize across environments.",
+    "Pin, snooze (omit snoozedUntil for forever), settle, archive or mark unread. Default here (settles/archives at successful turn end unless queued). Home across environments.",
   parameters: FleetThreadOrganizeInput,
   success: Schema.Union([
     OrchestrationV2DispatchCommandResult,
@@ -84,7 +84,7 @@ const commandTool = {
 const ThreadGroupTool = Tool.make("t3_thread_group", {
   ...commandTool,
   description:
-    'Group or ungroup this or another thread; group needs group {id,name,icon?}. Same id groups across projects and machines. Reuse t3_thread_list groups exactly (id, name, icon) or use a new UUID, short topic and icon {kind:"lucide",name,color} with a fitting lucide.dev name and unused color. A rename or icon change updates one thread; apply it to each member. Loose threads: list allProjects, group only ungrouped ones. To switch groups, ungroup first.',
+    'Group across projects/machines by id. Reuse exact t3_thread_list group or new {id:UUID,name:topic,icon:{kind:"lucide",name,color}} (lucide.dev, unused color). Rename/restyle each member. Loose: allProjects, ungrouped only. Ungroup before switching.',
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -97,6 +97,20 @@ const ThreadGroupTool = Tool.make("t3_thread_group", {
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileThreadGroupsOff);
 
+const CaptainThreadTool = Tool.make("t3_captain_thread", {
+  ...commandTool,
+  description:
+    "Take over a user thread or give back one you run. Use only when the user asks. `take_over`: move it under you with its history; no turn starts, and any active work keeps running and wakes you when it finishes. `give_back`: return it to the user; it keeps running and stops reporting to you.",
+  parameters: Schema.Struct({
+    threadId: ThreadId,
+    action: Schema.Literals(["take_over", "give_back"]),
+  }),
+})
+  .annotate(Tool.Title, "Take over a thread")
+  .annotate(Tool.Strict, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.captainsOnly);
+
 const queueEntry = Schema.Struct({
   queuedRunId: RunId,
   text: Schema.String,
@@ -106,7 +120,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
   description:
-    "Queued messages (default: this thread). list: send order (cursor, limit). read: 16,000 chars max. edit: text only. reorder: beforeRunId (null for last). promote_to_steer: steer now. Only if asked to interrupt for a skill, pass list's targetRunId and restartForSkillAttemptId.",
+    "Messages (default here). list in order (cursor,limit); read 16k chars; edit text; reorder beforeRunId (null last); promote_to_steer now. Only for requested skill interruption pass listed targetRunId + restartForSkillAttemptId.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -198,7 +212,7 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ...commandTool,
   description:
-    "Transfer context for this or another thread. fork copies sourcePoint (default latest stable run) to an idle new thread with the same setup. merge_back merges sourcePoint into related targetThreadId in this project. status lists transfers.",
+    "fork sourcePoint (latest stable by default) into idle copy; merge_back into related project targetThreadId. status lists transfers.",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "merge_back", "status"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -295,6 +309,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadConfigureTool,
   ThreadTransferTool,
   ThreadOrganizeTool,
+  CaptainThreadTool,
   ThreadGroupTool,
   PendingRequestTool,
   QueueTool,

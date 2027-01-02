@@ -1,4 +1,8 @@
 import {
+  createCaptainRequestAtoms,
+  createRunningCaptainAtom,
+} from "@t3tools/client-runtime/state/captain";
+import {
   createChildThreadApprovalsAtom,
   createOpenDecisionsAtoms,
 } from "@t3tools/client-runtime/state/thread-requests";
@@ -140,6 +144,17 @@ export const openDecisions = createOpenDecisionsAtoms({
   threadShellsAtom: environmentThreadShells.threadShellsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
   pendingUserOnlyRequestsAtom: environmentThreadDetails.pendingUserOnlyRequestsAtom,
+});
+export const { captainRequestThreadsAtom, captainRequestsAtom, shownCaptainRequestAtom } =
+  createCaptainRequestAtoms({
+    captainThreadInputsAtom: environmentThreadShells.captainThreadInputsAtom,
+    threadShellAtom: environmentThreadShells.threadShellAtom,
+    pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
+    quietThreadAtom: environmentThreadDetails.quietThreadAtom,
+    assistantMessageTextAtom: environmentThreadDetails.assistantMessageTextAtom,
+  });
+export const runningCaptainAtom = createRunningCaptainAtom({
+  threadShellAtom: environmentThreadShells.quietThreadShellAtom,
 });
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(
