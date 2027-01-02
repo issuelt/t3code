@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -193,7 +193,7 @@ export function HomeSettings() {
           <HomeOffRows key={environmentId} environmentId={environmentId} />
         ) : (
           <HomeOnRows
-            key={environmentId}
+            key={scopedThreadKey(scopeThreadRef(environmentId, homeThreadId))}
             environmentId={environmentId}
             threadId={homeThreadId}
             homeWorkspaceRoot={homeWorkspaceRoot}
@@ -204,7 +204,7 @@ export function HomeSettings() {
         <SettingsSection title={gt`Home conversations`}>
           {histories.map((ref) => (
             <HomeHistory
-              key={ref.environmentId}
+              key={scopedThreadKey(ref)}
               threadRef={ref}
               canDisable={disableable.some(
                 (item) =>

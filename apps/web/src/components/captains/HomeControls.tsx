@@ -1,3 +1,4 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { useContext, useEffect, useState } from "react";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
@@ -382,7 +383,7 @@ export function HomeControls({ target }: { target: HomeTarget }) {
           <DialogPanel>
             {current && (
               <HomeSettings
-                key={current.environmentId}
+                key={home ? scopedThreadKey(home) : current.environmentId}
                 environmentId={current.environmentId}
                 target={target}
               />
