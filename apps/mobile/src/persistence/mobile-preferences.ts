@@ -141,7 +141,7 @@ const ThreadProject = Schema.Struct({
   projectId: Schema.NonEmptyString,
 });
 const isThreadProject = Schema.is(ThreadProject);
-const isHomeHost = Schema.is(EnvironmentId);
+const isHomeHost = Schema.is(Schema.NullOr(EnvironmentId));
 
 export interface Preferences {
   readonly readAloud?: ReadAloudSettings;
