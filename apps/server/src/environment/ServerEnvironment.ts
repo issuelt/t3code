@@ -328,6 +328,7 @@ export const make = Effect.gen(function* () {
       threadHandoffBlocked: true,
       captains: true,
       captainHome: true,
+      homeOwnership: true,
       captainProjects: true,
       sharedCoordinators: true,
       homeFailover: true,

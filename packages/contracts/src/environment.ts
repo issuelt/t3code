@@ -220,6 +220,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   captains: Schema.optionalKey(Schema.Boolean),
   /** Captain history and attention are scoped to a Home, with separate Home appearance. */
   captainHome: Schema.optionalKey(Schema.Boolean),
+  homeOwnership: Schema.optionalKey(Schema.Boolean),
   captainProjects: Schema.optionalKey(Schema.Boolean),
   sharedCoordinators: Schema.optionalKey(Schema.Boolean),
   homeFailover: Schema.optionalKey(Schema.Boolean),

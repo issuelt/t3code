@@ -39,6 +39,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as CaptainRouting from "../home/CaptainRouting.ts";
+import * as HomeOwnership from "../home/HomeOwnership.ts";
 import { encodeActivity } from "../home/homeDelivery.ts";
 import { type CaptainConsultInput, isHomeThreadId } from "@t3tools/contracts/home";
 import * as ServerSettings from "../serverSettings.ts";
@@ -223,24 +224,37 @@ const make = Effect.gen(function* () {
           "Only Home can address a linked captain. A captain addresses Home with homeEnvironmentId and homeThreadId.",
       });
     }
+    const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
+      params,
+    ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
+    const { environmentId: _target, ...args } = encoded;
     // A linked environment answers a full-access link from a Home thread as Home, so only the
     // current Home may send as one; a thread a fresh start replaced has lost that reach.
     if (homeThreadId !== undefined) {
       const home = yield* settings.getSettings.pipe(
-        Effect.map((current) => current.home.threadId),
+        Effect.map((current) => current.home),
         Effect.mapError(unavailable),
       );
-      if (home !== homeThreadId) {
+      if (home.threadId !== homeThreadId) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message: "This thread is no longer Home, so it cannot act in another environment.",
         });
       }
+      if (
+        toolName === "t3_captain" &&
+        args.role === "technical" &&
+        args.message &&
+        (Option.isNone(sql) ||
+          (yield* HomeOwnership.hasLocalTechnical(sql.value, scope.environmentId, home).pipe(
+            Effect.mapError(unavailable),
+          )))
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Technical CoS belongs to the current Home.",
+        });
     }
-    const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
-      params,
-    ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
-    const { environmentId: _target, ...args } = encoded;
     // These tools always return full rows over a link. Older peers reject the display option.
     if (toolName === "t3_thread_list" || toolName === "orchestrator_capabilities") delete args.full;
     // Linked callers already search all projects unless they name one. Older peers reject this option.

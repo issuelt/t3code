@@ -20,6 +20,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment } from "../peer/PeerLinks.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CaptainRouting from "./CaptainRouting.ts";
+import * as HomeOwnership from "./HomeOwnership.ts";
 
 const descriptor = descriptorOf("local", "Here");
 const here = descriptor.environmentId;
@@ -255,6 +256,90 @@ it.effect(
       expect(yield* sql`SELECT COUNT(*) AS count FROM captain_routes`).toEqual([{ count: 2 }]);
     }).pipe(Effect.provide(layer(() => [peer])));
   },
+);
+
+it.effect("reports only local evidence tied to the current Home and its active Technical CoS", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const current = (yield* (yield* ServerSettings.ServerSettingsService).getSettings).home;
+    const read = HomeOwnership.forClient(sql, here, current, true);
+    const technical = ThreadId.make("captain:original");
+    for (const id of [home.threadId, technical]) {
+      yield* sql`INSERT INTO orchestration_v2_projection_threads
+        (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+        VALUES (${id},'p','Home','test','full-access','default','now','now','{}')`;
+    }
+    yield* sql`INSERT INTO captains(thread_id,name,job,shape,color,face,active,revision,role,pinned,project_id)
+      VALUES (${technical},'Custom','Custom','disk','blue','pixel',1,1,'technical',1,'p')`;
+    yield* sql`INSERT INTO captain_workers(home_id,worker_id,mode) VALUES (${here},${there},'enabled')`;
+    yield* sql`INSERT INTO captain_messages(home_environment_id,home_thread_id,environment_id,thread_id,sender,kind,text,request_id,part)
+      VALUES (${here},${home.threadId},${there},${technical},'home','private','private','r','request')`;
+    yield* sql`INSERT INTO home_appearance VALUES (${there},${home.threadId},'Name','Job','disk','blue','pixel'),
+      (${here},'home:other','Name','Job','disk','blue','pixel')`;
+    yield* sql`INSERT INTO captain_routes(home_id,thread_id,request_id,role,worker_id,home_run_id,delivery_thread_id,delivery_run_id)
+      VALUES (${here},${home.threadId},'r','technical',${there},'run',${technical},'delivery')`;
+    expect((yield* read).ownership).toMatchObject({
+      threadId: home.threadId,
+      established: false,
+      technicalThreadId: technical,
+      technicalDelivery: false,
+    });
+    yield* sql`INSERT INTO home_appearance VALUES (${here},${home.threadId},'Name','Job','disk','blue','pixel')`;
+    expect((yield* read).ownership).toMatchObject({ established: true, technicalDelivery: false });
+    yield* sql`DELETE FROM home_appearance`;
+    yield* sql`UPDATE captain_routes SET worker_id=${here}, origin_home_id=${there}`;
+    expect((yield* read).ownership?.established).toBe(false);
+    yield* sql`UPDATE captain_routes SET origin_home_id=NULL,delivery_run_id=NULL`;
+    expect((yield* read).ownership?.established).toBe(false);
+    yield* sql`UPDATE captain_routes SET delivery_run_id='delivery'`;
+    expect((yield* read).ownership).toMatchObject({ established: true, technicalDelivery: true });
+    yield* sql`UPDATE captains SET active=0`;
+    expect((yield* read).ownership).toMatchObject({ established: false, technicalThreadId: null });
+    const explicit = {
+      ...current,
+      ownership: {
+        threadId: home.threadId,
+        explicit: true,
+        established: true,
+        technicalThreadId: technical,
+      },
+    };
+    expect((yield* HomeOwnership.forClient(sql, here, explicit, false)).ownership).toBeUndefined();
+    expect((yield* HomeOwnership.forClient(sql, here, explicit, true)).ownership?.explicit).toBe(
+      true,
+    );
+    yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at='now' WHERE thread_id=${home.threadId}`;
+    expect((yield* HomeOwnership.forClient(sql, here, explicit, true)).ownership).toBeUndefined();
+  }).pipe(Effect.provide(layer(() => [link]))),
+);
+
+it.effect(
+  "keeps the personal Technical CoS on Home, including when execution there is paused",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const routing = yield* CaptainRouting.make;
+      yield* routing.configure({ coordinationOnly: false, workers: [preferred] });
+      expect((yield* routing.select(home, task, true, null)).environmentId).toBe(there);
+      yield* sql`INSERT INTO captains(thread_id,name,job,shape,color,face,active,revision,role,pinned)
+      VALUES ('captain:original','Custom','Custom','disk','blue','pixel',1,1,'technical',1)`;
+      const next = { ...task, clientRequestId: "new" };
+      expect((yield* routing.select(home, next, true, null)).environmentId).toBe(here);
+      expect((yield* routing.select(home, task, true, null)).environmentId).toBe(there);
+      yield* routing
+        .select(home, { ...task, environmentId: there, clientRequestId: "redirect" }, true, null)
+        .pipe(Effect.flip);
+      yield* routing.configure({ coordinationOnly: true, workers: [preferred] });
+      expect(
+        (yield* routing
+          .select(home, { ...task, clientRequestId: "paused" }, true, null)
+          .pipe(Effect.flip)).message,
+      ).toContain("coordination only");
+      expect(yield* sql`SELECT request_id FROM captain_routes ORDER BY request_id`).toEqual([
+        { request_id: "new" },
+        { request_id: "one" },
+      ]);
+    }).pipe(Effect.provide(layer(() => [link]))),
 );
 
 it.effect("does not create a project coordinator implicitly on a .245 upgrade", () =>

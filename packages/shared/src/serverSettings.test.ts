@@ -1,4 +1,4 @@
-import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -142,6 +142,29 @@ describe("fallbackTextGenerationModelSelection", () => {
 });
 
 describe("serverSettings helpers", () => {
+  it("keeps a full Home through unrelated edits and clears ownership and failover on replacement", () => {
+    const threadId = ThreadId.make("home:prior");
+    const environmentId = EnvironmentId.make("backup");
+    const home = {
+      threadId,
+      watchAll: true,
+      watches: [
+        { environmentId, threadId: ThreadId.make("watched"), reason: "requested" as const },
+      ],
+      backup: { environmentId, threadId },
+      promotedFrom: EnvironmentId.make("previous"),
+      ownership: { threadId, explicit: true, established: true, technicalThreadId: null },
+    };
+    const active = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { home });
+    const edited = applyServerSettingsPatch(active, { defaultAutoPull: !active.defaultAutoPull });
+    expect(edited.home).toEqual(home);
+    const retired = { ...DEFAULT_SERVER_SETTINGS.home, backup: home.backup };
+    expect(applyServerSettingsPatch(edited, { home: retired }).home).toEqual(retired);
+    expect(applyServerSettingsPatch(edited, { home: DEFAULT_SERVER_SETTINGS.home }).home).toEqual(
+      DEFAULT_SERVER_SETTINGS.home,
+    );
+  });
+
   it("translates a shipped client's idle compaction switch into a mode", () => {
     const off = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { idleCompaction: "off" });
     expect([off.idleCompaction, off.compactIdleThreads]).toEqual(["off", false]);

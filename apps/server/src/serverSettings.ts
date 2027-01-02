@@ -439,6 +439,8 @@ export class ServerSettingsService extends Context.Service<
       options?: { readonly requireDecoded?: boolean },
     ) => Effect.Effect<A, E | ServerSettingsError, R>;
 
+    /** Database changes affect the client Home projection without rewriting server settings. */
+    readonly homeChanges: PubSub.PubSub<void>;
     readonly streamChanges: Stream.Stream<ServerSettings>;
 
     /** Subscribe before reading a snapshot to retain changes before lazy stream startup. */
@@ -490,6 +492,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     );
 
   return {
+    homeChanges: yield* PubSub.sliding<void>(1),
     managedPolicy,
     start: Effect.void,
     ready: Effect.void,
@@ -2043,6 +2046,7 @@ const make = Effect.gen(function* () {
   });
 
   return {
+    homeChanges: yield* PubSub.sliding<void>(1),
     managedPolicy,
     start,
     ready: Deferred.await(startedDeferred),

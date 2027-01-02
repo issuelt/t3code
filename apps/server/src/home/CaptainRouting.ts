@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 import type { PeerCallLimits, PeerMcpClient } from "../peer/PeerMcpClient.ts";
 import type { ProjectService } from "../project/ProjectService.ts";
 import type { HomeFailover } from "./HomeFailover.ts";
+import * as HomeOwnership from "./HomeOwnership.ts";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -32,6 +33,7 @@ import type * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -467,6 +469,9 @@ export const make = Effect.gen(function* () {
     const here = yield* environment.getEnvironmentId;
     if (actor.environmentId !== here || !isHomeThreadId(actor.threadId))
       return yield* new HomeUnavailableError({ message: "Only local Home can route a task." });
+    const current = (yield* settings.getSettings.pipe(Effect.mapError(storage))).home;
+    if (current.threadId !== actor.threadId)
+      return yield* new HomeUnavailableError({ message: "This thread is no longer Home." });
     const routes = input.projectId ? yield* coordinatorRoutes(sql, here) : [];
     const origin = environmentId ?? here;
     let route: CoordinatorRoute | undefined;
@@ -544,7 +549,16 @@ export const make = Effect.gen(function* () {
               message:
                 "The previous Home reserved this clientRequestId. Check the original worker before sending more work.",
             });
-          const fixed = pin?.worker_id ?? target;
+          // An old request stays on its original worker even after Home acquired a local advisor.
+          const personal =
+            !pin &&
+            role === "technical" &&
+            (yield* HomeOwnership.hasLocalTechnical(sql, here, current));
+          if (personal && target !== undefined && target !== here)
+            return yield* new HomeUnavailableError({
+              message: "Technical CoS belongs to the current Home.",
+            });
+          const fixed = pin?.worker_id ?? (personal ? here : target);
           const selected =
             fixed !== undefined
               ? workers.find((item) => item.environmentId === fixed)
@@ -597,12 +611,13 @@ export const make = Effect.gen(function* () {
         return yield* new HomeUnavailableError({
           message: "The captain did not confirm delivery to the requested destination.",
         });
-      yield* sql`UPDATE captain_routes SET delivery_thread_id=${result.threadId},
+      const delivered = yield* sql`UPDATE captain_routes SET delivery_thread_id=${result.threadId},
         delivery_name=${result.name}, delivery_run_id=${result.runId}
         WHERE home_id=${here} AND thread_id=${actor.threadId} AND request_id=${clientRequestId}
-          AND worker_id=${destination} AND home_run_id IS NOT NULL AND delivery_run_id IS NULL`.pipe(
-        Effect.mapError(storage),
-      );
+          AND worker_id=${destination} AND home_run_id IS NOT NULL AND delivery_run_id IS NULL
+          RETURNING 1`.pipe(Effect.mapError(storage));
+      if (role === "technical" && destination === here && delivered.length)
+        yield* PubSub.publish(settings.homeChanges, undefined);
     });
     return { environmentId: destination, coordinator, accept };
   });

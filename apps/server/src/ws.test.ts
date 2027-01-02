@@ -4090,6 +4090,82 @@ const makeCompactConfigResponseHandler =
     return Effect.void;
   };
 
+it.effect("publishes Home ownership to a connected client without accepting a settings claim", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const threadId = ThreadId.make("home:configured");
+    const home = { threadId, watchAll: false, watches: [] };
+    yield* settings.updateSettings({ home });
+    yield* sql`INSERT INTO orchestration_v2_projection_threads
+      (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+      VALUES (${threadId},'p','Home','test','full-access','default','now','now','{}')`;
+    const scopes = [AuthOrchestrationReadScope, AuthSettingsWriteScope];
+    const id = RpcMessage.RequestId("home");
+    const events = yield* Queue.unbounded<ServerConfigStreamEvent, CompactConfigRpcError>();
+    const replies = yield* Queue.unbounded<
+      readonly [string, CompactConfigRpcSuccess],
+      CompactConfigRpcError
+    >();
+    const server = yield* RpcServer.makeNoSerialization(compactConfigRpcs, {
+      ...WS_RPC_SERVER_OPTIONS,
+      onFromServer: makeCompactConfigResponseHandler(new Map([[id, events]]), replies),
+    }).pipe(
+      Effect.provide(
+        makeServerConfigRpcLayer("home-host", scopes).pipe(
+          Layer.provide(
+            Layer.merge(
+              layerServerConfigRpcServices("home-host"),
+              overrideService(ProviderRegistry.ProviderRegistry, {
+                getProviders: Effect.succeed([]),
+                streamChanges: Stream.never,
+              }),
+            ),
+          ),
+          Layer.merge(RpcAuthorization.layer(scopes)),
+        ),
+      ),
+    );
+    yield* server.write(0, {
+      _tag: "Request",
+      id,
+      tag: WS_METHODS.subscribeServerConfig,
+      payload: { sparseSettings: true, settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST },
+      headers: Headers.empty,
+    });
+    const first = yield* Queue.take(events);
+    if (first.type !== "compactSnapshot") return yield* Effect.die("Expected compact snapshot");
+    const snapshot = expandCompactServerConfig(first.config);
+    assert.isFalse(snapshot.settings.home.ownership?.established);
+    yield* server.write(0, { _tag: "Ack", requestId: id });
+    yield* sql`INSERT INTO home_appearance VALUES ('home-host',${threadId},'Name','Job','disk','blue','pixel')`;
+    yield* PubSub.publish(settings.homeChanges, undefined);
+    const update = yield* Queue.take(events);
+    if (update.type !== "settingsPatched")
+      return yield* Effect.die("Expected updated Home evidence");
+    const patched = applyServerSettingsWirePatch(snapshot.settings, update.payload);
+    assert.isTrue(patched.home.ownership?.established);
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("forge"),
+      tag: WS_METHODS.serverUpdateSettings,
+      payload: {
+        patch: {
+          home: {
+            ...home,
+            ownership: { threadId, established: true, explicit: true, technicalThreadId: null },
+          },
+        },
+      },
+      headers: Headers.empty,
+    });
+    const reply = yield* takeSettingsUpdateReply(replies);
+    assert.isFalse(reply.home.ownership?.explicit);
+    assert.deepEqual((yield* settings.getSettings).home, home);
+    yield* server.write(0, { _tag: "Interrupt", requestId: id, interruptors: [] });
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources)), Effect.scoped),
+);
+
 it.effect(
   "compact ServerConfig cuts bootstrap and settings-edit RX bytes while keeping exact parity with legacy clients",
   () =>

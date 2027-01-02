@@ -610,6 +610,37 @@ it.effect(
         here,
         box,
       ]);
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({
+        home: {
+          ...(yield* settings.getSettings).home,
+          ownership: {
+            threadId: homeThreadId,
+            explicit: true,
+            established: true,
+            technicalThreadId: null,
+          },
+        },
+      });
+      yield* service.configure({
+        coordinationOnly: false,
+        workers: [{ environmentId: box, mode: "preferred" }],
+      });
+      expect((yield* send({ ...task, clientRequestId: "claimed" })).structuredContent).toEqual(
+        delivered(here),
+      );
+      expect(
+        (yield* send({ ...task, clientRequestId: "remote", environmentId: box })).isError,
+      ).toBe(true);
+      expect(
+        (yield* send({
+          role: "technical",
+          message: "private",
+          clientRequestId: "advice",
+          environmentId: box,
+        })).isError,
+      ).toBe(true);
+      expect(forwarded).toHaveLength(2);
       const local = { environmentId: here, projectId: ProjectId.make("different-local-id") };
       const host = { environmentId: box, projectId: delivered(box).projectId };
       const request = {
