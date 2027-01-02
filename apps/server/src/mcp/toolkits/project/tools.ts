@@ -193,7 +193,7 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. Reuse `clientRequestId` to retry or check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
+    "Top-level message, inherits project/model/modes (capped). Outside: projectId or scratch. Retry same clientRequestId or t3_thread_list. Follow t3_thread_read/wait. Cite link.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -276,7 +276,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
 const ThreadImportTool = Tool.make("t3_thread_import", {
   ...shared,
   description:
-    "Create a thread here that continues a conversation handed off from another T3 Code environment. `messages` become its history; `continuationPrompt` starts its first run. A retry with the same `source` returns the same thread.",
+    "Continue another environment's thread here with messages as history and continuationPrompt as first run. Same source reuses thread.",
   parameters: OrchestratorMcpThreadImportInput,
   success: OrchestratorMcpThreadImportResult,
   dependencies: [

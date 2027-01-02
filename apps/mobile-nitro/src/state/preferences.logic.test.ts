@@ -187,6 +187,7 @@ describe("decodePreferences", () => {
         skipCodeBlocks: false,
         backgroundPlayback: false,
       },
+      usageLimitsShowOtherModels: true,
     } as const;
     expect(decodePreferences(encodePreferences(preferences))).toEqual(preferences);
   });

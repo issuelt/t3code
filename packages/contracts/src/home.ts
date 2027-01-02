@@ -69,6 +69,10 @@ export { HomeSettings, HomeWatch, HomeWatchReason } from "./homeSettings.ts";
  */
 export const HOME_THREAD_ID_PREFIX = "home:";
 
+/** Home and its private advisors have their own lifecycle outside Labs Captains. */
+export const isPrivateHomeThreadId = (id: string) =>
+  isHomeThreadId(id) || id.startsWith("captain:");
+
 export const isHomeThreadId = (threadId: string): boolean =>
   threadId.startsWith(HOME_THREAD_ID_PREFIX);
 

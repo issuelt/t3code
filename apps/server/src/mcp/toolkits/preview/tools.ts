@@ -148,7 +148,7 @@ const PreviewSetAppearanceTool = safeBrowserTool(
 export const PreviewSnapshotTool = safeBrowserTool(
   Tool.make("preview_snapshot", {
     description:
-      "Only when this request asks for browser work (checking an edit in the browser too), never unasked to verify your own edit or to repeat an earlier turn's snapshot. Works on a tab the user is driving. Returns page state, elements, diagnostics, and screenshot size. Target one element with `locator='aria-ref=<ref>'` from `accessibilityTree`, even in frames. Refs die on navigation, a new snapshot, or handoff. Text caps near 20 KB; on your own or an unclaimed tab, `preview_evaluate` reads more. To show a screenshot when asked: `save=true`, then embed ![alt](screenshotPath).",
+      "Only for requested browser work, never unasked verification or repeats. Even user tabs. Page, diagnostics, screenshot size and ~20KB accessibilityTree. Target frames too via locator='aria-ref=<ref>'; navigation, handoff or snapshot expires refs. More: preview_evaluate on own/free tabs. Requested screenshot: save=true then ![alt](screenshotPath).",
     parameters: Schema.Struct({
       ...PreviewAutomationTabTargetInput.fields,
       includeImage: Schema.optional(
@@ -175,7 +175,7 @@ export const PreviewSnapshotTool = safeBrowserTool(
 const PreviewActTool = browserTool(
   Tool.make("preview_act", {
     description:
-      "Act on the chosen tab. Target with `locator='aria-ref=<ref>'` from `preview_snapshot`; `x` and `y` go together. `timeoutMs` default 15000. click: `button`, `clickCount` 1 to 3. type: literal `text`, `clear=true` replaces it. hover: shows menus or tooltips. select: `values` in one native <select>, by value or label; custom dropdown: click it open, then the option. drag: `source` onto `target`. upload: absolute `paths` answer the file picker `preview_status` reports, [] cancels it, or a `locator` sets an <input type=file>. press: one `key` (e.g. 'Enter') with `modifiers` to the focused element; click a field to focus it. scroll: the tab or one container by locator; positive `deltaY` is down, `deltaX` right.",
+      "Tab target: preview_snapshot locator='aria-ref=<ref>' or x+y. Default 15s. click button 1-3 times (clickCount); type literal text (clear replaces); hover for menus; select native values by label/value (custom: click open then option); drag source to target; upload absolute paths to preview_status picker ([] cancels) or file input locator; press key+modifiers on focus (click first); scroll tab or locator (+deltaY down, +deltaX right).",
     parameters: PreviewAutomationActInput,
     success: Schema.Union([
       Schema.Struct({ ...PreviewAutomationSelectResult.fields, ...presentationFields }),
@@ -197,7 +197,7 @@ export const PreviewEvaluateResult = Schema.Struct({
 const PreviewEvaluateTool = browserTool(
   Tool.make("preview_evaluate", {
     description:
-      "Run JavaScript in the page. It can change page state. Returns `{value}`, up to 64 KB. Needs your tab, or an unclaimed one. For a tab the user drives, use `preview_snapshot`. Page tools write only on user request, never to show results (use `html_render`).",
+      "Run JS (may write) on own/free tab; {value} up to 64 KB. User tab: preview_snapshot. Write only on request, never to show results (html_render).",
     parameters: PreviewAutomationEvaluateInput,
     success: PreviewEvaluateResult,
     failure: PreviewToolFailure,

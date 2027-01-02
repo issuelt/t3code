@@ -37,6 +37,7 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
+import { isHiddenSettingsPhrase } from "@t3tools/client-runtime/hidden-settings";
 import { resolveEventKeys } from "@t3tools/shared/keybindings";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
@@ -45,6 +46,7 @@ import { T, useGT, useMessages, part, plural } from "gt-react";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { mcpFailuresByEnvironmentAtom } from "../../state/presentation";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { updateClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { homeSelectionAtom } from "../../state/homeSelection";
 import { isLayerOpenAboveAppModal } from "../chat/composerFocusRedirect";
@@ -261,6 +263,12 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     openSettingsTarget(item.to, targetId);
   };
   const handleQueryChange = (value: string) => {
+    if (isHiddenSettingsPhrase(value)) {
+      void updateClientSettings({ hiddenSettingsUnlocked: true });
+      clearSearch();
+      openSettingsTarget("/settings/labs", "hidden-settings");
+      return;
+    }
     setQuery(value);
     setScrollActiveResult(true);
     setActiveResultIndex(0);

@@ -18,6 +18,7 @@ function sameProviderEntries(
       other === undefined ||
       other.driverKind !== entry.driverKind ||
       other.iconDriverKind !== entry.iconDriverKind ||
+      other.initials !== entry.initials ||
       other.enabled !== entry.enabled ||
       other.displayName !== entry.displayName ||
       other.accentColor !== entry.accentColor ||

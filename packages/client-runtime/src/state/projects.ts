@@ -208,6 +208,25 @@ export function isScratchProject(
   );
 }
 
+export function canStartCaptain(
+  project: { readonly workspaceRoot: string; readonly isScratch?: true } | null | undefined,
+  config:
+    | {
+        readonly settings: { readonly captainsEnabled?: boolean };
+        readonly scratchWorkspaceRoot?: string | null;
+        readonly homeWorkspaceRoot?: string | null;
+      }
+    | null
+    | undefined,
+): boolean {
+  return (
+    project != null &&
+    config?.settings.captainsEnabled === true &&
+    !isScratchProject(project, config.scratchWorkspaceRoot) &&
+    !isHomeProject(project, config.homeWorkspaceRoot)
+  );
+}
+
 /** Whether a project is the folder behind Home (`ServerConfig.homeWorkspaceRoot`). */
 export function isHomeProject(
   project: { readonly workspaceRoot: string },

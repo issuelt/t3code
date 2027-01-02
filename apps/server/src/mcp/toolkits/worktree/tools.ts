@@ -30,7 +30,7 @@ const WorktreeToolFailure = Schema.Union([WorktreeMcpFailure, OrchestratorMcpFai
 
 const WorktreeHandoffTool = Tool.make("t3_worktree_handoff", {
   description:
-    "Move THIS thread to a new git worktree and branch; `git worktree add` does not. Call last in your turn; the next resumes the task there. Separate agent: `t3_thread_launch` with `workspaceStrategy`. Already in a worktree: use `git worktree add`. Deleting the thread keeps the worktree.",
+    "Move THIS thread to new branch/worktree; call last, resume there. Separate agent: t3_thread_launch workspaceStrategy. Already in worktree: git worktree add. Thread deletion keeps worktree.",
   parameters: WorktreeMcpHandoffInput,
   success: WorktreeMcpHandoffResult,
   failure: WorktreeToolFailure,

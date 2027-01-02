@@ -115,7 +115,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child with task only. No secrets. Separate checkout or PR: isolation 'worktree'. Keep taskId for task_status and task_cancel.",
+    "Start one child with task only. No secrets. Separate checkout or PR: isolation 'worktree'. Other project: target.projectId (t3_project_list). Keep taskId for task_status and task_cancel.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -213,7 +213,7 @@ const ScheduleTaskTool = Tool.make("schedule_task", {
 const ListScheduledTasksTool = Tool.make("list_scheduled_tasks", {
   parameters: OrchestratorMcpListScheduledTasksInput,
   description:
-    "List scheduled tasks (no `projectId`: this thread's project). `scheduledTaskId` goes to `schedule_task` or `delete_scheduled_task`. In a scheduled run, do the prompt; don't call this to find your task.",
+    "List scheduled tasks (default: current project). Use scheduledTaskId to update/delete. Scheduled run: do the prompt, skip lookup.",
   success: OrchestratorMcpListScheduledTasksResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -237,7 +237,7 @@ const DeleteScheduledTaskTool = Tool.make("delete_scheduled_task", {
 
 const RequestSecretTool = Tool.make("request_secret", {
   description:
-    'Ask for secrets in a private card, one value per single-line input, never combined. Open it, don\'t offer it. Returns one-use `secretRef`, or `delivery: "file"` a file read only in its command, e.g. `adb pair <ip:port> "$(cat <file>)"`. Asked how: call now. Sign-in link: `url`. Pasted secret for child/script: `value`. Never from an old thread.',
+    "Open private card immediately, one secret per single-line input. Returns one-use secretRef or delivery:file (read only in command). Sign-in url optional. Forward pasted value to child/script, never old threads.",
   parameters: OrchestratorMcpRequestSecretInput,
   success: OrchestratorMcpRequestSecretResult,
   failure: OrchestratorMcpFailure,
@@ -252,7 +252,7 @@ const RequestSecretTool = Tool.make("request_secret", {
 
 const UserDecisionTool = Tool.make("t3_user_decision", {
   description:
-    "Leave the user a decision, or an action only they can take, without stopping. Call it as soon as you know, not in your reply. Your turn continues; their answer arrives later as a new message, and a dismissal sends none. One decision per call. withdraw: by `requestId` when it no longer applies. To ask and wait now, use your own question tool.",
+    "Leave one user decision or user-only action now and continue. Answer arrives later; dismissal silent. Withdraw obsolete requestId. To wait, use your question tool.",
   parameters: OrchestratorMcpUserDecisionInput,
   success: OrchestratorMcpUserDecisionResult,
   failure: OrchestratorMcpFailure,
@@ -295,7 +295,7 @@ const ThreadListTool = Tool.make("t3_thread_list", {
 
 const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
-    "Newest messages first or activity for all items. Older: beforePosition=earlierPosition. Forward: afterPosition=-1 then nextPosition. Truncated: itemId and textOffset=nextTextOffset. Reading a child result delivers it. Cite link verbatim.",
+    "Newest first; activity includes all items. Older: beforePosition=earlierPosition; forward: afterPosition=-1 then nextPosition. Truncated: itemId + textOffset=nextTextOffset. Child results delivered. Cite link.",
   parameters: OrchestratorMcpThreadReadInput,
   success: OrchestratorMcpThreadReadPage,
   failure: OrchestratorMcpFailure,
@@ -304,7 +304,8 @@ const ThreadReadTool = Tool.make("t3_thread_read", {
 })
   .annotate(Tool.Title, "Read a T3 thread")
   .annotate(Tool.Strict, true)
-  .annotate(Tool.Readonly, false)
+  // Its one write notes on the caller's own thread that it has now seen a child's result.
+  .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
@@ -326,7 +327,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Modes cannot exceed yours. For readOnly contact its parent. Home saves silently. Alert via homeSignal (your runId, kind). Reply with replyToMessageId. auto starts idle, steers running or queues. queue after turn, steer between tools, restart interrupts first. Sending to a finished child starts a new task and returns taskId. Cite link verbatim.",
+    "Modes capped at yours; readOnly: contact parent. Home silent unless homeSignal (your runId,kind). Reply via replyToMessageId. auto starts/steers/queues; queue after turn, steer between tools, restart interrupts. Finished child starts new task (taskId). Cite link verbatim.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
@@ -406,7 +407,7 @@ const EnvironmentLinksTool = Tool.make("t3_environment_links", {
 
 const EnvironmentLinkTool = Tool.make("t3_environment_link", {
   description:
-    "Link a requested machine by card. Pass hint in the user's words, known environmentId or user-supplied url. Returns linked or pending. The result arrives here. Never wait, poll, retry to check or ask for pairing codes in chat.",
+    "Link requested machine via card (user hint, environmentId or supplied url). Linked or pending; result arrives here. Never wait, poll, retry or ask for codes.",
   parameters: OrchestratorMcpEnvironmentLinkInput,
   success: OrchestratorMcpEnvironmentLinkResult,
   failure: OrchestratorMcpFailure,

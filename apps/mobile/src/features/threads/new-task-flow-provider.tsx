@@ -1,3 +1,4 @@
+import { canStartCaptain } from "@t3tools/client-runtime/state/projects";
 import { ActiveNewTaskContext, ActiveNewTaskEnvironmentContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
@@ -878,6 +879,11 @@ export function NewTaskFlowProvider(
           ? { startFromOrigin: true }
           : {}),
         ...(mode === "worktree" ? worktreeCreation(workspaceSelection.repositories) : {}),
+        ...(draft.captain &&
+        !isScratchDraft &&
+        canStartCaptain(selectedProject, selectedEnvironmentServerConfig)
+          ? { captain: true }
+          : {}),
         ...(draft.group ? { group: draft.group } : {}),
       },
       sourceDraftKey: selectedProjectDraftKey,

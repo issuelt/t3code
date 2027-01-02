@@ -58,6 +58,7 @@ export function commandPaletteEntityItems(input: {
       return {
         key: `project:${scopedProjectKey(project.environmentId, project.id)}`,
         kind: "project",
+        offline: project.offline,
         project,
         title: project.title,
         detail: input.resolve(

@@ -104,6 +104,7 @@ function layerExecutorFor(input: {
       ProviderSessionManager.ProviderSessionManagerV2.of({
         shutdown: Effect.void,
         checkCompatible: () => Effect.void,
+        getOrReopen: () => Effect.die("unused getOrReopen"),
         open: () => Effect.die("unused open"),
         get: () => Effect.succeedNone,
         isLive: () => Effect.succeed(false),

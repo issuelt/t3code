@@ -28,7 +28,7 @@ const CaptainTool = Tool.make("t3_captain", {
   ...shared,
   dependencies: [...shared.dependencies, CaptainService.CaptainService],
   description:
-    "Home: {} lists captains. For visible work send task, stable clientRequestId, role technical or coordinator (needs projectId), optional environmentId. Private advice only: message and clientRequestId with role or threadId. Captains ask Home with message and clientRequestId (linked: add homeEnvironmentId and homeThreadId). Never forward private chat to public threads.",
+    "Home: {} lists. clientRequestId + task for visible work (role technical or coordinator + projectId, optional environmentId); message for private advice (role/threadId). Captains ask Home privately by message + clientRequestId (linked: homeEnvironmentId + homeThreadId). Never publish private chat.",
   parameters: CaptainConsultInput,
   success: CaptainConsultResult,
 });
